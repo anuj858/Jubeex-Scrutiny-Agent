@@ -10,10 +10,90 @@ from extraction_review.process_file import (
     _boundary_proposals_from_exchange,
     _classification_call_evidence,
     _classification_configuration,
+    _combined_split_configuration,
     _split_page_review_reasons,
     _segment_classification_report,
 )
 from extraction_review.structure_split import PageUnit, classify_complete_segments
+
+
+def test_combined_split_request_uses_canonical_categories_once() -> None:
+    units = [
+        PageUnit(
+            pdf_page=1,
+            text="Authority in favour of the advocate on record",
+        ),
+        PageUnit(
+            pdf_page=2,
+            text="ANNEXURE P-9",
+            headings=("ANNEXURE P-9",),
+            annexure_labels=("Annexure P-9",),
+        ),
+    ]
+    config = Config.model_validate_json(
+        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
+    ).split
+
+    configuration, status, _complete = _combined_split_configuration(
+        config, units, page_count=2
+    )
+
+    assert configuration is not None
+    names = [item["name"] for item in configuration["categories"]]
+    assert "Document Segment" not in names
+    assert "Main Petition" in names
+    assert "Vakalatnama" in names
+    instructions = configuration["splitting_strategy"]["custom_instructions"]
+    assert len(instructions) <= 5000
+    assert status in {
+        "single_call_with_page_cues",
+        "single_call_canonical_instructions",
+    }
+    if status == "single_call_with_page_cues":
+        assert "PDF page 2:" in instructions
+        assert "Annexure P-9" in instructions
+
+
+def test_combined_split_request_omits_cues_instead_of_truncating_rules() -> None:
+    config = Config.model_validate_json(
+        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
+    ).split
+    config = config.model_copy(
+        update={
+            "splitting_strategy": config.splitting_strategy.model_copy(
+                update={"custom_instructions": "X" * 4900}
+            )
+        }
+    )
+    units = [
+        PageUnit(pdf_page=page, text=f"heading {page}", headings=(f"HEAD {page}",))
+        for page in range(1, 30)
+    ]
+
+    configuration, status, complete = _combined_split_configuration(
+        config, units, page_count=29
+    )
+
+    assert configuration is not None
+    instructions = configuration["splitting_strategy"]["custom_instructions"]
+    assert instructions == "X" * 4900
+    assert status == "single_call_canonical_instructions"
+    assert complete is False
+    assert len(instructions) <= 5000
+
+
+def test_remote_split_configuration_stays_one_unmodified_call() -> None:
+    config = Config.model_validate_json(
+        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
+    ).split.model_copy(update={"configuration_id": "remote-split-config"})
+
+    configuration, status, complete = _combined_split_configuration(
+        config, [PageUnit(pdf_page=1, text="INDEX")], page_count=1
+    )
+
+    assert configuration is None
+    assert status == "remote_configuration"
+    assert complete is False
 
 
 def test_boundary_request_is_separate_from_canonical_classification_rules() -> None:

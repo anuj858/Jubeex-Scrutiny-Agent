@@ -701,6 +701,11 @@ def _looks_like_master_paperbook_index(text: str) -> bool:
             and "page no" in header
             and ("part i" in header or "paper book" in header)
         )
+        or (
+            re.search(r"\bparticulars?\b", header)
+            and ("paper book" in header or "court fee" in header)
+            and ("part i" in header or "part-i" in header or "paper book" in header)
+        )
     )
     return has_master_columns and _looks_like_index_table(text)
 
@@ -719,8 +724,17 @@ def _looks_like_sci_court_rop_extract(text: str) -> bool:
     # Supreme Court order-sheet header.  A service/registry notice also says
     # ``PETITION(S) FOR SPECIAL LEAVE`` and may name a Registry section, so
     # those phrases alone must never establish Record of Proceedings ownership.
-    if _RECORD_RE.search(_heading_window(text, lines=16)):
-        return True
+    # The phrase must be the page heading. A paper-book Index merely lists
+    # "Index of Record of Proceedings" in a particulars cell.
+    for raw_line in (text or "").splitlines()[:10]:
+        plain_line = re.sub(r"<[^>]+>", " ", raw_line)
+        plain_line = re.sub(r"[#*_`|]+", " ", plain_line)
+        plain_line = _fold(plain_line)
+        if re.fullmatch(
+            r"(?:index\s*(?:of\s+)?)?record\s+of\s+proce[\w.:;]*",
+            plain_line,
+        ):
+            return True
     folded = _fold(head)
     has_item_number = bool(
         re.search(r"\b(?:item|tel)\W*n[o0]\W*\d+", folded, re.IGNORECASE)
@@ -855,6 +869,18 @@ def _explicit_unmapped_document_heading(text: str) -> str | None:
         words = re.findall(r"[A-Za-z][A-Za-z0-9./&'-]*", candidate)
         if not 1 <= len(words) <= 8 or len(candidate) > 100:
             continue
+        # A paper-book folio is often a single letter (B, C, D) printed above
+        # a chronology row. That is not a document title. Form answers such as
+        # YES/NA are column headings, not a new outer document either.
+        if all(len(word.strip("./")) <= 1 for word in words):
+            continue
+        if len(words) == 1 and len(re.sub(r"[^A-Za-z]", "", words[0])) < 4:
+            continue
+        if re.fullmatch(
+            r"(?i)yes(?:\s*/\s*(?:no|n\.?a\.?))?|no|n\.?a\.?",
+            candidate,
+        ):
+            continue
         letters = [char for char in candidate if char.isalpha()]
         uppercase_ratio = (
             sum(char.isupper() for char in letters) / len(letters) if letters else 0
@@ -862,7 +888,15 @@ def _explicit_unmapped_document_heading(text: str) -> str | None:
         if not markdown_heading and uppercase_ratio < 0.8:
             continue
         folded = _fold(candidate)
-        if known_title.search(folded) or boilerplate.search(folded):
+        # An Index row keeps its serial ("11. ANNEXURE P/3"). That is a
+        # catalogue entry, not an outer document the taxonomy does not know.
+        without_serial = re.sub(r"^\d{1,3}[.)]\s*", "", folded)
+        if (
+            known_title.search(folded)
+            or known_title.search(without_serial)
+            or boilerplate.search(folded)
+            or boilerplate.search(without_serial)
+        ):
             continue
         # A court docket line (``Cr.M.P. No.2683 of 2026``) identifies the
         # case printed on the judgment; it is not an outer filing-document
@@ -1366,6 +1400,36 @@ def _looks_like_index_continuation(text: str) -> bool:
     # matcher below (for example ``WP1230 OF 2024-F.DOC`` pages 3, 9, 24 and 32).
     if _looks_like_judgment_continuation(text):
         return False
+    # Numbered pleading paragraphs ("2. That, it is prayed") cite the petition
+    # and the application. They are not catalogue rows. Markdown bold and an
+    # OCR split such as "pre sent application" still read as pleadings.
+    pleading = re.sub(r"[*_`]+", "", text or "")
+    pleading = re.sub(r"\bpre\s+sent\b", "present", pleading, flags=re.IGNORECASE)
+    if (
+        len(
+            re.findall(
+                r"(?mi)^\s*\d{1,2}[.)]\s+that\b",
+                pleading[:2000],
+            )
+        )
+        >= 2
+        or "present application" in _fold(pleading[:2000])
+    ):
+        return False
+    # Numbered judgment paragraphs cite the petition and an annexure. They are
+    # not Index rows (Anoop page 16 of the High Court revision).
+    if (
+        len(
+            re.findall(
+                r"(?mi)^\s*\d{1,3}[.)]\s+(?:\*+)?(?:"
+                r"it\s+is\s+(?:contended|submitted|argued|prayed|accordingly)|"
+                r"per\s+contra|no\s+other\s+argument)\b",
+                pleading[:2400],
+            )
+        )
+        >= 2
+    ):
+        return False
     if _looks_like_index_table(text):
         return True
     # Sworn numbered paragraphs are not table rows. OCR can put each
@@ -1623,6 +1687,62 @@ def _looks_like_cover_page(text: str) -> bool:
     return bool(appellate and has_cover_footer and "questions of law" not in folded)
 
 
+def _looks_like_filing_index_page(text: str) -> bool:
+    """The filing-stage list titled FILING INDEX, INDEX OF FILING, or FILING MEMO.
+
+    Its columns are copies and court fee. A paper-book Index can mention those
+    words in a row, but it maps documents to page ranges.
+    """
+    window = (text or "")[:3500]
+    folded = _fold(window)
+    if not re.search(
+        r"\b(?:filing\s+index|index\s+of\s+filing|filing\s+memo|"
+        r"index\s+of\s+documents)\b",
+        folded,
+    ):
+        return False
+    if not re.search(r"\bcourt\s+fees?\b", folded):
+        return False
+    if re.search(r"\bpage\s+no\.?\b", folded) and re.search(
+        r"\bpaper\s+book\b|\bpart[\s-]*i\b", folded
+    ):
+        return False
+    return "supreme court" in folded or bool(_is_sci_caption(text))
+
+
+def _looks_like_notarial_certificate(text: str) -> bool:
+    """Apostille or notarial authentication attached to an exhibit."""
+    folded = _fold((text or "")[:3500])
+    if not folded:
+        return False
+    if (
+        "apostille" in folded
+        or "convention de la haye" in folded
+        or "notary.ge" in folded
+        or "ministry of justice of georgia" in folded
+    ):
+        return True
+    if "notarial act" in folded:
+        return True
+    return "authentication of the signature" in folded and "notary" in folded
+
+
+def _fresh_outer_petition_opening(text: str) -> bool:
+    """A new Supreme Court pleading, not a cause title copied inside an exhibit."""
+    if _looks_like_notarial_certificate(text):
+        return False
+    if not _looks_like_sci_main_petition(text):
+        return False
+    folded = _fold((text or "")[:3000])
+    return bool(
+        "most respectfully showeth" in folded
+        or "humble petition" in folded
+        or re.search(r"\bposition\s+of\s+(?:the\s+)?parties\b", folded)
+        or "form 28" in folded
+        or "declaration in terms of rule" in folded
+    )
+
+
 def _looks_like_sci_main_petition(text: str) -> bool:
     # A High Court judgment continuation can cite the Supreme Court in its
     # opening paragraph. Repeated court-file headers and numbered judgment
@@ -1676,6 +1796,8 @@ def _looks_like_sci_main_petition(text: str) -> bool:
     if _SYNOPSIS_RE.search(head8) or _LOD_RE.search(head8):
         return False
     if _FILING_MEMO_RE.search(_heading_window(text, lines=6)):
+        return False
+    if _looks_like_filing_index_page(text):
         return False
     # The first Form-28 page commonly says "Humble Petition" and describes
     # the High Court order being challenged. That mention must not make this
@@ -1791,8 +1913,10 @@ def _outer_anchor_label(text: str) -> str | None:
         return "Cover Page"
     # The current filing's own FILING INDEX is the Filing Memo. Evaluate it
     # before the generic Index-table rule, which otherwise absorbs this page
-    # into the preceding paper-book Index. Printed headings may be bracketed.
-    if (
+    # into the preceding paper-book Index. The title may follow the cause
+    # title on the same reading-order line, and the table uses Court Fee
+    # rather than paper-book page ranges. Printed headings may be bracketed.
+    if _looks_like_filing_index_page(text) or (
         _FILING_MEMO_RE.search(text[:1800])
         and _is_sci_caption(text)
         and not _is_lower_court_caption(text)
@@ -1831,6 +1955,14 @@ def _outer_anchor_label(text: str) -> str | None:
     # 28. Its explicit title must win before generic Main Petition detection.
     if _memo_of_parties_heading(text):
         return "Memo of Parties"
+    # "AFFIDAVIT IN SUPPORT" repeats the petition's cause title. That title
+    # is the affidavit's caption, not another copy of the petition.
+    if re.search(
+        r"(?m)^\s*(?:A\s+F\s+F\s+I\s+D\s+A\s+V\s+I\s+T|AFFIDAVIT)\s+IN\s+SUPPORT\b",
+        _heading_window(text, lines=40),
+        re.IGNORECASE,
+    ):
+        return "Affidavit"
     if _looks_like_sci_main_petition(text):
         return MAIN_PETITION_PART
     # Likewise, a misspelled scanned heading such as LIMITAION is still an
@@ -2028,9 +2160,10 @@ def _annexure_run_bounds(
                 if _looks_like_volume_cover(text):
                     end = page - 1
                     break
-                if _looks_like_sci_main_petition(text):
-                    end = page - 1
-                    break
+                # A cause title or "showeth" between two stamps is the exhibit
+                # quoting the petition, not a new pleading. The next stamp is
+                # the boundary. A petition that follows the last stamp is
+                # handled in the branch below.
                 # Applications reproduced in a High Court record (e.g.
                 # Order XXXIX / Section 151 CPC applications) are part of the
                 # enclosing annexure. Only a current Supreme Court application
@@ -2064,7 +2197,7 @@ def _annexure_run_bounds(
                 text = page_text.get(page, "")
                 if _looks_like_volume_cover(text):
                     break
-                if _looks_like_sci_main_petition(text):
+                if _fresh_outer_petition_opening(text):
                     break
                 if page_starts_application(text) and _is_sci_caption(text):
                     break
@@ -2149,8 +2282,7 @@ def _force_annexure_nesting(
             # Affidavit start.  Annexure carry labels from LlamaSplit are only
             # hints; a fresh Supreme Court I.A. caption is a hard boundary.
             if (
-                _looks_like_sci_main_petition(text)
-                or _looks_like_aor_declaration(text)
+                _looks_like_aor_declaration(text)
                 or (
                     page_starts_application(text)
                     and _is_sci_caption(text)
@@ -5425,6 +5557,80 @@ def _restore_model_bracketed_annexure_continuations(
     return updated
 
 
+def _keep_apostille_with_filing_affidavit(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """The apostille stapled to an affidavit-in-support stays with it.
+
+    Only a block that actually contains a notarial certificate is moved, and
+    only while those sheets are still the petition or a generic annexure.
+    The next annexure stamp is the stop.
+    """
+    updated = {page: list(names) for page, names in page_parts.items()}
+    enclosed = {
+        page
+        for start, end, _label in _annexure_run_bounds(page_text, page_count)
+        for page in range(start, end + 1)
+    }
+    for page in range(1, page_count + 1):
+        if page in enclosed:
+            continue
+        text = page_text.get(page, "")
+        if _outer_anchor_label(text) != "Affidavit":
+            continue
+        if not re.search(r"\baffidavit\s+in\s+support\b", _fold(text)):
+            continue
+        end = page
+        for nxt in range(page + 1, page_count + 1):
+            if nxt in enclosed or annexure_ref_in_heading(page_text.get(nxt, "")):
+                break
+            anchor = _outer_anchor_label(page_text.get(nxt, ""))
+            if anchor not in {None, "Affidavit"}:
+                break
+            names = parts_on_page(updated.get(nxt))
+            if names and not any(
+                name in {MAIN_PETITION_PART, "Annexures", "Affidavit"} for name in names
+            ):
+                break
+            end = nxt
+        block = range(page, end + 1)
+        if not any(
+            _looks_like_notarial_certificate(page_text.get(item, "")) for item in block
+        ):
+            continue
+        for item in block:
+            updated[item] = ["Affidavit"]
+    return updated
+
+
+def _reclaim_quoted_petition_inside_annexure(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """Keep a quoted cause title inside the stamp that encloses it.
+
+    The Index can stretch Main Petition across sheets that only repeat the
+    pleading being authorised. Those sheets stay with the annexure until the
+    next stamp. A different specific annexure label is left as it is.
+    """
+    updated = {page: list(names) for page, names in page_parts.items()}
+    for start, end, label in _annexure_run_bounds(page_text, page_count):
+        for page in range(start, min(end, page_count) + 1):
+            names = parts_on_page(updated.get(page))
+            if not names or any(
+                family_split_name(name) == ANNEXURE_FAMILY
+                and name not in {label, "Annexures"}
+                for name in names
+            ):
+                continue
+            if any(name in {MAIN_PETITION_PART, "Annexures"} for name in names):
+                updated[page] = [label]
+    return updated
+
+
 def repair_compiled_split(
     page_parts: PagePartMap,
     page_text: Mapping[int, str],
@@ -5616,6 +5822,15 @@ def repair_compiled_split(
     # complete P-n span.
     repaired = _restore_model_bracketed_annexure_continuations(
         repaired, page_parts, page_text, page_count
+    )
+    # Index length can call the middle of a stamped exhibit a second Main
+    # Petition when those sheets quote the cause title. The stamp envelope
+    # is the boundary.
+    repaired = _reclaim_quoted_petition_inside_annexure(
+        repaired, page_text, page_count
+    )
+    repaired = _keep_apostille_with_filing_affidavit(
+        repaired, page_text, page_count
     )
     return repaired, duplicates
 
@@ -6765,6 +6980,10 @@ def _apply_indexed_outer_document_ranges(
             elif appendix_start <= page < appendix_end:
                 updated[page] = ["Appendix"]
             elif page >= affidavit_start:
+                # The petition's printed range often includes the supporting
+                # affidavit. It must stop when the next exhibit is stamped.
+                if annexure_mark_in_heading(page_text.get(page, "")):
+                    break
                 updated[page] = ["Affidavit"]
             # The Index range is authoritative for unheaded petition body
             # pages, but it must not absorb a later explicitly headed filing

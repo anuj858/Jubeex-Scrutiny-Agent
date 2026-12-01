@@ -1259,7 +1259,9 @@ async def detect_visual_marks(
                     on_log,
                     f"Visual download failed slot={slot}: {exc}",
                 )
-            except (httpx.HTTPError, OSError, RuntimeError, TypeError, KeyError) as exc:
+            except Exception as exc:
+                # A missing LlamaCloud file (404) or any other download error
+                # is a per-slot failure. It must not abort scrutiny.
                 pdf_errors[slot] = ("download_failed", str(exc)[:300])
                 await _emit_log(
                     on_log,
