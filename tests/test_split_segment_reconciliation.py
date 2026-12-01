@@ -9,6 +9,7 @@ from extraction_review.bundle_slicer import (
     SlotSlice,
     _pixmaps_visually_equivalent,
     extract_pdf_pages,
+    format_manifest_validation_errors,
     slice_bundle_pdf,
     validate_page_manifest_output,
     validate_shared_page_evidence,
@@ -56,6 +57,67 @@ def test_visual_comparison_rejects_meaningful_or_different_sized_content():
 
     assert _pixmaps_visually_equivalent(source, changed) is False
     assert _pixmaps_visually_equivalent(source, resized) is False
+
+
+def test_extract_pdf_pages_preserves_widget_visuals_and_removes_excluded_pages():
+    with pymupdf.open() as document:
+        selected = document.new_page()
+        selected.insert_text((72, 72), "Selected filing page")
+        selected.draw_rect(
+            pymupdf.Rect(70, 90, 250, 150),
+            color=(0.9, 0.7, 0.1),
+            fill=(1, 0.95, 0.75),
+        )
+        widget = pymupdf.Widget()
+        widget.field_name = "case_number"
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.field_value = "SCR-2026-000007"
+        widget.rect = pymupdf.Rect(72, 170, 260, 205)
+        selected.add_widget(widget)
+
+        excluded = document.new_page()
+        excluded.insert_text((72, 72), "EXCLUDED CONFIDENTIAL PAGE")
+        source_pdf = document.tobytes()
+
+    sliced_pdf = extract_pdf_pages(source_pdf, [1])
+
+    with pymupdf.open(stream=source_pdf, filetype="pdf") as source_document:
+        source_render = source_document[0].get_pixmap(
+            matrix=pymupdf.Matrix(1.5, 1.5),
+            colorspace=pymupdf.csRGB,
+            alpha=False,
+        )
+    with pymupdf.open(stream=sliced_pdf, filetype="pdf") as sliced_document:
+        assert sliced_document.page_count == 1
+        assert len(list(sliced_document[0].widgets() or [])) == 1
+        assert "EXCLUDED CONFIDENTIAL PAGE" not in "".join(
+            page.get_text() for page in sliced_document
+        )
+        output_render = sliced_document[0].get_pixmap(
+            matrix=pymupdf.Matrix(1.5, 1.5),
+            colorspace=pymupdf.csRGB,
+            alpha=False,
+        )
+
+    assert _pixmaps_visually_equivalent(source_render, output_render) is True
+
+
+def test_manifest_error_message_includes_page_and_slot_context():
+    message = format_manifest_validation_errors(
+        [
+            {
+                "code": "slice_source_visual_mismatch",
+                "source_page": 42,
+                "slot_id": "impugned_order",
+            },
+            {"code": "manifest_pages_missing", "pages": [8, 9]},
+        ]
+    )
+
+    assert message == (
+        "slice_source_visual_mismatch (page=42, slot=impugned_order), "
+        "manifest_pages_missing (pages=[8, 9])"
+    )
 
 
 def _slice(source_pdf, page_parts, segments):

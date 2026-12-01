@@ -467,30 +467,48 @@ def extract_pdf_pages(
     *,
     reader: PdfReader | None = None,
 ) -> bytes:
-    """Copy 1-indexed pages without flattening or losing layered resources."""
+    """Copy pages while preserving their original resource relationships.
+
+    Copying pages one-by-one into a blank document can rebuild inherited
+    resources, widget appearances, transparency groups, or OCR image layers.
+    Work on a copy of the complete source document and select the requested
+    pages instead. Full garbage collection then removes objects used only by
+    pages excluded from the slice.
+    """
     if not pages or not pdf_bytes:
         return b""
     # ``reader`` remains in the public signature for existing callers. Page
     # copying itself uses MuPDF because pypdf's add_page can lose inherited
     # form/image resources in scanned filings with layered OCR content.
     del reader
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as source:
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as output:
         valid = [
-            int(page) - 1 for page in pages if 0 <= int(page) - 1 < source.page_count
+            int(page) - 1 for page in pages if 0 <= int(page) - 1 < output.page_count
         ]
         if not valid:
             return b""
-        with pymupdf.open() as output:
-            for index in valid:
-                output.insert_pdf(
-                    source,
-                    from_page=index,
-                    to_page=index,
-                    links=True,
-                    annots=True,
-                    widgets=True,
-                )
-            return output.tobytes(garbage=4, deflate=True)
+        output.select(valid)
+        return output.tobytes(garbage=4, deflate=True)
+
+
+def format_manifest_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
+    """Return validation errors without dropping their page and slot context."""
+    formatted: list[str] = []
+    for error in errors:
+        code = str(error.get("code") or "manifest_validation_error")
+        context: list[str] = []
+        source_page = error.get("source_page")
+        page = source_page if source_page is not None else error.get("page")
+        if page is not None:
+            context.append(f"page={page}")
+        slot_id = error.get("slot_id")
+        if slot_id:
+            context.append(f"slot={slot_id}")
+        pages = error.get("pages")
+        if pages:
+            context.append(f"pages={pages}")
+        formatted.append(f"{code} ({', '.join(context)})" if context else code)
+    return ", ".join(formatted)
 
 
 def _pages_needing_family_text(

@@ -47,6 +47,7 @@ from workflows.events import Event, StartEvent, StopEvent
 from workflows.resource import Resource, ResourceConfig
 
 from .bundle_slicer import (
+    format_manifest_validation_errors,
     map_slot_pages,
     slice_bundle_pdf,
     validate_page_manifest_output,
@@ -5056,9 +5057,7 @@ class ProcessFileWorkflow(Workflow):
         if not manifest_consistency["valid"]:
             raise ValueError(
                 "Split page manifest does not match final output slices: "
-                + ", ".join(
-                    str(item["code"]) for item in manifest_consistency["errors"]
-                )
+                + format_manifest_validation_errors(manifest_consistency["errors"])
             )
         ownership["review_status"] = (
             "needs_review"
