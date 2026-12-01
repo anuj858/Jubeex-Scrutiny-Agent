@@ -1,4 +1,4 @@
-"""Synthetic tests for the staged boundary and full-segment split pipeline."""
+"""Synthetic tests for the single Split call and its page-ownership checks."""
 
 from pathlib import Path
 
@@ -6,10 +6,8 @@ import pytest
 
 from extraction_review.config import Config
 from extraction_review.process_file import (
-    _boundary_detection_configuration,
     _boundary_proposals_from_exchange,
     _classification_call_evidence,
-    _classification_configuration,
     _combined_split_configuration,
     _split_page_review_reasons,
     _segment_classification_report,
@@ -96,60 +94,6 @@ def test_remote_split_configuration_stays_one_unmodified_call() -> None:
     assert complete is False
 
 
-def test_boundary_request_is_separate_from_canonical_classification_rules() -> None:
-    units = [
-        PageUnit(
-            pdf_page=1,
-            text="ANNEXURE P-9",
-            headings=("ANNEXURE P-9",),
-            annexure_labels=("Annexure P-9",),
-            printed_page="112",
-        ),
-        PageUnit(
-            pdf_page=2,
-            text="continues",
-            paragraph_continues_previous=True,
-            sentence_continues_previous=True,
-        ),
-    ]
-
-    config = _boundary_detection_configuration(units, page_count=2)
-
-    assert config["product_type"] == "split_v1"
-    assert [category["name"] for category in config["categories"]] == [
-        "Document Segment"
-    ]
-    instructions = config["splitting_strategy"]["custom_instructions"]
-    assert "BOUNDARY DETECTION ONLY" in instructions
-    assert "PDF page 1" in instructions
-    assert "Annexure P-9" in instructions
-    assert "continues_sentence_from_previous" in instructions
-    assert len(instructions) <= 5000
-
-
-def test_boundary_request_samples_late_annexures_in_long_bundle() -> None:
-    units = [
-        PageUnit(
-            pdf_page=page,
-            text=f"ordinary continuation text on page {page}",
-            headings=(f"ANNEXURE A-{page // 3}",) if page in {123, 153, 209} else (),
-            annexure_labels=(f"Annexure A-{page // 3}",) if page in {123, 153, 209} else (),
-        )
-        for page in range(1, 229)
-    ]
-
-    instructions = _boundary_detection_configuration(
-        units, page_count=228
-    )["splitting_strategy"]["custom_instructions"]
-
-    assert len(instructions) <= 5000
-    assert "PDF page 123:" in instructions
-    assert "PDF page 153:" in instructions
-    assert "PDF page 209:" in instructions
-    assert "PDF page 228:" in instructions
-    assert "Page cues are sampled" in instructions
-
-
 def test_boundary_response_proposes_exact_physical_spans_and_gaps_for_review() -> None:
     exchange = {
         "returned": {
@@ -212,13 +156,7 @@ def test_boundary_proposals_report_missing_pages_and_contradictory_overlap():
     assert validation["missing_pages"] == [5]
     assert "contradictory_boundary_overlap" in issue_codes
     assert validation["shared_boundary_pages"] == []
-    assert _classification_configuration(
-        Config.model_validate_json(
-            (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
-        ).split,
-        validation["proposals"],
-        proposal_issues=validation["issues"],
-    ) == (None, "boundary_proposals_invalid")
+    assert validation["status"] == "needs_review"
 
 
 def test_adjacent_shared_boundary_is_explicit_and_reviewable():
@@ -233,15 +171,33 @@ def test_adjacent_shared_boundary_is_explicit_and_reviewable():
 
     assert validation["shared_boundary_pages"] == [2]
     assert validation["status"] == "needs_review"
-    config = Config.model_validate_json(
-        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
-    ).split
-    adapted, status = _classification_configuration(
-        config, validation["proposals"], proposal_issues=validation["issues"]
+
+
+def test_split_audit_records_the_single_call_configuration() -> None:
+    remote = _classification_call_evidence(
+        {"sent": {"configuration_id": "remote-split-config"}},
+        boundary_guidance_status="remote_configuration",
     )
-    assert adapted is not None
-    assert status == "sent_with_shared_boundary_pages"
-    assert "boundary-1=[1, 2]; boundary-2=[2, 3]" in adapted["splitting_strategy"]["custom_instructions"]
+    inline = _classification_call_evidence(
+        {
+            "sent": {
+                "configuration": {
+                    "splitting_strategy": {"custom_instructions": "rules"}
+                }
+            }
+        },
+        boundary_guidance_status="single_call_with_page_cues",
+    )
+
+    assert remote == {
+        "kind": "remote_configuration_id",
+        "configuration_id": "remote-split-config",
+        "boundary_guidance_sent": False,
+        "boundary_guidance_status": "remote_configuration",
+    }
+    assert inline["kind"] == "inline_configuration"
+    assert inline["configuration_id"] is None
+    assert inline["boundary_guidance_sent"] is True
 
 
 def test_boundary_and_classification_uncertainty_maps_to_physical_pages():
@@ -264,85 +220,6 @@ def test_boundary_and_classification_uncertainty_maps_to_physical_pages():
     assert "boundary:shared_boundary_page" in reasons[2]
     assert "boundary_page_missing" in reasons[4]
     assert "classification_page_overlap" in reasons[3]
-
-
-def test_classification_call_receives_boundaries_and_keeps_canonical_categories() -> None:
-    config = Config.model_validate_json(
-        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
-    ).split
-    adapted, status = _classification_configuration(
-        config,
-        [
-            {
-                "segment_id": "boundary-1",
-                "start_page": 1,
-                "end_page": 7,
-                "pages": list(range(1, 8)),
-            },
-            {
-                "segment_id": "boundary-2",
-                "start_page": 8,
-                "end_page": 10,
-                "pages": list(range(8, 11)),
-            },
-        ],
-    )
-
-    assert status == "sent"
-    assert adapted is not None
-    assert adapted["categories"] == [item.model_dump(exclude_none=True) for item in config.categories]
-    instructions = adapted["splitting_strategy"]["custom_instructions"]
-    assert "classify each proposed complete segment" in instructions
-    assert "boundary-1=[1, 2, 3, 4, 5, 6, 7]; boundary-2=[8, 9, 10]" in instructions
-    assert len(instructions) <= 5000
-
-
-def test_large_classification_call_compacts_boundary_ranges_instead_of_dropping_them() -> None:
-    config = Config.model_validate_json(
-        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
-    ).split
-    proposals = [
-        {
-            "segment_id": f"boundary-{number}",
-            "start_page": number,
-            "end_page": number,
-            "pages": [number],
-        }
-        for number in range(1, 96)
-    ]
-
-    adapted, status = _classification_configuration(config, proposals)
-
-    assert status == "sent"
-    assert adapted is not None
-    instructions = adapted["splitting_strategy"]["custom_instructions"]
-    assert instructions.startswith("CLASSIFICATION PASS.")
-    assert "boundary-1:1" in instructions
-    assert "boundary-95:95" in instructions
-    assert len(instructions) <= 5000
-
-
-def test_remote_classification_configuration_fallback_is_explicit():
-    config = Config.model_validate_json(
-        (Path(__file__).resolve().parents[1] / "configs/config.json").read_text()
-    ).split.model_copy(update={"configuration_id": "remote-split-config"})
-
-    adapted, status = _classification_configuration(
-        config, [{"segment_id": "boundary-1", "pages": [1, 2]}]
-    )
-    evidence = _classification_call_evidence(
-        {"sent": {"configuration_id": config.configuration_id}},
-        boundary_guidance_status=status,
-    )
-
-    assert adapted is None
-    assert status == "remote_configuration_cannot_be_augmented"
-    assert evidence == {
-        "kind": "remote_configuration_id",
-        "configuration_id": "remote-split-config",
-        "boundary_guidance_sent": False,
-        "boundary_guidance_status": "remote_configuration_cannot_be_augmented",
-    }
 
 
 def test_segment_classifier_keeps_complete_contiguous_physical_ranges() -> None:

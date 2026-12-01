@@ -35,7 +35,14 @@ def test_split_guidance_is_sent_in_full_with_existing_category_contract() -> Non
     assert sent["splitting_strategy"]["min_pages_per_split"] == 1
     assert sent["categories"] == source["categories"]
     assert source["configuration_id"] is None  # The inline rules must be used.
-    assert set(sent) == {"categories", "splitting_strategy"}
+    assert {"categories", "splitting_strategy"} <= set(sent) <= {
+        "categories",
+        "splitting_strategy",
+        "parse_tier",
+        "version",
+    }
+    if "version" in sent:
+        assert sent["version"] == source["version"]
     assert [item["name"] for item in sent["categories"]] == [
         "Advocate's Checklist",
         "Cover Page",
