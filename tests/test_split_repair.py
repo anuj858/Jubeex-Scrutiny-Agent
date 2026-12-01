@@ -103,6 +103,71 @@ def test_llamaparse_markdown_record_form_is_not_master_index() -> None:
     assert _outer_anchor_label(text) == "Record of Proceedings"
 
 
+def test_paperbook_index_with_court_fee_columns_is_not_record_of_proceedings() -> None:
+    from extraction_review.split_repair import (
+        _explicit_unmapped_document_heading,
+        _outer_anchor_label,
+    )
+
+    opening = (
+        "# <u>**INDEX**</u>\n"
+        "| S. No<br/>(i) | PARTICULAR<br/>(ii) Court Fee: | "
+        "Contents of Paper Book<br/>Part-I<br/>(iii) |\n"
+        "| 1. | Listing Proforma | A1 – A |\n"
+        "| 3. | Index of record of Proceedings | A |\n"
+        "| 8. | Transfer Petition with Affidavit | 1 - 12 |\n"
+    )
+    continuation = (
+        "| 11. | ***ANNEXURE P/3:***<br/>True copy of the FIR | 15 - 21 |\n"
+        "| 12. | ***ANNEXURE P/4:***<br/>True copy of the Case status | 22 |\n"
+    )
+    stay_body = (
+        "26\n"
+        "2. **That**, it is prayed that, the pleadings contained in the above "
+        "transfer petition may be treated as part of this pre sent application "
+        "for stay.\n"
+        "3. **That**, the Petitioner is a student and would face severe hardships.\n"
+        "4. **That**, attending court proceedings in Delhi would obstruct her studies.\n"
+    )
+
+    assert _outer_anchor_label(opening) == "Index"
+    assert _explicit_unmapped_document_heading(continuation) is None
+    assert _outer_anchor_label(stay_body) != "Index"
+
+
+def test_judgment_argument_page_is_not_an_index() -> None:
+    from extraction_review.split_repair import _outer_anchor_label
+
+    text = (
+        "3\n"
+        "CR-3658-2023 (O&M) 2025:PHHC:173517\n"
+        "4. It is contended that the respondent had acquired title only on "
+        "28.07.2021 and Section 20 of the Act is not fulfilled.\n"
+        "5. It is accordingly prayed that the Revision Petition be allowed "
+        "and the impugned order (Annexure P-4) be set aside.\n"
+        "6. Per contra, learned counsel for the respondent opposes the petition.\n"
+    )
+
+    assert _outer_anchor_label(text) != "Index"
+
+
+def test_true_copy_foot_stamp_names_the_next_annexure() -> None:
+    from extraction_review.document_parts import annexure_ref_in_heading
+
+    text = (
+        "Chief Judicial Magistrate, TC Dehra\n"
+        "Case Details\n"
+        "Case Type POLICE CHALLAN\n"
+        "FIR Number 75\n"
+        "Year 2024\n"
+        "//True Copy// | ANNEXURE-P/4 | 22\n"
+    )
+
+    mark = annexure_ref_in_heading(text)
+    assert mark is not None
+    assert mark.label == "Annexure P-4"
+
+
 def test_master_index_row_listing_record_of_proceedings_stays_index() -> None:
     from extraction_review.split_repair import _outer_anchor_label
 
@@ -652,6 +717,104 @@ def test_two_volume_index_recovers_missing_main_p9_and_back_matter_ranges() -> N
     assert ranges["Filing Memo"] == (647, 647)
     assert ranges["Vakalatnama"] == (648, 650)
     assert ranges["Memo of Parties"] == (651, 653)
+
+
+def test_inline_filing_index_with_court_fee_is_filing_memo() -> None:
+    from extraction_review.split_repair import _outer_anchor_label
+
+    text = (
+        "IN THE SUPREME COURT OF INDIA CIVIL ORIGINAL JURISDICTION "
+        "ARBITRATION PETITION NO. OF 2025 IN THE MATTER OF: "
+        "EASY HANDLING LLC …PETITIONER VERSUS PRADHAN AIR EXPRESS PVT. LTD. "
+        "…RESPONDENT FILING INDEX S.No. Particulars Court Fee (In Rs.) "
+        "1. Arbitration Petition with 5000 affidavit "
+        "2. Vakalatnama And Memo 10"
+    )
+
+    assert _outer_anchor_label(text) == "Filing Memo"
+
+
+def test_affidavit_in_support_keeps_its_apostille() -> None:
+    texts = {
+        1: (
+            "IN THE SUPREME COURT OF INDIA\n"
+            "ARBITRATION PETITION NO. OF 2025\nMOST RESPECTFULLY SHOWETH"
+        ),
+        2: (
+            "IN THE SUPREME COURT OF INDIA\n"
+            "ARBITRATION PETITION NO. OF 2025\n"
+            "AFFIDAVIT IN SUPPORT OF THE PETITION UNDER RULE 2(h)\n"
+            "I, Koba Lakia, do hereby solemnly affirm"
+        ),
+        3: "VERIFICATION\nThe Deponent verifies the affidavit.\nDEPONENT",
+        4: (
+            "APOSTILLE\n(Convention de La Haye du 5 octobre 1961)\n"
+            "has been signed by: Shorena Khaindrava"
+        ),
+        5: (
+            "Registration number of the notarial act #251548246\n"
+            "Authentication of the signature\nNotary Public"
+        ),
+        6: "ANNEXURE A-1\nCERTIFIED TRUE COPY OF THE RESOLUTION",
+    }
+    seeded = {page: ["Main Petition"] for page in range(1, 7)}
+
+    repaired, _ = repair_compiled_split(seeded, texts, page_count=6)
+
+    assert repaired[1] == ["Main Petition"]
+    assert all(repaired[page] == ["Affidavit"] for page in range(2, 6))
+    assert repaired[6] == ["Annexure A-1"]
+
+
+def test_apostille_pages_stay_inside_annexure_a1() -> None:
+    """Notarial pages between A-1 and A-3 are not a second petition."""
+    texts = {
+        1: (
+            "IN THE SUPREME COURT OF INDIA\n"
+            "ARBITRATION PETITION NO. OF 2025\nMOST RESPECTFULLY SHOWETH"
+        ),
+        2: (
+            "ANNEXURE A-1\nEASY HANDLING LLC\n"
+            "CERTIFIED TRUE COPY OF THE RESOLUTION PASSED AT THE MEETING "
+            "OF THE PARTNERS"
+        ),
+        3: (
+            "IN THE SUPREME COURT OF INDIA\n"
+            "ARBITRATION PETITION NO. OF 2025\nIN THE MATTER OF\n"
+            "Easy Handling LLC ...Petitioner\nVersus\n"
+            "Pradhaan Air Express Pvt. Ltd. ...Respondent\n"
+            "POSITION OF THE PARTIES\nMOST RESPECTFULLY SHOWETH:\n"
+            "The company resolved to authorise the petition."
+        ),
+        4: (
+            "Ministry of Justice of Georgia\nAPOSTILLE "
+            "(Convention de La Haye du 5 octobre 1961)\n"
+            "Country: Georgia"
+        ),
+        5: (
+            "Registration number of the notarial act #251548694\n"
+            "Name of the notarial act Authentication of the signature\n"
+            "Notary Public Shorena Khaindrava"
+        ),
+        6: (
+            "ANNEXURE A-3\nTERMINATION and REFUND NOTICE\n"
+            "To: Nipun ANAND PRADHAAN AIR EXPRESS PVT LTD"
+        ),
+    }
+    seeded = {
+        1: ["Main Petition"],
+        2: ["Annexures"],
+        3: ["Main Petition"],
+        4: ["Main Petition"],
+        5: ["Annexures"],
+        6: ["Annexures"],
+    }
+
+    repaired, _ = repair_compiled_split(seeded, texts, page_count=6)
+
+    assert repaired[1] == ["Main Petition"]
+    assert all(repaired[page] == ["Annexure A-1"] for page in range(2, 6))
+    assert repaired[6] == ["Annexure A-3"]
 
 
 def test_abbreviated_volume_heading_is_a_master_volume_cover() -> None:

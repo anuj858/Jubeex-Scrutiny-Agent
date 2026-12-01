@@ -107,6 +107,48 @@ def test_ocr_split_sci_caption_still_matches() -> None:
     assert _is_sci_caption(text)
 
 
+def test_folio_letter_on_a_chronology_page_is_not_an_unmapped_title() -> None:
+    text = (
+        "C\n"
+        "28.05.2024: Petitioner herein belongs to an economically weaker section "
+        "and she is pursuing her studies in Himachal Pradesh.\n"
+        "17.09.2025: The Magistrate took cognizance in FIR No. 0075/2024.\n"
+    )
+
+    assert _explicit_unmapped_document_heading(text) is None
+    result = structure_aware_split(
+        b"",
+        page_units=[
+            PageUnit(pdf_page=1, text="SYNOPSIS\nThe petitioner seeks transfer."),
+            PageUnit(pdf_page=2, text=text),
+            PageUnit(pdf_page=3, text="13.01.2025: The respondent filed a suit."),
+        ],
+        llama_page_parts={
+            1: ["Synopsis"],
+            2: ["List of Dates & Events"],
+            3: ["List of Dates & Events"],
+        },
+        authoritative_boundary_pages=(2,),
+        authoritative_segments=(
+            {
+                "start_page": 1,
+                "end_page": 1,
+                "category": "Synopsis",
+                "protected": True,
+            },
+            {
+                "start_page": 2,
+                "end_page": 3,
+                "category": "List of Dates & Events",
+                "protected": True,
+            },
+        ),
+    )
+
+    assert result.page_parts[2] == ["List of Dates & Events"]
+    assert result.page_parts[3] == ["List of Dates & Events"]
+
+
 def test_unmapped_document_does_not_create_duplicate_known_part() -> None:
     text = (
         "109\nFIR DETAILS\n"

@@ -18,7 +18,6 @@ from extraction_review.split_upload import ordered_parts, type_catalog, validate
 @pytest.fixture(autouse=True)
 def _preserve_all_outputs_for_legacy_contract_tests(monkeypatch):
     monkeypatch.setenv("SPLIT_OUTPUT_DOCUMENTS", "All")
-    monkeypatch.setenv("SPLIT_CLASSIFICATION_PASS", "on")
 
 
 def _pdf_bytes() -> bytes:
@@ -173,13 +172,19 @@ async def test_compiled_split_uses_llama_only_and_preserves_existing_contract(
         artifact.call_args.args[1]["split_audit"]["semantic_validation"]["status"]
         == "not_assessed_legacy_mode"
     )
-    assert client.split.create.await_count == 2
-    assert (
-        artifact.call_args.args[1]["split_audit"]["llama_segment_classification"][
-            "skipped"
-        ]
-        is False
-    )
+    assert client.split.create.await_count == 1
+    sent = client.split.create.await_args.kwargs
+    assert sent["file_input"] == "parse-job"
+    sent_names = [item["name"] for item in sent["configuration"]["categories"]]
+    assert "Document Segment" not in sent_names
+    assert "Main Petition" in sent_names
+    assert "Vakalatnama" in sent_names
+    classification = artifact.call_args.args[1]["split_audit"][
+        "llama_segment_classification"
+    ]
+    assert classification["skipped"] is False
+    assert classification["calls"] == 1
+    assert classification["job_id"] == "spl-raw"
     # Same response fields, including compatibility fields; no added API format.
     assert "llama_split" in result.model_dump()
     assert result.agent_data_id is None
@@ -209,79 +214,116 @@ def test_split_python_rules_flag(monkeypatch, value, enabled):
     assert process_file.split_python_rules_enabled() is enabled
 
 
-@pytest.mark.parametrize(
-    ("value", "enabled"),
-    [
-        (None, True),
-        ("", True),
-        ("on", True),
-        ("true", True),
-        ("1", True),
-        ("yes", True),
-        ("off", False),
-        ("false", False),
-        ("0", False),
-        ("no", False),
-        ("maybe", True),
-    ],
-)
-def test_split_classification_pass_flag(monkeypatch, value, enabled):
-    if value is None:
-        monkeypatch.delenv("SPLIT_CLASSIFICATION_PASS", raising=False)
-    else:
-        monkeypatch.setenv("SPLIT_CLASSIFICATION_PASS", value)
-    assert process_file.split_classification_pass_enabled() is enabled
-
-
-@pytest.mark.asyncio
-async def test_classification_pass_off_makes_one_llamacloud_split_call(
-    monkeypatch, caplog
-) -> None:
-    from extraction_review.structure_split import PageUnit
-
+async def _prepare(monkeypatch, segments, units):
     monkeypatch.setenv("SPLIT_RECONCILIATION_MODE", "llama_only")
-    monkeypatch.setenv("SPLIT_CLASSIFICATION_PASS", "off")
     monkeypatch.setenv("SKIP_SLOT_PDF_UPLOAD", "true")
     monkeypatch.setattr(
         process_file, "_load_bundle_pdf", AsyncMock(return_value=_pdf_bytes())
     )
     monkeypatch.setattr(
         "extraction_review.structure_split.extract_page_units",
-        Mock(
-            return_value=[PageUnit(pdf_page=i, text=f"page {i}") for i in range(1, 7)]
-        ),
+        Mock(return_value=units),
     )
     monkeypatch.setattr(
         process_file, "collect_optional_usage", AsyncMock(return_value={})
     )
     artifact = Mock()
     monkeypatch.setattr(process_file, "upload_step_json", artifact)
-    segments = [
-        {"category": "Document Segment", "pages": [1, 2]},
-        {"category": "Document Segment", "pages": [3, 4, 5, 6]},
-    ]
     client = _client(segments)
-    state = process_file.PrepareState(file_id="dfl-source", filename="source.pdf")
     ctx = SimpleNamespace(
-        store=SimpleNamespace(get_state=AsyncMock(return_value=state)),
+        store=SimpleNamespace(
+            get_state=AsyncMock(
+                return_value=process_file.PrepareState(
+                    file_id="dfl-source", filename="source.pdf"
+                )
+            )
+        ),
         write_event_to_stream=Mock(),
     )
-    with caplog.at_level("INFO"):
-        await process_file.ProcessFileWorkflow().prepare_bundle(
-            process_file.FileClassifiedEvent(filing_type="SLP_CIVIL"),
-            ctx,
-            client,
-            _config().split,
-            _config().parse,
-        )
+    result = await process_file.ProcessFileWorkflow().prepare_bundle(
+        process_file.FileClassifiedEvent(filing_type="SLP_CIVIL"),
+        ctx,
+        client,
+        _config().split,
+        _config().parse,
+    )
+    return result, client, artifact
+
+
+@pytest.mark.asyncio
+async def test_one_split_response_keeps_matching_ranges_and_types(monkeypatch) -> None:
+    from extraction_review.structure_split import PageUnit
+
+    units = [PageUnit(pdf_page=page, text=f"continuation {page}") for page in range(1, 7)]
+    segments = [
+        {"category": "Main Petition", "pages": [1, 2]},
+        {"category": "Application", "pages": [3]},
+        {"category": "Application", "pages": [4]},
+        {"category": "uncategorized", "pages": [5, 6]},
+    ]
+    result, client, artifact = await _prepare(monkeypatch, segments, units)
+
     assert client.split.create.await_count == 1
-    assert "SPLIT_CLASSIFICATION_PASS=off" in caplog.text
+    assert client.split.create.await_args.kwargs["file_input"] == "parse-job"
+    assert result.slot_pages == {
+        "petition": [{"start": 1, "end": 2}],
+        "application_1": [{"start": 3, "end": 3}],
+        "application_2": [{"start": 4, "end": 4}],
+        "undefined": [{"start": 5, "end": 6}],
+    }
     classification = artifact.call_args.args[1]["split_audit"][
         "llama_segment_classification"
     ]
-    assert classification["skipped"] is True
-    assert classification["job_id"] is None
-    assert "classification_pass_skipped" in classification["issues"]
+    boundary = artifact.call_args.args[1]["split_audit"]["llama_boundary_detection"]
+    assert classification["job_id"] == boundary["job_id"] == "spl-raw"
+    assert classification["calls"] == boundary["calls"] == 1
+    assert "classification_ranges_differ_from_boundary_proposals" not in classification[
+        "issues"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_one_split_response_keeps_type_local_headings_do_not_name(
+    monkeypatch,
+) -> None:
+    from extraction_review.split_repair import _outer_anchor_label
+    from extraction_review.structure_split import PageUnit
+
+    text = "Authority in favour of the advocate on record, signed at New Delhi."
+    assert _outer_anchor_label(text) != "Vakalatnama"
+    units = [PageUnit(pdf_page=page, text=text) for page in range(1, 7)]
+    segments = [{"category": "Vakalatnama", "pages": [1, 2, 3, 4, 5, 6]}]
+    result, client, _artifact = await _prepare(monkeypatch, segments, units)
+
+    assert client.split.create.await_count == 1
+    assert result.slot_pages == {
+        "vakalatnama_appearance": [{"start": 1, "end": 6}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_one_split_response_keeps_explicit_annexure_over_model_type(
+    monkeypatch,
+) -> None:
+    from extraction_review.structure_split import PageUnit
+
+    units = [
+        PageUnit(
+            pdf_page=1,
+            text="ANNEXURE P-1\nCertified copy of the order under challenge",
+        ),
+        *[
+            PageUnit(pdf_page=page, text="order continuation")
+            for page in range(2, 7)
+        ],
+    ]
+    segments = [{"category": "Impugned Order", "pages": [1, 2, 3, 4, 5, 6]}]
+    result, client, _artifact = await _prepare(monkeypatch, segments, units)
+
+    assert client.split.create.await_count == 1
+    assert result.slot_pages == {
+        "annexure_p1": [{"start": 1, "end": 6}],
+    }
 
 
 @pytest.mark.parametrize(
@@ -406,22 +448,17 @@ async def test_enabled_mode_runs_local_pipeline_and_slices_repaired_assignments(
     assert execution_order == [
         "extract_original_pages",
         "llama_split_proposals",
-        "llama_split_proposals",
     ]
+    assert len(split_requests) == 1
+    sent_names = [
+        item["name"] for item in split_requests[0]["configuration"]["categories"]
+    ]
+    assert "Document Segment" not in sent_names
+    assert "Main Petition" in sent_names
+    assert split_requests[0]["file_input"] == "parse-job"
     assert (
-        split_requests[0]["configuration"]["categories"][0]["name"]
-        == "Document Segment"
-    )
-    assert split_requests[1]["configuration"]["categories"]
-    assert (
-        split_requests[1]["configuration"]["categories"][0]["name"]
-        != "Document Segment"
-    )
-    assert (
-        "boundary-1=[1, 2, 3, 4, 5, 6]"
-        in split_requests[1]["configuration"]["splitting_strategy"][
-            "custom_instructions"
-        ]
+        len(split_requests[0]["configuration"]["splitting_strategy"]["custom_instructions"])
+        <= 5000
     )
     read.assert_called_once_with(
         pdf_bytes,
