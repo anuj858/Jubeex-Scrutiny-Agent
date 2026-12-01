@@ -1064,7 +1064,10 @@ _HC_APPEAL_CASE_RE = re.compile(
     r"(?i)\b(?:cra|cr\.?\s*a\.?|criminal\s+appeal)\s*(?:no\.?)?\s*\d+"
 )
 _NEUTRAL_CITATION_LINE_RE = re.compile(
-    r"(?m)^\s*(\d{4}\s*:\s*[A-Z][A-Z0-9]*\s*:\s*\d{1,8})\s*$"
+    # Court exports commonly wrap the repeated neutral citation in
+    # parentheses (for example ``( 2024:HHC:5160 )``).  Treat that as the
+    # same running identifier as the unwrapped form.
+    r"(?m)^\s*\(?\s*(\d{4}\s*:\s*[A-Z][A-Z0-9]*\s*:\s*\d{1,8})\s*\)?\s*$"
 )
 _RUNNING_COURT_CASE_RE = re.compile(
     r"(?im)^\s*(?:\d{1,3}\s+)?(?:w\.?\s*[ap]\.?\s*(?:\([a-z]\))?|"
@@ -1092,7 +1095,10 @@ def _court_record_neutral_citation(text: str) -> str | None:
 def _looks_like_judgment_continuation(text: str) -> bool:
     """Recognize numbered judgment prose under a repeated court-file header."""
     head = text[:2400]
-    if not _COURT_JUDGMENT_RUNNING_HEADER_RE.search(_heading_window(text, lines=12)):
+    heading = _heading_window(text, lines=12)
+    has_running_case = bool(_COURT_JUDGMENT_RUNNING_HEADER_RE.search(heading))
+    has_neutral_citation = bool(_NEUTRAL_CITATION_LINE_RE.search(heading))
+    if not (has_running_case or has_neutral_citation):
         return False
     if any(_is_index_heading_line(line) for line in head.splitlines()[:16]):
         return False

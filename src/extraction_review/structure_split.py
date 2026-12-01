@@ -142,6 +142,22 @@ def _has_explicit_annexure_heading(text: str) -> bool:
             ) and re.fullmatch(r"\d{1,4}", cells[position + 1]):
                 return True
     return False
+
+
+def _has_explicit_index_opening(text: str) -> bool:
+    """Require a real Index title before breaking an agreed outer segment.
+
+    ``_looks_like_index_continuation`` is intentionally permissive because it
+    also recovers later pages of an already established Index.  It must not be
+    used as proof that a new Index starts inside a protected document: numbered
+    judgment paragraphs can mention petitions/applications often enough to
+    satisfy that continuation heuristic.  A new outer boundary needs its own
+    explicit title.
+    """
+    lines = [line for line in (text or "").splitlines() if line.strip()][:16]
+    return any(_is_index_heading_line(line) for line in lines)
+
+
 _CENTERED_TITLE_RE = re.compile(
     r"(?m)^\s{0,40}(ANNEXURE|EXHIBIT|VAKALATNAMA|AFFIDAVIT|SYNOPSIS|"
     r"LIST OF DATES|MEMO OF PARTIES|FILING MEMO|IMPUGNED)\b",
@@ -2059,6 +2075,10 @@ def reconcile_compiled_split(
                 and classification_supports_labels(direct, new)
                 and "outer_anchor" in direct.signals
                 and _outer_anchor_label(page_text.get(page, "")) == new[0]
+                and (
+                    new[0] != "Index"
+                    or _has_explicit_index_opening(page_text.get(page, ""))
+                )
                 and original_segment_range
                 and proposed_segment_range
                 and original_segment_range[0] == page
@@ -2316,6 +2336,7 @@ def reconcile_compiled_split(
                     or (
                         new[0] == "Index"
                         and _outer_anchor_label(page_text.get(page, "")) == "Index"
+                        and _has_explicit_index_opening(page_text.get(page, ""))
                     )
                     or (
                         new[0] == "Cover Page"
