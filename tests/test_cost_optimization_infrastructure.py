@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 
@@ -40,3 +41,22 @@ def test_deployments_do_not_restore_idle_dev_or_production_workers() -> None:
     assert "ApproximateNumberOfMessagesDelayed" in workflow
     assert "if (( backlog > 0 )); then" in workflow
     assert "desired_count=1" in workflow
+
+
+def test_production_github_role_can_only_read_required_queue_attributes() -> None:
+    policy = json.loads(
+        (ROOT / "infrastructure/iam/github-actions-production-policy.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    statements = policy["Statement"]
+    queue_statement = next(
+        statement
+        for statement in statements
+        if statement["Action"] == "sqs:GetQueueAttributes"
+    )
+    assert queue_statement["Effect"] == "Allow"
+    assert set(queue_statement["Resource"]) == {
+        "arn:aws:sqs:ap-south-1:893338224943:jubeex-prod-ingestion-jobs",
+        "arn:aws:sqs:ap-south-1:893338224943:jubeex-prod-scrutiny-jobs",
+    }
