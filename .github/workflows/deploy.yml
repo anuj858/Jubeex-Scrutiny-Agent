@@ -305,6 +305,9 @@ jobs:
           AGENT_TASK: ${{ steps.tasks.outputs.agent }}
           AGENT_SERVICE: ${{ needs.select-environment.outputs.agent_service }}
           ENVIRONMENT_NAME: ${{ needs.select-environment.outputs.name }}
+          INGESTION_QUEUE: ${{ needs.select-environment.outputs.ingestion_queue }}
+          SCRUTINY_QUEUE: ${{ needs.select-environment.outputs.scrutiny_queue }}
+          DEV_SERVICES_ENABLED: ${{ vars.DEV_SERVICES_ENABLED || 'false' }}
         run: |
           set -euo pipefail
           for specification in \
@@ -315,9 +318,37 @@ jobs:
             service="${specification%%=*}"
             task="${specification#*=}"
             desired_count=1
-            if [[ "${ENVIRONMENT_NAME}" == "dev-staging" ]] && \
-               [[ "${service}" == *-ingestion-worker || "${service}" == *-scrutiny-worker ]]; then
-              desired_count=2
+            if [[ "${ENVIRONMENT_NAME}" == "dev-staging" ]]; then
+              # Dev/staging remains off unless explicitly enabled through the
+              # GitHub environment variable. This prevents every deployment
+              # from silently restoring seven always-on Fargate tasks.
+              if [[ "${DEV_SERVICES_ENABLED,,}" != "true" ]]; then
+                desired_count=0
+              elif [[ "${service}" == *-ingestion-worker || "${service}" == *-scrutiny-worker ]]; then
+                desired_count=2
+              fi
+            elif [[ "${service}" == *-ingestion-worker || "${service}" == *-scrutiny-worker ]]; then
+              queue_url="${SCRUTINY_QUEUE}"
+              [[ "${service}" == *-ingestion-worker ]] && queue_url="${INGESTION_QUEUE}"
+              queue_attributes="$(aws sqs get-queue-attributes \
+                --queue-url "${queue_url}" \
+                --attribute-names \
+                  ApproximateNumberOfMessages \
+                  ApproximateNumberOfMessagesNotVisible \
+                  ApproximateNumberOfMessagesDelayed \
+                --query Attributes \
+                --output json)"
+              backlog="$(jq -r '
+                ([
+                  .ApproximateNumberOfMessages,
+                  .ApproximateNumberOfMessagesNotVisible,
+                  .ApproximateNumberOfMessagesDelayed
+                ] | map(tonumber) | add) // 0
+              ' <<<"${queue_attributes}")"
+              desired_count=0
+              if (( backlog > 0 )); then
+                desired_count=1
+              fi
             fi
             aws ecs update-service \
               --cluster "${CLUSTER}" \
