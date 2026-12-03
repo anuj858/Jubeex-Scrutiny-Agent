@@ -919,6 +919,28 @@ def _annexure_mark_from_title_or_stamp(
                     mark = _annexure_mark_from_match(match)
                     if mark is not None:
                         return mark
+        # A case-status sheet can close with the stamp instead of opening
+        # with it: ``//True Copy// | ANNEXURE-P/4 | 22``.
+        for line in lines[-3:]:
+            if not re.search(r"(?i)true\s+copy", line):
+                continue
+            cells = [cell.strip() for cell in line.split("|")]
+            for position, cell in enumerate(cells[:-1]):
+                if position and re.fullmatch(r"\d{1,3}[.)]", cells[position - 1]):
+                    continue
+                match = _ANNEXURE_TITLE_LINE_RE.match(cell)
+                if (
+                    match
+                    and match.end() == len(cell)
+                    and (
+                        match.groupdict().get("series")
+                        or match.groupdict().get("bare_series")
+                    )
+                    and re.fullmatch(r"\d{1,4}", cells[position + 1])
+                ):
+                    mark = _annexure_mark_from_match(match)
+                    if mark is not None:
+                        return mark
 
     # An outer paper-book stamp can sit above an enclosed tribunal document's
     # own MASTER INDEX. Preserve that first-line stamp; the local Index is not
@@ -1408,13 +1430,25 @@ def _is_real_split_label(name: str) -> bool:
 def _looks_like_index_table(text: str) -> bool:
     head_text = text[:1400]
     head = _fold(head_text)
+    # ``FILING INDEX`` is the filing-stage list (Filing Memo). The word
+    # "index" inside that title, plus a Particulars / Court Fee table, is not
+    # the paper-book Index.
+    if re.search(r"\bfiling\s+index\b|\bindex\s+of\s+filing\b", head):
+        return False
     has_index_heading = any(
         _is_index_heading_line(line) for line in head_text.splitlines()[:12]
     )
-    if not (
-        ("index" in head or has_index_heading)
-        and ("particulars" in head or "page no" in head or "part i" in head)
-    ):
+    paperbook_columns = bool(
+        "particulars" in head
+        or "page no" in head
+        or "part i" in head
+        or "part-i" in head
+        or (
+            re.search(r"\bparticulars?\b", head)
+            and ("paper book" in head or "court fee" in head)
+        )
+    )
+    if not (("index" in head or has_index_heading) and paperbook_columns):
         return False
 
     # A reproduced lower-court pleading can begin with the outer paper-book
@@ -1440,9 +1474,7 @@ def _looks_like_index_table(text: str) -> bool:
     ):
         return False
 
-    return ("index" in head or has_index_heading) and (
-        "particulars" in head or "page no" in head or "part i" in head
-    )
+    return ("index" in head or has_index_heading) and paperbook_columns
 
 
 def _looks_like_sci_interlocutory(text: str) -> bool:

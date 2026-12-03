@@ -189,26 +189,6 @@ def llama_large_upload_bytes() -> int:
     )
 
 
-def split_classification_pass_enabled() -> bool:
-    """Whether the second LlamaSplit call, which names the page ranges, runs.
-
-    ``SPLIT_CLASSIFICATION_PASS`` accepts ``on``, ``true``, ``1``, ``yes`` and
-    ``off``, ``false``, ``0``, ``no``. Unset keeps the second call.
-    """
-    raw = (os.getenv("SPLIT_CLASSIFICATION_PASS") or "").strip().lower()
-    if not raw:
-        return True
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    logger.warning(
-        "SPLIT_CLASSIFICATION_PASS=%s is not on or off; keeping the second LlamaSplit call",
-        raw,
-    )
-    return True
-
-
 def split_reconciliation_mode() -> str:
     """Resolve the split mode; the staged boundary/review flow is the default.
 
@@ -1551,13 +1531,12 @@ async def _split_page_parts(
     return mapping, str(getattr(completed, "id", None) or job.id), exchange
 
 
-def _boundary_detection_configuration(
-    page_units: Sequence[PageUnit], *, page_count: int
-) -> dict[str, Any]:
-    """Build a compact, boundary-only Split request from parsed page evidence."""
+def _page_cue_candidates(
+    page_units: Sequence[PageUnit],
+) -> list[tuple[int, int, str]]:
+    """Rank parsed page cues so late annexures can compete with early pages."""
     evidence: list[tuple[int, int, str]] = []
-    selected = list(page_units)
-    for unit in selected:
+    for unit in page_units:
         headings = getattr(unit, "headings", ())
         annexure_labels = getattr(unit, "annexure_labels", ())
         paragraph_starts = getattr(unit, "paragraph_starts", ())
@@ -1594,24 +1573,22 @@ def _boundary_detection_configuration(
         evidence.append(
             (unit.pdf_page, priority, f"PDF page {unit.pdf_page}: " + "; ".join(cues))
         )
-    prefix = (
-        "BOUNDARY DETECTION ONLY. Do not classify legal document types. "
-        f"Analyze all {page_count} physical PDF pages and propose document starts, "
-        "continuations, ends, and uncertain transitions. Use the page evidence below "
-        "and neighboring-page context. Preserve page order; do not omit pages. Return "
-        "one segment per plausible complete document, and do not merge merely because "
-        "a continuation page lacks a repeated heading. An Annexure name appearing in "
-        "an Index row, chronology event, petition paragraph, affidavit, application, "
-        "or any other ongoing document is a reference, not a new document start. An "
-        "unheaded continuation remains in its open document. Mark ambiguous transitions "
-        "for review.\n"
-        "Parsed page cues (physical page order):\n"
-    )
-    # Select across the entire file, with high-evidence pages first. Reserve
-    # space for the first/last page and distribute the rest by physical-page
-    # bucket so late annexures are not silently excluded by prompt truncation.
-    omission = "[Page cues are sampled across the PDF; inspect uncued pages in the PDF itself.]"
-    budget = _SPLIT_CUSTOM_INSTRUCTIONS_MAX - len(prefix) - len(omission) - 2
+    return evidence
+
+
+def _select_page_cues(
+    evidence: Sequence[tuple[int, int, str]],
+    *,
+    page_count: int,
+    budget: int,
+) -> tuple[list[str], bool]:
+    """Select cues across the file, with high-evidence pages first.
+
+    Reserve the first and last page, then distribute the rest by physical-page
+    bucket so late annexures are not silently excluded by prompt truncation.
+    """
+    if budget <= 0 or not evidence:
+        return [], bool(evidence)
     bucket_width = max(1, (page_count + 15) // 16)
     buckets: dict[int, list[tuple[int, int, str]]] = {}
     chosen: list[tuple[int, int, str]] = []
@@ -1640,10 +1617,39 @@ def _boundary_detection_configuration(
         if not progressed:
             break
     chosen.sort(key=lambda item: item[0])
-    cue_lines = [item[2] for item in chosen]
+    return [item[2] for item in chosen], len(chosen) < len(evidence)
+
+
+_PAGE_CUE_OMISSION = (
+    "[Page cues are sampled across the PDF; inspect uncued pages in the PDF itself.]"
+)
+
+
+def _boundary_detection_configuration(
+    page_units: Sequence[PageUnit], *, page_count: int
+) -> dict[str, Any]:
+    """Build a compact, boundary-only Split request from parsed page evidence."""
+    evidence = _page_cue_candidates(page_units)
+    prefix = (
+        "BOUNDARY DETECTION ONLY. Do not classify legal document types. "
+        f"Analyze all {page_count} physical PDF pages and propose document starts, "
+        "continuations, ends, and uncertain transitions. Use the page evidence below "
+        "and neighboring-page context. Preserve page order; do not omit pages. Return "
+        "one segment per plausible complete document, and do not merge merely because "
+        "a continuation page lacks a repeated heading. An Annexure name appearing in "
+        "an Index row, chronology event, petition paragraph, affidavit, application, "
+        "or any other ongoing document is a reference, not a new document start. An "
+        "unheaded continuation remains in its open document. Mark ambiguous transitions "
+        "for review.\n"
+        "Parsed page cues (physical page order):\n"
+    )
+    budget = _SPLIT_CUSTOM_INSTRUCTIONS_MAX - len(prefix) - len(_PAGE_CUE_OMISSION) - 2
+    cue_lines, omitted = _select_page_cues(
+        evidence, page_count=page_count, budget=budget
+    )
     instruction = prefix + "\n".join(cue_lines)
-    if len(chosen) < len(evidence):
-        instruction += "\n" + omission
+    if omitted:
+        instruction += "\n" + _PAGE_CUE_OMISSION
     if len(instruction) > _SPLIT_CUSTOM_INSTRUCTIONS_MAX:
         raise ValueError(
             "Boundary-only instructions exceed the Split API character limit"
@@ -1658,6 +1664,56 @@ def _boundary_detection_configuration(
         ],
         "splitting_strategy": {"custom_instructions": instruction},
     }
+
+
+def _combined_split_configuration(
+    split_config: SplitConfig,
+    page_units: Sequence[PageUnit],
+    *,
+    page_count: int,
+) -> tuple[dict[str, Any] | None, str, bool]:
+    """One Split request that returns page ranges and canonical document types.
+
+    A saved remote configuration cannot be augmented, so that call is sent by
+    id. Inline rules keep the canonical categories. Parsed page cues are
+    appended only while the combined instructions stay within the Split API
+    character limit; the canonical rules are never truncated to make room.
+    """
+    if getattr(split_config, "configuration_id", None):
+        return None, "remote_configuration", False
+    configuration = _split_api_configuration(split_config)
+    strategy = dict(configuration.get("splitting_strategy") or {})
+    instructions = str(strategy.get("custom_instructions") or "")
+    header = (
+        "\nSAME RESPONSE: return each document as one physical page range with "
+        "exactly one canonical category. Do not use a generic segment label. An "
+        "Annexure name in an Index row, chronology, petition, affidavit, or "
+        "application is a reference, not a new document start. An unheaded "
+        "continuation stays in its open document.\n"
+        "Parsed page cues (physical page order):\n"
+    )
+    remaining = (
+        _SPLIT_CUSTOM_INSTRUCTIONS_MAX
+        - len(instructions)
+        - len(header)
+        - len(_PAGE_CUE_OMISSION)
+        - 1
+    )
+    cue_lines, omitted = _select_page_cues(
+        _page_cue_candidates(page_units),
+        page_count=page_count,
+        budget=remaining,
+    )
+    if not cue_lines:
+        return configuration, "single_call_canonical_instructions", False
+    block = header + "\n".join(cue_lines)
+    if omitted:
+        block += "\n" + _PAGE_CUE_OMISSION
+    if len(instructions) + len(block) > _SPLIT_CUSTOM_INSTRUCTIONS_MAX:
+        return configuration, "single_call_canonical_instructions", False
+    strategy["custom_instructions"] = instructions + block
+    configuration["splitting_strategy"] = strategy
+    return configuration, "single_call_with_page_cues", not omitted
 
 
 def _validated_segment_pages(
@@ -1879,10 +1935,10 @@ def _refine_boundary_proposals_with_classified_openings(
     classification_report: Mapping[str, Any],
     page_texts: Mapping[int, str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Split an overbroad boundary at independently verified classifier openings.
+    """Split an overbroad range at independently verified classifier openings.
 
-    The boundary pass remains authoritative unless the classification pass
-    covers the complete candidate range contiguously. Each internal transition
+    Page lists stay authoritative unless the classified segments cover the
+    complete candidate range contiguously. Each internal transition
     is then evaluated independently: a weak transition stays inside its current
     boundary, but it no longer suppresses other transitions that have matching
     outer-document evidence. This avoids an all-or-nothing failure where one
@@ -2126,7 +2182,9 @@ def _classification_call_evidence(
         if configuration_id
         else "inline_configuration",
         "configuration_id": configuration_id,
-        "boundary_guidance_sent": (
+        "boundary_guidance_sent": boundary_guidance_status
+        == "single_call_with_page_cues"
+        or (
             boundary_guidance_status.startswith("sent")
             and "These are exact physical PDF page lists" in instructions
         ),
@@ -4475,16 +4533,23 @@ class ProcessFileWorkflow(Workflow):
             parse_seconds,
         ) = await load_and_prepare_pdf()
         # The stable Split API accepts a completed Parse job id as file_input.
-        # Both model passes therefore see exactly the OCR/layout representation
-        # that feeds local deterministic validation.
+        # The one Split call sees the same OCR/layout representation that feeds
+        # local deterministic validation, and its segments supply both the page
+        # ranges and the canonical document types.
         split_input_id = split_parse_job_id
         boundary_started = start_timer()
-        boundary_config = _boundary_detection_configuration(
-            page_units, page_count=pdf_page_count
+        (
+            split_api_configuration,
+            boundary_guidance_status,
+            split_cues_complete,
+        ) = _combined_split_configuration(
+            split_config, page_units, page_count=pdf_page_count
         )
-        _boundary_pages, boundary_job_id, boundary_exchange = await run_llama_split(
-            api_configuration=boundary_config
+        page_parts, split_job_id, llama_split = await run_llama_split(
+            api_configuration=split_api_configuration
         )
+        boundary_job_id = split_job_id
+        boundary_exchange = llama_split
         boundary_validation = _boundary_proposals_from_exchange(
             boundary_exchange, page_count=pdf_page_count
         )
@@ -4499,41 +4564,6 @@ class ProcessFileWorkflow(Workflow):
         boundary_validation["proposals"] = boundary_proposals
         boundary_validation["explicit_annexure_refinements"] = boundary_refinements
         boundary_seconds = elapsed_seconds(boundary_started) or 0.0
-        # Classification is a distinct second SplitV1 pass with the canonical
-        # configured categories/rules; boundary labels are never reused as types.
-        classification_config, boundary_guidance_status = _classification_configuration(
-            split_config,
-            boundary_proposals,
-            proposal_issues=boundary_validation["issues"],
-        )
-        classification_started = start_timer()
-        run_classification = split_classification_pass_enabled()
-        if run_classification:
-            split_result = await run_llama_split(
-                api_configuration=classification_config
-            )
-            page_parts, split_job_id, llama_split = split_result
-        else:
-            logger.info(
-                "[SplitMode] skipping the second LlamaSplit call "
-                "(SPLIT_CLASSIFICATION_PASS=off)"
-            )
-            ctx.write_event_to_stream(
-                Status(
-                    level="info",
-                    message=(
-                        "Skipping the second LlamaSplit call; "
-                        "page ranges come from the first call only"
-                    ),
-                )
-            )
-            split_job_id = None
-            llama_split = {
-                "sent": None,
-                "returned": {"result": {"segments": []}},
-                "skipped": True,
-            }
-            page_parts = {}
         raw_classification_page_parts = page_parts
         classification_report = _segment_classification_report(
             llama_split, page_count=pdf_page_count
@@ -4553,10 +4583,7 @@ class ProcessFileWorkflow(Workflow):
             tuple(item["source_pages"]) for item in classification_report["segments"]
         }
         proposed_ranges = {tuple(item["pages"]) for item in boundary_proposals}
-        if not run_classification:
-            classification_report["issues"].append("classification_pass_skipped")
-            classification_report["status"] = "skipped"
-        elif proposed_ranges != raw_classified_ranges:
+        if proposed_ranges != raw_classified_ranges:
             classification_report["issues"].append(
                 "classification_ranges_differ_from_boundary_proposals"
             )
@@ -4571,9 +4598,9 @@ class ProcessFileWorkflow(Workflow):
             page_count=pdf_page_count,
             page_texts={unit.pdf_page: unit.text for unit in page_units},
         )
-        # From this point onward, page ownership comes only from the boundary
-        # pass. The classification response supplies document types, never new
-        # page ranges. Keep the raw map in the audit for diagnosis.
+        # Page lists from the single Split response own the ranges. Its
+        # categories name those ranges. Local refinement may narrow a range,
+        # and it must not call Split again. Keep the raw map for diagnosis.
         page_parts = llama_page_parts
         classification_report["boundary_segments"] = authoritative_boundary_segments
         classification_report["ownership_reconciliation"] = {
@@ -4586,32 +4613,21 @@ class ProcessFileWorkflow(Workflow):
             classification_report["issues"].extend(
                 f"ownership:{item['code']}" for item in ownership_reconciliation_issues
             )
-        classification_seconds = elapsed_seconds(classification_started) or 0.0
         logger.info(
-            "[SplitTiming] mode=%s boundary=%.1fs classification=%.1fs "
-            "source_parse=%.1fs pages=%s",
+            "[SplitTiming] mode=%s split=%.1fs source_parse=%.1fs pages=%s",
             split_mode,
             boundary_seconds,
-            classification_seconds,
             parse_seconds,
             pdf_page_count,
         )
         boundary_usage = await collect_optional_usage(
-            llama_cloud_client, product="split", job_id=boundary_job_id
+            llama_cloud_client, product="split", job_id=split_job_id
         )
         usage_jobs = [
             *(state.llamacloud_jobs or []),
             split_parse_usage,
             boundary_usage,
         ]
-        if split_job_id:
-            usage_jobs.append(
-                await collect_optional_usage(
-                    llama_cloud_client,
-                    product="split",
-                    job_id=split_job_id,
-                )
-            )
         usage_summary = summarize_llamacloud_usage(usage_jobs)
         logger.info("[Usage] %s", usage_status_message(usage_summary))
 
@@ -4709,13 +4725,13 @@ class ProcessFileWorkflow(Workflow):
             source_pdf_sha256=hashlib.sha256(pdf_bytes).hexdigest(),
         )
         split_audit["llama_boundary_detection"] = {
-            "job_id": boundary_job_id,
+            "job_id": split_job_id,
+            "calls": 1,
             "proposals": boundary_proposals,
             "validation": boundary_validation,
             "seconds": round(boundary_seconds, 3),
             "evidence_page_count": len(page_units),
-            "evidence_complete": "Page cues are sampled"
-            not in boundary_config["splitting_strategy"]["custom_instructions"],
+            "evidence_complete": split_cues_complete,
         }
         split_audit["source_parse"] = {
             "job_id": split_parse_job_id,
@@ -4727,7 +4743,8 @@ class ProcessFileWorkflow(Workflow):
         }
         split_audit["llama_segment_classification"] = {
             "job_id": split_job_id,
-            "skipped": not run_classification,
+            "calls": 1,
+            "skipped": False,
             "boundary_guidance_status": boundary_guidance_status,
             "configuration_used": _classification_call_evidence(
                 llama_split, boundary_guidance_status=boundary_guidance_status
@@ -4736,25 +4753,19 @@ class ProcessFileWorkflow(Workflow):
         }
         if (
             split_audit["llama_segment_classification"]["status"] != "clear"
-            or boundary_guidance_status != "sent"
             or boundary_validation["status"] != "clear"
         ):
             split_audit.setdefault("flags", []).append(
                 {
                     "code": "llama_segment_classification_incomplete",
                     "severity": "warning",
-                    "message": "The complete-segment classification could not be fully validated or was not supplied all candidate boundaries.",
+                    "message": "The split response could not be fully validated as page ranges and canonical document types.",
                     "details": [
                         *split_audit["llama_segment_classification"]["issues"],
                         *[
                             f"boundary:{issue['code']}"
                             for issue in boundary_validation["issues"]
                         ],
-                        *(
-                            []
-                            if boundary_guidance_status == "sent"
-                            else [boundary_guidance_status]
-                        ),
                     ],
                 }
             )

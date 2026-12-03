@@ -63,15 +63,15 @@ instructions are never silently truncated.
 
 `SPLIT_RECONCILIATION_MODE` selects compiled-upload and split-petition behavior:
 
-- `llama_only`: compatibility mode. Page parsing and extraction still run;
-  Llama boundary detection and complete-segment classification are separate
-  calls. Deterministic structural page-ownership validation remains mandatory.
+- `llama_only`: compatibility mode. Page parsing and extraction still run.
+  One LlamaSplit call returns the page ranges and the canonical document
+  types. Deterministic structural page-ownership validation remains mandatory.
   Semantic reconciliation is skipped, so unresolved semantic concerns remain
   flagged for review rather than being treated as validated.
 - `targeted`: Local text/layout extraction, OCR and repairs run, but label
   changes are limited to missing/ambiguous pages or supported outer boundaries
   and Index/folio evidence. The workflow reads the source PDF page-by-page
-  before it runs the separate remote boundary and classification passes.
+  before that single LlamaSplit call.
 - `legacy_full`: Apply the full local repair result, for regression comparison.
 
 A valid mode overrides the compatibility flag `SPLIT_PYTHON_RULES_ENABLED`.
@@ -80,14 +80,11 @@ for other values or when unset. Values are case-insensitive. The mode is
 captured once per split job. `.env.template` explicitly selects `targeted`.
 The worker task definitions and llamadeploy defaults also explicitly select
 `targeted`. The split audit artifact records `reconciliation_mode` so the
-actual job mode can be checked later. Both modes perform the separate Llama
-boundary and classification passes; their latency and model-call costs have
-not yet been benchmarked.
-`SPLIT_CLASSIFICATION_PASS` turns the second LlamaSplit call on or off.
-`on`, `true`, `1`, or `yes` keeps it. `off`, `false`, `0`, or `no` skips it
-and keeps the page ranges from the first call. Unset is `on`. The document
-names normally come from that second call, so `off` is for comparison and
-will not match a two-pass split name for name.
+actual job mode can be checked later. A compiled filing uses one LlamaParse
+and one LlamaSplit. That split response supplies the page ranges and the
+canonical document types. Local code validates coverage, may narrow a range
+at an explicit annexure stamp, and reconciles labels. It does not call Split
+a second time for the same file.
 `SPLIT_OCR_CONCURRENCY` only tunes local OCR concurrency; it is not another
 enable/disable switch.
 

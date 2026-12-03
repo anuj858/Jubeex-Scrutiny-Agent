@@ -39,7 +39,9 @@ def test_inline_rules_at_api_limits_are_preserved_in_full() -> None:
 
     sent = _split_api_configuration(config)
 
-    assert sent == {"categories": [category], "splitting_strategy": strategy}
+    assert sent["categories"] == [category]
+    assert sent["splitting_strategy"] == strategy
+    assert set(sent) <= {"categories", "splitting_strategy", "parse_tier", "version"}
     assert config.categories[0].description == category["description"]
     assert config.splitting_strategy.model_dump(exclude_none=True) == strategy
 
@@ -112,9 +114,11 @@ def test_optional_descriptions_and_strategy_are_still_optional() -> None:
         splitting_strategy=None,
     )
 
-    assert _split_api_configuration(config) == {
-        "categories": [{"name": "Application"}, {"name": "Annexures"}]
-    }
+    sent = _split_api_configuration(config)
+
+    assert sent["categories"] == [{"name": "Application"}, {"name": "Annexures"}]
+    assert "splitting_strategy" not in sent
+    assert set(sent) <= {"categories", "parse_tier", "version"}
 
 
 @pytest.mark.asyncio
