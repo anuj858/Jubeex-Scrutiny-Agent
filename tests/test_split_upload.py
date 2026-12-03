@@ -14,11 +14,13 @@ from pypdf import PdfReader, PdfWriter
 from workflows.events import StartEvent
 
 from extraction_review.bundle_slicer import (
+    SlotSlice,
     _pages_needing_family_text,
     extract_pdf_pages,
     leftover_pages,
     map_slot_pages,
     slice_bundle_pdf,
+    validate_page_manifest_output,
 )
 from extraction_review.config import (
     JUBEEX_UPLOAD_FILING_TYPES,
@@ -1526,6 +1528,12 @@ def test_petition_date_prefers_date_drafted_over_date_filed_on() -> None:
         )
         == "10.03.2024"
     )
+    assert (
+        petition_date_from_closing(
+            "MAIN PRAYER:\nDrawn on: 10.10.2025\nFiled on: 12.12.2025\n"
+        )
+        == "10.10.2025"
+    )
 
 
 def test_envelope_petition_date_uses_main_petition_last_page() -> None:
@@ -2857,6 +2865,61 @@ def test_slice_uses_one_indexed_split_pages() -> None:
     assert len(reader.pages) == 2
     skipped = extract_pdf_pages(pdf_bytes, [9])
     assert skipped == b""
+
+
+def _unlisted_signature_pdf() -> bytes:
+    import pymupdf
+
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "Cover page")
+    signed = doc.new_page()
+    signed.insert_text((72, 72), "Record of proceedings")
+    stamp = doc.get_new_xref()
+    doc.update_object(
+        stamp,
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 50 40] /Resources << >> >>",
+    )
+    doc.update_stream(stamp, b"1 1 0 rg 0 0 50 40 re f")
+    widget = doc.get_new_xref()
+    doc.update_object(
+        widget,
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /F 4 "
+        f"/Rect [50 692 100 732] /P {signed.xref} 0 R /AP << /N {stamp} 0 R >> >>",
+    )
+    doc.xref_set_key(signed.xref, "Annots", f"[{widget} 0 R]")
+    form = doc.get_new_xref()
+    doc.update_object(form, "<< /Fields [ ] >>")
+    doc.xref_set_key(doc.pdf_catalog(), "AcroForm", f"{form} 0 R")
+    return doc.tobytes()
+
+
+def test_slice_keeps_a_signature_stamp_missing_from_the_form_field_list() -> None:
+    import pymupdf
+
+    source_pdf = _unlisted_signature_pdf()
+    sliced = extract_pdf_pages(source_pdf, [1, 2])
+    with pymupdf.open(stream=sliced, filetype="pdf") as doc:
+        assert doc[1].first_widget is not None
+    result = validate_page_manifest_output(
+        [
+            {"source_page": 1, "output_slots": ["cover_page"]},
+            {"source_page": 2, "output_slots": ["cover_page"]},
+        ],
+        [
+            SlotSlice(
+                slot_id="cover_page",
+                label="Cover Page",
+                pages=(1, 2),
+                page_span=({"start": 1, "end": 2},),
+                pdf_bytes=sliced,
+                filename="Cover Page.pdf",
+                file_hash="",
+            )
+        ],
+        page_count=2,
+        source_pdf=source_pdf,
+    )
+    assert result == {"valid": True, "errors": []}
 
 
 def test_slice_bundle_pdf_uploads_shape_passes_validate_parts() -> None:

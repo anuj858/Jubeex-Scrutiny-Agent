@@ -159,6 +159,11 @@ async def _hooked_extract_get(self: Any, *args: Any, **kwargs: Any) -> Any:
 AsyncExtractResource.get = _hooked_extract_get
 
 
+def _is_s3_extract(payload: dict[str, Any]) -> bool:
+    """The object uploaded for a front extract, not the agent-data wrapper."""
+    return any(key in payload for key in ("cause_title", "petitioners", "court", "petition_type"))
+
+
 def infer_filing_type(filename: str) -> str:
     """Infer the default JubeeX filing type based on filename keywords."""
     lower = filename.lower()
@@ -626,10 +631,10 @@ async def process_single_pdf(
 
     # Step 4: Extract and finalize records
     captured = _CAPTURED_EXTRACT_ARTIFACTS.get(filename) or {}
-    raw_record = captured.get("data") or {}
+    raw_record = {} if _is_s3_extract(captured) else (captured.get("data") or {})
 
     # If captured is empty, attempt to fetch from LlamaCloud Agent Data
-    if not raw_record and agent_data_id:
+    if not raw_record and not _is_s3_extract(captured) and agent_data_id:
         try:
             item = await client.beta.agent_data.get(agent_data_id)
             if item and hasattr(item, "data") and isinstance(item.data, dict):
@@ -641,7 +646,17 @@ async def process_single_pdf(
         # Fallback to job_record result
         raw_record = (job_record.get("result") or {}).get("report") or {}
 
-    extracted_fields = extract_key_fields({"data": raw_record, "metadata": captured.get("metadata")})
+    stored = captured if _is_s3_extract(captured) else {}
+    if not stored and isinstance(raw_record, dict):
+        inner = raw_record.get("data") if isinstance(raw_record.get("data"), dict) else raw_record
+        if isinstance(inner, dict):
+            stored = {
+                "filename": filename,
+                "filing_type": filing_type,
+                "status": "completed",
+                **{key: value for key, value in inner.items() if key not in {"filename", "filing_type", "status"}},
+            }
+    extracted_fields = extract_key_fields({"data": stored})
 
     summary = {
         "filename": filename,
@@ -653,50 +668,20 @@ async def process_single_pdf(
         "status": job_record.get("status", "completed"),
         "processing_time_seconds": duration,
         "extracted_fields": extracted_fields,
-        "raw_record": raw_record,
-        "job_record": job_record,
+        "raw_record": stored,
     }
 
-    # Save output artifacts
     stem = pdf_path.stem
-    json_path = output_dir / f"{stem}.extract_front.json"
-    card_path = output_dir / f"{stem}_front_extract_summary.txt"
-
+    json_path = output_dir / f"{stem}.json"
     with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=2, ensure_ascii=False)
+        json.dump(stored, f, indent=2, ensure_ascii=False)
+    _CAPTURED_LLAMAPARSE_RESULTS.clear()
+    _CAPTURED_EXTRACT_PACKS.clear()
+    _CAPTURED_EXTRACT_CONFIGS.clear()
+    _CAPTURED_EXTRACT_RESULTS.clear()
 
-    write_human_summary_card(summary, card_path)
+    print(f"\n[OK] S3 extract saved: {json_path.name}")
 
-    print(f"\n[OK] Results saved:")
-    print(f"  - Full Extraction JSON : {json_path.name}")
-    print(f"  - Readable Text Card   : {card_path.name}")
-
-    # Save intercepted pipeline artifacts
-    if _CAPTURED_LLAMAPARSE_RESULTS:
-        llamaparse_path = output_dir / f"{stem}_llamaparse_output.json"
-        with open(llamaparse_path, "w", encoding="utf-8") as f:
-            json.dump(_CAPTURED_LLAMAPARSE_RESULTS[-1], f, indent=2, ensure_ascii=False)
-        print(f"  - LlamaParse Full Output JSON : {llamaparse_path.name}")
-
-    if _CAPTURED_EXTRACT_PACKS:
-        extract_pack_path = output_dir / f"{stem}_llamaextract_pack.md"
-        with open(extract_pack_path, "w", encoding="utf-8") as f:
-            f.write(_CAPTURED_EXTRACT_PACKS[-1].get("content", ""))
-        print(f"  - LlamaExtract Pack Markdown  : {extract_pack_path.name}")
-
-    if _CAPTURED_EXTRACT_CONFIGS:
-        extract_config_path = output_dir / f"{stem}_llamaextract_config.json"
-        with open(extract_config_path, "w", encoding="utf-8") as f:
-            json.dump(_CAPTURED_EXTRACT_CONFIGS[-1], f, indent=2, ensure_ascii=False)
-        print(f"  - LlamaExtract Input Config   : {extract_config_path.name}")
-
-    if _CAPTURED_EXTRACT_RESULTS:
-        extract_result_path = output_dir / f"{stem}_llamaextract_output.json"
-        with open(extract_result_path, "w", encoding="utf-8") as f:
-            json.dump(_CAPTURED_EXTRACT_RESULTS[-1], f, indent=2, ensure_ascii=False)
-        print(f"  - LlamaExtract Full Result    : {extract_result_path.name}")
-
-    # Print summary highlights to console
     kf = extracted_fields
     print("\nEXTRACTION HIGHLIGHTS:")
     print(f"  * Court             : {kf.get('court')}")
@@ -829,7 +814,7 @@ async def main_async() -> int:
     failures: list[tuple[str, str]] = []
 
     for idx, pdf_path in enumerate(pdf_files, 1):
-        existing_json = output_dir / f"{pdf_path.stem}.extract_front.json"
+        existing_json = output_dir / f"{pdf_path.stem}.json"
         if existing_json.exists() and not args.force:
             print(f"\n>>> [{idx}/{len(pdf_files)}] Reusing existing result for: {pdf_path.name}")
             try:
@@ -855,15 +840,10 @@ async def main_async() -> int:
                 timeout_s=args.timeout,
             )
             all_summaries.append(summary)
-            # Update master reports incrementally
-            write_master_reports(all_summaries, output_dir)
         except Exception as exc:
             logger.exception("Failed testing extract-front on %s", pdf_path.name)
             print(f"\n[ERROR] Failed processing {pdf_path.name}: {exc}", file=sys.stderr)
             failures.append((pdf_path.name, str(exc)))
-
-    if all_summaries:
-        write_master_reports(all_summaries, output_dir)
 
     print("\n" + "=" * 80)
     print("EXECUTION SUMMARY")

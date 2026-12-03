@@ -473,6 +473,9 @@ def extract_pdf_pages(
     # ``reader`` remains in the public signature for existing callers. Page
     # copying itself uses MuPDF because pypdf's add_page can lose inherited
     # form/image resources in scanned filings with layered OCR content.
+    # insert_pdf into a new document drops signature widgets that the source
+    # AcroForm does not list in /Fields. Those pages keep the source document
+    # and delete the rest; select is slow on large books, so only they use it.
     del reader
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as source:
         valid = [
@@ -480,6 +483,9 @@ def extract_pdf_pages(
         ]
         if not valid:
             return b""
+        if any(source[index].first_widget is not None for index in valid):
+            source.select(valid)
+            return source.tobytes(garbage=4, deflate=True)
         with pymupdf.open() as output:
             for index in valid:
                 output.insert_pdf(

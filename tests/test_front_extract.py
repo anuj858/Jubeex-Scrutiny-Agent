@@ -15,11 +15,13 @@ from extraction_review.config import (
     front_special_category_description,
 )
 from extraction_review.extract_record import (
+    application_front_record,
     finalize_front_extract,
     merge_dropped_party_schedule,
+    s3_front_extract_document,
 )
-from extraction_review.scrutiny.catalogue_db import special_category_names_from_rows
 from extraction_review.process_file import FileEvent
+from extraction_review.scrutiny.catalogue_db import special_category_names_from_rows
 from extraction_review.split_upload import (
     build_extract_pack_markdown,
     build_front_extract_pack_markdown,
@@ -136,6 +138,145 @@ def test_missing_special_category_stays_null_and_later_pages_stay_empty() -> Non
     assert done["documents"] == []
     assert done["document_counts"] == {"processed": 0, "failed": 0}
     assert done["advocates_on_record"] == [{"name": "Ravi"}]
+
+
+def test_application_record_keeps_only_the_fields_the_screen_saves() -> None:
+    stored = application_front_record(
+        {
+            "court": "IN THE SUPREME COURT OF INDIA",
+            "petition_type": "SPECIAL LEAVE PETITION (C)",
+            "special_category": "Motor Vehical Act",
+            "petition_date": "15.05.2025",
+            "cause_title": {
+                "formatted_title": "Bhoolan Chaudhary VS Soniya Devi and Ors.",
+                "raw_text": "caption",
+                "main_petitioner": "Bhoolan Chaudhary",
+            },
+            "relief_sort": "Grant leave",
+            "schema_version": "1",
+            "documents": [],
+            "inconsistencies": {"items": []},
+            "petitioners": [
+                {
+                    "serial": 1,
+                    "kind": "INDIVIDUAL",
+                    "name": "Bhoolan Chaudhary",
+                    "relation": "S/o",
+                    "guardian": "Rajaram",
+                    "address": "Basti",
+                    "is_primary": True,
+                    "source_part": "Compiled filing",
+                    "source_pages": [16],
+                    "raw_text": "1. Bhoolan Chaudhary",
+                    "confidence": "100%",
+                    "city": None,
+                }
+            ],
+            "respondents": [],
+            "advocates_on_record": [
+                {
+                    "name": "ASWATHI M.K.",
+                    "registration_number": "2498",
+                    "email": "aswathimk99@gmail.com",
+                    "mobile": "9650534530",
+                    "raw_text": "footer",
+                    "source_pages": [90],
+                }
+            ],
+            "impugned_orders": [
+                {
+                    "case_number": "First Appeal from Order No.326 of 2025",
+                    "order_date": "28.02.2025",
+                    "Forum": "HIGH COURT OF ALLAHABAD",
+                    "bench": "DINESH PATHAK, J.",
+                    "raw_text": "order",
+                    "source_pages": [15],
+                }
+            ],
+        }
+    )
+    assert stored == {
+        "court": "IN THE SUPREME COURT OF INDIA",
+        "petition_type": "SPECIAL LEAVE PETITION (C)",
+        "special_category": "Motor Vehical Act",
+        "petition_date": "15.05.2025",
+        "cause_title": {
+            "formatted_title": "Bhoolan Chaudhary VS Soniya Devi and Ors.",
+            "title": "Bhoolan Chaudhary VS Soniya Devi and Ors.",
+            "main_petitioner": "Bhoolan Chaudhary",
+        },
+        "petitioners": [
+            {
+                "serial": 1,
+                "kind": "INDIVIDUAL",
+                "name": "Bhoolan Chaudhary",
+                "relation": "S/o",
+                "guardian": "Rajaram",
+                "address": "Basti",
+                "is_primary": True,
+            }
+        ],
+        "respondents": [],
+        "advocates_on_record": [
+            {
+                "name": "ASWATHI M.K.",
+                "registration_number": "2498",
+                "email": "aswathimk99@gmail.com",
+                "mobile": "9650534530",
+            }
+        ],
+        "impugned_orders": [
+            {
+                "case_number": "First Appeal from Order No.326 of 2025",
+                "order_date": "28.02.2025",
+                "Forum": "HIGH COURT OF ALLAHABAD",
+                "bench": "DINESH PATHAK, J.",
+            }
+        ],
+    }
+
+
+def test_s3_extract_file_matches_the_review_record() -> None:
+    stored = s3_front_extract_document(
+        application_front_record(
+            {
+                "court": "IN THE SUPREME COURT OF INDIA",
+                "petition_type": "SPECIAL LEAVE PETITION (C)",
+                "cause_title": {"formatted_title": "A VS B"},
+                "schema_version": "1",
+                "petitioners": [{"name": "A", "source_pages": [1], "raw_text": "A"}],
+                "respondents": [],
+                "advocates_on_record": [],
+                "impugned_orders": [],
+            }
+        ),
+        filename="SLP (Civil) + MVA.pdf",
+        filing_type="SLP_CIVIL",
+    )
+    assert list(stored) == [
+        "filename",
+        "filing_type",
+        "status",
+        "court",
+        "petition_type",
+        "cause_title",
+        "petitioners",
+        "respondents",
+        "advocates_on_record",
+        "impugned_orders",
+    ]
+    assert stored["filename"] == "SLP (Civil) + MVA.pdf"
+    assert stored["status"] == "completed"
+    assert stored["cause_title"] == {
+        "formatted_title": "A VS B",
+        "title": "A VS B",
+        "main_petitioner": "A",
+    }
+    assert "formatted_title" not in stored
+    assert "schema_version" not in stored
+    assert "source_pages" not in stored["petitioners"][0]
+    assert "config" not in stored
+    assert "metadata" not in stored
 
 
 @pytest.mark.timeout(2)
@@ -685,6 +826,45 @@ def test_high_court_memo_does_not_replace_the_supreme_court_parties() -> None:
     assert all("state of maharashtra" not in name for name in names)
 
 
+def test_fir_form_and_index_do_not_replace_the_cause_title() -> None:
+    done = finalize_front_extract(
+        {
+            "petition_type": "SPECIAL LEAVE PETITION (CRL.)",
+            "cause_title": {
+                "raw_text": (
+                    "VINOD KUMAR MITTAL ...PETITIONER -VERSUS- "
+                    "STATE NCT OF DELHI AND ANR. ...RESPONDENTS"
+                )
+            },
+            "petitioners": [{"name": "VINOD KUMAR MITTAL"}],
+            "respondents": [{"name": "STATE NCT OF DELHI"}],
+        },
+        page_markdown={
+            31: """
+            FIR DETAILS
+            1. Diary No. /2025
+            2. Date of Lodgement of FIR/Complaint 13.11.2020
+            3. Police Station address with State P.S Economic Offences Wing
+            4. Date of filing of Charge sheet/challan NA
+            """,
+            32: """
+            IN THE SUPREME COURT OF INDIA
+            IN THE MATTER OF:-
+            VINOD KUMAR MITTAL PETITIONER (S)
+            VERSUS
+            STATE NCT OF DELHI AND ANR. RESPONDENT (S)
+            INDEX OF FILING
+            1. SYNOPSIS & LIST OF DATES
+            2. IMPUGNED JUDGMENT
+            3. APPENDIX
+            The Hon'ble High Court issued notice to Respondent No.2 in the matter.
+            """,
+        },
+    )
+    assert [party["name"] for party in done["petitioners"]] == ["VINOD KUMAR MITTAL"]
+    assert [party["name"] for party in done["respondents"]] == ["STATE NCT OF DELHI"]
+
+
 def test_application_sentences_are_not_party_names() -> None:
     done = finalize_front_extract(
         {"petition_type": "SPECIAL LEAVE PETITION (CIVIL)"},
@@ -1123,6 +1303,178 @@ def test_humble_petition_heading_is_not_a_second_respondent() -> None:
     )
 
 
+def test_between_line_and_plain_and_block_keep_both_parties() -> None:
+    page = """
+    # IN THE SUPREME COURT OF INDIA
+    - **POSTION OF THE PARTIES:**
+      - **BETWEEN:** Mahesh Bhagel, S/o Lalu Ram, Resident of Village, Etonda Thana, Savnda, District-Datia, M.P
+      - **IN THE TRIAL COURT:** Accused
+      - **IN THE HIGH COURT:** Appellant
+      - **THIS HON'BLE COURT:** Petitioner
+
+    AND
+
+    State of Madhya Pradesh,
+
+    Represented by Secretary of Home
+
+    Madhya Pradesh, Gwalior
+
+    - : Prosecution
+    - : Respondent
+    """
+    done = finalize_front_extract(
+        {
+            "petition_type": "SPECIAL LEAVE PETITION (CRIMINAL)",
+            "petitioners": [{"name": "The Hon'ble Apex Court in the case of Mohd. Ishaq"}],
+            "respondents": [{"name": "State Of MP"}],
+        },
+        page_markdown={37: page},
+    )
+    petitioner = done["petitioners"][0]
+    respondent = done["respondents"][0]
+    assert len(done["petitioners"]) == 1
+    assert petitioner["name"] == "Mahesh Bhagel"
+    assert petitioner["relation"] == "S/o"
+    assert petitioner["guardian"] == "Lalu Ram"
+    assert petitioner["address"].endswith("M.P")
+    assert respondent["name"] == "State of Madhya Pradesh"
+    assert respondent["acting_through"] == "Secretary of Home Madhya Pradesh"
+    assert respondent["address"] == "Gwalior"
+
+
+def test_flattened_position_list_keeps_the_printed_parties() -> None:
+    page = """
+    IN THE SUPREME COURT OF INDIA
+    SPECIAL LEAVE PETITION (CRIMINAL) NO. OF 2025
+    - **POSTION OF THE PARTIES:**
+      - **BETWEEN:** [___]
+      - **IN THE TRIAL COURT:** Mahesh Bhagel, S/o Lalu Ram, Resident of Village, Etonda Thana, Savnda, District-Datia, M.P
+      - **IN THE HIGH COURT:** [___]
+      - **THIS HON'BLE COURT:** [___]
+      - **Accused:** [___]
+      - **Appellant:** [___]
+      - **Petitioner:** [___]
+      - **AND:** [___]
+      - **State of Madhya Pradesh, Represented by Secretary of Home Madhya Pradesh, Gwalior:** [___]
+      - **Prosecution:** [___]
+      - **Respondent:** [___]
+      - **Respondent:** [___]
+    PETITION UNDER ARTICLE 136 OF THE CONSTITUTION OF INDIA.
+    """
+    done = finalize_front_extract(
+        {
+            "petition_type": "SPECIAL LEAVE PETITION (CRIMINAL)",
+            "cause_title": {"formatted_title": "Mahesh Baghel VS State Of MP"},
+            "petitioners": [{"name": "Mahesh Baghel"}],
+            "respondents": [
+                {"name": "State Of MP", "address": "OFFICE REPORT ON LIMITATION"}
+            ],
+        },
+        page_markdown={37: page},
+    )
+    petitioner = done["petitioners"][0]
+    respondent = done["respondents"][0]
+    assert petitioner["name"] == "Mahesh Bhagel"
+    assert petitioner["relation"] == "S/o"
+    assert petitioner["guardian"] == "Lalu Ram"
+    assert petitioner["address"].endswith("M.P")
+    assert respondent["name"] == "State of Madhya Pradesh"
+    assert respondent["acting_through"] == "Secretary of Home Madhya Pradesh"
+    assert respondent["address"] == "Gwalior"
+    assert done["cause_title"]["formatted_title"] == (
+        "Mahesh Bhagel VS State of Madhya Pradesh"
+    )
+    saved = application_front_record(done)
+    assert saved["cause_title"]["formatted_title"] == (
+        "Mahesh Bhagel VS State of Madhya Pradesh"
+    )
+    assert "formatted_title" not in saved
+
+
+def test_honble_court_columns_keep_the_printed_party_details() -> None:
+    page = """
+    IN THE SUPREME COURT OF INDIA
+    | | *Position of parties* | |
+    | | Before Hon'ble High Court | Before this Hon'ble Court |
+    | Mubarak Ali S/o Athar Hussain R/o Mahuadih Police Station-Shankargarh District-Balrampur-Ramanujganj Chhattisgarh | Petitioner | Petitioner |
+    | Versus State of Chhattisgarh Through Station House Officer Police Station Shankargarh District-Balrampur-Ramanujganj Chhattisgarh | Respondent | Respondent |
+    """
+    done = finalize_front_extract(
+        {
+            "petition_type": "SPECIAL LEAVE PETITION (CRIMINAL)",
+            "cause_title": {"formatted_title": "Mubarak Ali VS State of Chhattisgarh and Anr."},
+            "petitioners": [{"name": "Mubarak Ali"}],
+            "respondents": [{"name": "Mubarak Ali"}],
+        },
+        page_markdown={22: page},
+    )
+    petitioner = done["petitioners"][0]
+    respondent = done["respondents"][0]
+    assert petitioner["name"] == "Mubarak Ali"
+    assert petitioner["relation"] == "S/o"
+    assert petitioner["guardian"] == "Athar Hussain"
+    assert "Mahuadih" in petitioner["address"]
+    assert respondent["name"] == "State of Chhattisgarh"
+    assert respondent["acting_through"] == "Station House Officer"
+    assert "Shankargarh" in respondent["address"]
+    assert done["cause_title"]["formatted_title"] == "Mubarak Ali VS State of Chhattisgarh"
+    saved = application_front_record(done)
+    assert saved["cause_title"]["title"] == "Mubarak Ali VS State of Chhattisgarh"
+    assert saved["cause_title"]["formatted_title"] == "Mubarak Ali VS State of Chhattisgarh"
+
+
+def test_position_of_parties_table_keeps_the_current_court_names() -> None:
+    page_16 = """
+    IN THE SUPREME COURT OF INDIA
+    IN THE MATTER OF:
+    THE POSITION OF PARTIES
+    | BETWEEN | In the High Court | In this Hon'ble Court |
+    | Bhoolan Chaudhary S/o: Rajaram R/o:village Ticket Kanchani, P.S.:Lalganj, District:Basti (U.P) | Petitioner | Petitioner |
+    | VERSUS | | |
+    | 1. Soniya Devi W/o:late Krishna R/o:Village & Post Rewta, P.S. Mahuli District Sant Kabir Nagar, U. P. | Respondent No.1 | Contesting Respondent No.1 |
+    | 2. Munni Devi W/o:Shivnath R/o:Village & Post Rewta, P.S. Mahuli District Sant Kabir Nagar, U. P. | Respondent No.2 | Contesting Respondent No.2 |
+    """
+    page_17 = """
+    3. Shivnath
+    S/o:Late Shyam Sunder
+    R/o:Village & Post Rewta, P.S. Mahuli District Sant Kabir Nagar, U. P.
+    Respondent No.3
+    Contesting Respondent No.3
+    MOST RESPECTFULLY SHOWETH:
+    """
+    done = finalize_front_extract(
+        {
+            "petition_type": "SPECIAL LEAVE PETITION (C)",
+            "petitioners": [
+                {"name": "BHOOLAN CHAUDHARY"},
+                {"name": "Cover Page of Paper book A-3"},
+                {"name": "Defect List A-6"},
+            ],
+            "respondents": [
+                {"name": "SONIYA DEVI"},
+                {"name": "The appeal is admitted"},
+            ],
+        },
+        page_markdown={16: page_16, 17: page_17},
+    )
+    assert [party["name"] for party in done["petitioners"]] == ["Bhoolan Chaudhary"]
+    assert done["petitioners"][0]["relation"] == "S/o"
+    assert done["petitioners"][0]["guardian"] == "Rajaram"
+    assert [party["name"] for party in done["respondents"]] == [
+        "Soniya Devi",
+        "Munni Devi",
+        "Shivnath",
+    ]
+    assert done["respondents"][0]["relation"] == "W/o"
+    assert done["respondents"][2]["relation"] == "S/o"
+    assert done["respondents"][2]["guardian"] == "Late Shyam Sunder"
+    assert done["respondents"][0]["address"].endswith("U. P")
+    assert done["cause_title"]["formatted_title"] == (
+        "Bhoolan Chaudhary VS Soniya Devi and Ors."
+    )
+
+
 def test_parvez_party_page_has_one_petitioner_and_one_respondent() -> None:
     """Page 37 is the current-court column. A signature line is not a respondent."""
     page = """
@@ -1452,3 +1804,189 @@ def test_source_book_round_trip_keeps_page_text_and_job_id() -> None:
     assert loaded["file_id"] == "dfl-full"
     assert loaded["file_hash"] == "abc"
     assert loaded["structured"][2]["items"][0]["type"] == "heading"
+
+
+def test_zero_refiling_days_are_not_a_defect() -> None:
+    done = finalize_front_extract(
+        {"special_category": None},
+        page_markdown={
+            3: (
+                "OFFICE REPORT ON LIMITATION\n"
+                "Delay in refiling 00 days.\n"
+            )
+        },
+    )
+    assert done["special_category"] is None
+
+
+def test_an_index_line_and_a_care_of_line_are_not_parties() -> None:
+    done = finalize_front_extract(
+        {
+            "petitioners": [{"name": "Rai Singh", "serial": 1}],
+            "respondents": [
+                {"name": "State of Haryana", "serial": 1},
+                {
+                    "name": "Special Leave Petition (C) along with supporting Affidavit and Certificate. 45-67",
+                    "serial": 2,
+                },
+                {"name": "C/o Mahendra Singh", "serial": 3},
+            ],
+        }
+    )
+    names = [party["name"] for party in done["respondents"]]
+    assert names == ["State of Haryana"]
+
+
+def test_cover_petition_type_replaces_a_wrong_model_type() -> None:
+    done = finalize_front_extract(
+        {"petition_type": "Special Leave Petition (Crl.)"},
+        page_markdown={
+            1: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "CIVIL ORIGINAL JURISDICTION\n"
+                "WRIT PETITION (CIVIL)\n"
+                "Kajal Singh and Anr.\n"
+                "Versus\n"
+                "State of Haryana and Ors.\n"
+            )
+        },
+    )
+    assert done["petition_type"] == "WRIT PETITION (CIVIL)"
+
+
+def test_a_name_glued_to_the_address_becomes_the_next_party() -> None:
+    done = finalize_front_extract(
+        {
+            "petitioners": [
+                {
+                    "name": "Ms. Kriti Rathi",
+                    "address": (
+                        "House No. 427, Sec 12, Huda, Panipat, Haryana- 132 103 "
+                        "Ms. Shweta Singh"
+                    ),
+                }
+            ],
+            "respondents": [{"name": "Dental Council of India"}],
+        }
+    )
+    names = [party["name"] for party in done["petitioners"]]
+    assert names == ["Ms. Kriti Rathi", "Ms. Shweta Singh"]
+    assert "Shweta" not in (done["petitioners"][0].get("address") or "")
+
+
+def test_secretary_with_the_council_in_the_address_is_the_council() -> None:
+    done = finalize_front_extract(
+        {
+            "petitioners": [{"name": "Kriti Rathi"}],
+            "respondents": [
+                {
+                    "name": "The Secretary",
+                    "address": "Dental Council of India, Aiwan-E-Galib Marg, New Delhi-110002",
+                }
+            ],
+        }
+    )
+    respondent = done["respondents"][0]
+    assert respondent["name"] == "Dental Council of India"
+    assert respondent["acting_through"] == "The Secretary"
+
+
+def test_filed_on_replaces_an_unlabelled_model_date() -> None:
+    done = finalize_front_extract(
+        {"petition_date": "12.02.2026"},
+        page_markdown={2: "IN THE SUPREME COURT OF INDIA\nFiled on: 30.12.2025\n"},
+    )
+    assert done["petition_date"] == "30.12.2025"
+
+
+def test_an_interlocutory_application_in_the_index_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "extraction_review.scrutiny.catalogue_db.fetch_special_category_names",
+        lambda: [*FRONT_SPECIAL_CATEGORIES, "Interlocutory Applications"],
+    )
+    done = finalize_front_extract(
+        {"special_category": None},
+        page_markdown={
+            2: (
+                "INDEX\n"
+                "27. I.A. for exemption from filing the certified copy of the impugned judgment 180\n"
+            )
+        },
+    )
+    assert done["special_category"] == "Interlocutory Applications"
+
+
+def test_a_later_vakalatnama_fills_the_mobile_and_office() -> None:
+    done = finalize_front_extract(
+        {
+            "advocates_on_record": [
+                {"name": "ASLAM AHMED", "registration_number": "3381", "email": "aslam.ahmed.law@gmail.com"}
+            ]
+        },
+        page_markdown={
+            9: "(Aslam Ahmed) Advocate,\nRegistration No. 3381\nE-mail ID: aslam.ahmed.law@gmail.com\n",
+            100: (
+                "(ASLAM AHMED) Advocate, Code- 3381\n"
+                "N- 17, Pal Building, Green Park Extension,\n"
+                "New Delhi- 110016\n"
+                "Mob: 9891471551\n"
+            ),
+        },
+    )
+    advocate = done["advocates_on_record"][0]
+    assert advocate["mobile"] == "9891471551"
+    assert "Green Park" in advocate["office_address"]
+    assert advocate["email"] == "aslam.ahmed.law@gmail.com"
+
+
+def test_a_name_printed_before_chief_justice_is_the_bench() -> None:
+    done = finalize_front_extract(
+        {"impugned_orders": [{"case_number": "CWP 1528 OF 2021", "bench": None}]},
+        page_markdown={
+            61: (
+                "CWP-1528-2021\n"
+                "(ASHWANI KUMAR MISHRA)\n"
+                "CHIEF JUSTICE\n"
+                "(ROHIT KAPOOR)\n"
+                "JUDGE\n"
+            )
+        },
+    )
+    assert done["impugned_orders"][0]["bench"] == (
+        "ASHWANI KUMAR MISHRA, CHIEF JUSTICE & ROHIT KAPOOR, JUDGE"
+    )
+
+
+def test_a_court_column_table_keeps_every_row_across_pages() -> None:
+    """The serial is its own cell. The last cell is this Court's role."""
+    first = """
+    IN THE SUPREME COURT OF INDIA
+    POSITION OF PARTIES BEFORE
+    | | | The Hon'ble High Court | This Hon'ble Court |
+    | --- | --- | --- | --- |
+    | 1. | Mr. Rai Singh S/o Kiran Singh, R/o A-7, New Delhi | Proposed Respondent No. 897 | Petitioner No. 1 |
+    | 2. | Ms. Manju Rani, W/o Mahesh, 154 Daulat Pur, Delhi | Proposed Respondent No. | Petitioner No. 2 |
+    """
+    second = """
+    | | Nathupur, Gurugram, Haryana | | |
+    | 1. | State of Haryana through Principal Secretary, Chandigarh | Respondent No. 1 | Respondent No. 1 |
+    | 2. | Director General, Town and Country Planning, Chandigarh | Respondent No. 2 | Respondent No. 2 |
+    """
+    done = finalize_front_extract(
+        {
+            "court": "Supreme Court of India",
+            "petitioners": [{"name": "Rai Singh"}],
+            "respondents": [{"name": "State of Haryana"}],
+        },
+        page_markdown={62: first, 63: second},
+    )
+    assert [party["name"] for party in done["petitioners"]] == ["Mr. Rai Singh", "Ms. Manju Rani"]
+    assert done["petitioners"][0]["relation"] == "S/o"
+    assert done["petitioners"][0]["guardian"] == "Kiran Singh"
+    assert "Nathupur" in done["petitioners"][1]["address"]
+    assert [party["name"] for party in done["respondents"]] == [
+        "State of Haryana",
+        "Director General, Town and Country Planning, Chandigarh",
+    ]

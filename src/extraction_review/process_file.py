@@ -5068,7 +5068,15 @@ class ProcessFileWorkflow(Workflow):
             raise ValueError(
                 "Split page manifest does not match final output slices: "
                 + ", ".join(
-                    str(item["code"]) for item in manifest_consistency["errors"]
+                    str(item["code"])
+                    + (
+                        f" ({item['slot_id']} page {item['source_page']})"
+                        if item.get("slot_id") and item.get("source_page")
+                        else f" (page {item['page']})"
+                        if item.get("page")
+                        else ""
+                    )
+                    for item in manifest_consistency["errors"]
                 )
             )
         ownership["review_status"] = (

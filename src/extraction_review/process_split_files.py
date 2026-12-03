@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import os
 import uuid
+from pathlib import Path
 from collections.abc import Mapping
 from typing import Annotated, Any, cast
 
@@ -33,11 +35,13 @@ from .config import (
 )
 from .document_parts import overlay_split_documents
 from .extract_record import (
+    application_front_record,
     apply_extract_envelope,
     field_confidence_from_job,
     finalize_front_extract,
     merge_dropped_party_schedule,
     overall_confidence_from_job,
+    s3_front_extract_document,
     stamp_review_status,
     stamp_source_pages,
     unwrap_extracted_record,
@@ -92,6 +96,7 @@ from .s3_artifacts import (
     set_job_context,
     upload_step_json,
 )
+from .scaledown_extract import extract_markdown_pack
 from .split_upload import (
     PARSE_ARTIFACT_KEY_KEY,
     PARSE_ARTIFACT_URL_KEY,
@@ -268,6 +273,14 @@ class SplitFilesEvent(StartEvent):
         return self
 
 
+def _provider_from_job_id(job_id: str | None) -> str:
+    if (job_id or "").startswith("local:"):
+        return "local"
+    if (job_id or "").startswith("scaledown:"):
+        return "scaledown"
+    return "llamacloud"
+
+
 class SplitFilesState(BaseModel):
     filing_type: str | None = None
     job_type: str | None = None
@@ -289,6 +302,7 @@ class SplitFilesState(BaseModel):
     local_extraction_provenance: dict[str, list[dict[str, Any]]] = Field(
         default_factory=dict
     )
+    scaledown_extract_usage: dict[str, Any] = Field(default_factory=dict)
     parse_job_ids: dict[str, str] = Field(default_factory=dict)
     page_markdown: dict[int, str] = Field(default_factory=dict)
     page_parts: dict[int, list[str]] = Field(default_factory=dict)
@@ -597,9 +611,7 @@ class ProcessSplitFilesWorkflow(Workflow):
             state.org_id = state.organization_id
             state.workspace_id = event.workspace_id
             state.user_id = event.user_id
-            ingested_by_file = {
-                item.file_id: item for item in ingested if item.file_id
-            }
+            ingested_by_file = {item.file_id: item for item in ingested if item.file_id}
             state.parts = [
                 SplitPartEvent(
                     slot_id=item.slot_id,
@@ -800,6 +812,47 @@ class ProcessSplitFilesWorkflow(Workflow):
                 catalog=catalog,
                 page_layout=coerce_page_layout(state.page_layout),
             )
+        if provider == "scaledown":
+            if not pack_text.strip():
+                raise RuntimeError(
+                    "ScaleDown extract needs the markdown extract pack. "
+                    "The pack was empty, so no PDF was sent."
+                )
+            if state.front_extract:
+                configuration = front_extract_configuration(extract_config)
+                response_model = FrontExtractRecord
+            else:
+                configuration = extract_configuration(extract_config, catalog)
+                response_model = LegalExtractRecord
+            scaledown = await extract_markdown_pack(
+                markdown=pack_text,
+                schema=configuration["data_schema"],
+                system_prompt=str(configuration.get("system_prompt") or ""),
+                response_model=response_model,
+            )
+            local_job_id = f"scaledown:{uuid.uuid4()}"
+            async with ctx.store.edit_state() as mutable:
+                mutable.extraction_provider = provider
+                mutable.extract_pack_file_id = None
+                mutable.extract_job_id = local_job_id
+                mutable.extract_started_at = extract_started_at
+                mutable.local_extraction_data = scaledown.data
+                mutable.local_extraction_confidence = scaledown.confidence
+                mutable.local_extraction_provenance = scaledown.provenance
+                mutable.scaledown_extract_usage = scaledown.usage
+            ctx.write_event_to_stream(
+                Status(
+                    level="info",
+                    message=(
+                        "Extracted the markdown pack with ScaleDown "
+                        f"({scaledown.usage.get('model')}, "
+                        f"{scaledown.usage.get('attempts')} passes, "
+                        f"{scaledown.usage.get('prompt_tokens')} input tokens)"
+                    ),
+                )
+            )
+            return ExtractJobStartedEvent()
+
         extract_file_id = state.petition_file_id
         pack_file_id: str | None = None
         if pack_text:
@@ -901,11 +954,11 @@ class ProcessSplitFilesWorkflow(Workflow):
         page_markdown = coerce_page_markdown(state.page_markdown)
         page_parts = coerce_page_parts(state.page_parts)
 
-        provider = state.extraction_provider or (
-            "local" if state.extract_job_id.startswith("local:") else "llamacloud"
+        provider = state.extraction_provider or _provider_from_job_id(
+            state.extract_job_id
         )
         job: Any | None = None
-        if provider == "local":
+        if provider in {"local", "scaledown"}:
             usage_summary = summarize_llamacloud_usage(state.llamacloud_jobs or [])
         else:
             await llama_cloud_client.extract.wait_for_completion(
@@ -936,8 +989,10 @@ class ProcessSplitFilesWorkflow(Workflow):
         record_file_id = state.petition_file_id or state.extract_pack_file_id
         extracted_event: ExtractedEvent | ExtractedInvalidEvent
         try:
-            if provider == "local":
-                schema = FrontExtractRecord if state.front_extract else LegalExtractRecord
+            if provider in {"local", "scaledown"}:
+                schema = (
+                    FrontExtractRecord if state.front_extract else LegalExtractRecord
+                )
                 record = schema.model_validate(state.local_extraction_data)
                 overall = (
                     sum(state.local_extraction_confidence.values())
@@ -960,7 +1015,8 @@ class ProcessSplitFilesWorkflow(Workflow):
                     file_hash=state.file_hash,
                 )
                 logger.info(
-                    "Local parse extraction job id=%s fields=%s",
+                    "Inline extraction provider=%s job id=%s fields=%s",
+                    provider,
                     state.extract_job_id,
                     sorted(state.local_extraction_data),
                 )
@@ -977,7 +1033,9 @@ class ProcessSplitFilesWorkflow(Workflow):
                 data = ExtractedData.from_extract_job(
                     job=job,
                     schema=(
-                        FrontExtractRecord if state.front_extract else LegalExtractRecord
+                        FrontExtractRecord
+                        if state.front_extract
+                        else LegalExtractRecord
                     ),
                     file_name=state.filename,
                     file_id=record_file_id,
@@ -988,7 +1046,9 @@ class ProcessSplitFilesWorkflow(Workflow):
             if data.metadata is None:
                 data.metadata = {}
             data.metadata["extraction_provider"] = provider
-            if provider == "local":
+            if provider == "scaledown" and state.scaledown_extract_usage:
+                data.metadata["scaledown"] = state.scaledown_extract_usage
+            if provider in {"local", "scaledown"}:
                 data.metadata["extraction_provenance"] = (
                     state.local_extraction_provenance
                 )
@@ -1145,8 +1205,27 @@ class ProcessSplitFilesWorkflow(Workflow):
             overall_confidence=confidence,
             field_confidence=(meta.get("extract_confidence") or {}).get("fields"),
         )
+        s3_body: dict[str, Any] | None = None
         if state.front_extract:
-            inner = finalize_front_extract(inner, page_markdown=page_markdown)
+            dump_root = (os.getenv("FRONT_EXTRACT_PAGE_DUMP") or "").strip()
+            if dump_root and page_markdown:
+                dump_path = Path(dump_root) / f"{Path(state.filename or 'filing').stem}.pages.json"
+                dump_path.parent.mkdir(parents=True, exist_ok=True)
+                dump_path.write_text(
+                    json.dumps(
+                        {str(page): text for page, text in page_markdown.items()},
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+            inner = application_front_record(
+                finalize_front_extract(inner, page_markdown=page_markdown)
+            )
+            s3_body = s3_front_extract_document(
+                inner,
+                filename=state.filename,
+                filing_type=filing_type,
+            )
         data_dict["data"] = inner
         if page_parts and not state.front_extract:
             overlay_split_documents(data_dict, page_parts)
@@ -1165,7 +1244,7 @@ class ProcessSplitFilesWorkflow(Workflow):
             )
         upload_step_json(
             STEP_EXTRACT,
-            with_config_identity(data_dict),
+            s3_body if s3_body is not None else with_config_identity(data_dict),
             organization_id=org_id,
             workspace_id=state.workspace_id,
         )
