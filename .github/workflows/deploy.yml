@@ -307,6 +307,14 @@ jobs:
           ENVIRONMENT_NAME: ${{ needs.select-environment.outputs.name }}
         run: |
           set -euo pipefail
+          dev_staging_is_active=true
+          if [[ "${ENVIRONMENT_NAME}" == "dev-staging" ]]; then
+            current_ist="$(TZ=Asia/Kolkata date +%H%M)"
+            if (( 10#${current_ist} < 900 || 10#${current_ist} >= 2000 )); then
+              dev_staging_is_active=false
+              echo "Dev/staging is outside its 09:00-20:00 IST operating window; keeping ECS desired counts at zero."
+            fi
+          fi
           for specification in \
             "${PREFIX}-scrutiny-api=${API_TASK}" \
             "${PREFIX}-ingestion-worker=${INGESTION_TASK}" \
@@ -315,7 +323,9 @@ jobs:
             service="${specification%%=*}"
             task="${specification#*=}"
             desired_count=1
-            if [[ "${ENVIRONMENT_NAME}" == "dev-staging" ]] && \
+            if [[ "${ENVIRONMENT_NAME}" == "dev-staging" && "${dev_staging_is_active}" != "true" ]]; then
+              desired_count=0
+            elif [[ "${ENVIRONMENT_NAME}" == "dev-staging" ]] && \
                [[ "${service}" == *-ingestion-worker || "${service}" == *-scrutiny-worker ]]; then
               desired_count=2
             fi
