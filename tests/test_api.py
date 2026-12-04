@@ -375,6 +375,42 @@ def test_create_scrutiny_accepts_hash_and_url(
     assert getattr(event, "file_url") == "https://example.com/Defect_SLP_Civil.pdf"
 
 
+def test_create_scrutiny_normalizes_completed_checks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+    result = SimpleNamespace(
+        model_dump=lambda mode=None: {
+            "report": {"agent_data_id": "agd-scr-2"},
+            "type": "ScrutinyResponse",
+        }
+    )
+
+    def fake_run(start_event):
+        captured["event"] = start_event
+        return ImmediateHandler(result)
+
+    monkeypatch.setattr(
+        "extraction_review.api.scrutiny_workflow.run",
+        fake_run,
+    )
+    response = client.post(
+        "/v1/filings/agd-scr-2/scrutiny",
+        json={
+            "model_tier": "low",
+            "completed_checks": ["D- 12", "d-44", "D-55"],
+        },
+    )
+    assert response.status_code == 202
+    assert getattr(captured["event"], "completed_checks") == ["D-12", "D-44", "D-55"]
+
+    rejected = client.post(
+        "/v1/filings/agd-scr-2/scrutiny",
+        json={"model_tier": "low", "completed_checks": "D-12"},
+    )
+    assert rejected.status_code == 422
+
+
 def test_create_scrutiny_accepts_download_url_alias(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -871,6 +907,79 @@ def test_index_and_reindex_take_the_special_category_array(
     assert empty.status_code == 202
     assert getattr(captured["event"], "special_categories") == []
     assert getattr(captured["event"], "version") == 4
+
+
+def test_index_and_reindex_normalize_completed_checks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepared = BundlePrepared(filing_type="SLP_CRIMINAL", agent_data_id="agd-array")
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        "extraction_review.api.process_file_workflow.run",
+        lambda start_event: captured.update(event=start_event)
+        or ImmediateHandler(prepared),
+    )
+
+    async def fake_notify(**_kwargs: object) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        "extraction_review.api.notify_job_finished",
+        fake_notify,
+    )
+
+    async def existing_filing(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "extraction_review.api._require_filing_for_index",
+        existing_filing,
+    )
+    monkeypatch.setattr(
+        "extraction_review.api.delete_workspace_records",
+        lambda _workspace_id: None,
+    )
+    body = {
+        "filing_type": "SLP_CRIMINAL",
+        "model_tier": "low",
+        "version": 1,
+        "workspace_id": "ws-array",
+        "documents": [_doc("01_Petition.pdf")],
+        "completed_checks": ["D- 12", "d-44", "D-55", "D-12", ""],
+    }
+    for path in (
+        "/v1/filings/agd-array/index",
+        "/v1/filings/agd-array/reindex",
+    ):
+        captured.clear()
+        response = client.post(path, json=body)
+        assert response.status_code == 202
+        assert getattr(captured["event"], "completed_checks") == [
+            "D-12",
+            "D-44",
+            "D-55",
+        ]
+
+    captured.clear()
+    omitted = client.post(
+        "/v1/filings/agd-array/index",
+        json={
+            "filing_type": "SLP_CRIMINAL",
+            "model_tier": "low",
+            "version": 1,
+            "workspace_id": "ws-array",
+            "documents": [_doc("01_Petition.pdf")],
+        },
+    )
+    assert omitted.status_code == 202
+    assert getattr(captured["event"], "completed_checks") == []
+
+    rejected = client.post(
+        "/v1/filings/agd-array/index",
+        json={**body, "completed_checks": "D-12"},
+    )
+    assert rejected.status_code == 422
 
 
 def test_index_and_reindex_stamp_the_indian_date_when_hit(

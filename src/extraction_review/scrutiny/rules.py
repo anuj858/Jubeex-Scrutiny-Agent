@@ -402,6 +402,37 @@ class Defect(_Strict):
         return self.defect
 
 
+def normalize_check_id(value: object) -> str:
+    """Canonical catalogue code.
+
+    ``D- 12``, ``d-12``, and ``D-012`` all become ``D-12``. Any other id is
+    the trimmed text in uppercase. A blank value becomes an empty string.
+    """
+    raw = value.strip() if isinstance(value, str) else str(value or "").strip()
+    if not raw:
+        return ""
+    match = re.fullmatch(r"D-\s*(\d+)", raw, flags=re.IGNORECASE)
+    if match:
+        return f"D-{int(match.group(1))}"
+    return raw.upper()
+
+
+def normalize_completed_checks(value: object) -> list[str]:
+    """Normalize a request array of check ids. A non-array is rejected."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("completed_checks must be an array")
+    chosen: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        normalized = normalize_check_id(item)
+        if normalized and normalized not in chosen:
+            chosen.append(normalized)
+    return chosen
+
+
 def check_requirement(defect: object) -> str:
     """Text the defect check uses.
 
@@ -464,8 +495,7 @@ class Catalogue(_Strict):
         seen: dict[str, str] = {}
         for defect in self.defects:
             raw = defect.check_id.strip()
-            match = re.fullmatch(r"D-\s*(\d+)", raw, flags=re.IGNORECASE)
-            normalized = f"D-{int(match.group(1))}" if match else raw.upper()
+            normalized = normalize_check_id(raw)
             prior = seen.get(normalized)
             if prior is not None:
                 raise ValueError(
@@ -713,6 +743,14 @@ get_catalogue.cache_clear = _catalogue_cache.clear  # type: ignore[attr-defined]
 def _use_json_catalogue() -> bool:
     """The word local, and only that word, selects the checked-in JSON catalogue."""
     return (os.getenv("CATALOGUE_DATABASE_URL") or "").strip().casefold() == "local"
+
+
+def catalogue_uses_database() -> bool:
+    """True when this process loads defects from Postgres."""
+    if _use_json_catalogue():
+        return False
+    source = (os.getenv("SCRUTINY_CATALOGUE_SOURCE") or "db").strip().lower()
+    return source == "db"
 
 
 def refresh_catalogue() -> Catalogue:
@@ -1109,6 +1147,7 @@ def defects_for_filing_type(
     filing_type: str | None,
     special_category: str | None = None,
     court: str | None = None,
+    defects: list[Defect] | None = None,
 ) -> list[Defect]:
     from .applicability import defect_applies, derive_applicability
 
@@ -1118,9 +1157,10 @@ def defects_for_filing_type(
     court_code = normalize_court(court) or (
         "sci" if catalogue.schema_version == "db" else ""
     )
+    pool = catalogue.defects if defects is None else defects
 
     selected = []
-    for defect in catalogue.defects:
+    for defect in pool:
         if defect.check_id.upper() not in allowed:
             continue
         if defect.selection_source == "db":

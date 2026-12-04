@@ -29,6 +29,10 @@ def test_inconclusive_but_evaluated_check_can_complete() -> None:
     require_successful_checks([SimpleNamespace(error=None)], planned=1)
 
 
+def test_excluding_every_check_is_a_successful_empty_run() -> None:
+    require_successful_checks([], planned=0)
+
+
 @pytest.mark.parametrize("internal_status", ["needs_review", "not_determined"])
 def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant(
     internal_status: str,

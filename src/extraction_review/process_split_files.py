@@ -238,6 +238,7 @@ class SplitFilesEvent(StartEvent):
     court: str | None = None
     version: int | None = None
     scrutiny_date: str | None = None
+    completed_checks: list[str] = Field(default_factory=list)
     reuse_pages_by_slot: dict[str, dict[str, str]] = Field(default_factory=dict)
     reuse_layouts_by_slot: dict[str, dict[str, Any]] = Field(default_factory=dict)
     reuse_structured_pages_by_slot: dict[str, dict[str, Any]] = Field(
@@ -312,6 +313,7 @@ class SplitFilesState(BaseModel):
     court: str | None = None
     version: int | None = None
     scrutiny_date: str | None = None
+    completed_checks: list[str] = Field(default_factory=list)
     pages_by_slot: dict[str, dict[int, str]] = Field(default_factory=dict)
     layouts_by_slot: dict[str, dict[int, dict[str, Any]]] = Field(default_factory=dict)
     structured_pages_by_slot: dict[str, dict[int, dict[str, Any]]] = Field(
@@ -646,6 +648,7 @@ class ProcessSplitFilesWorkflow(Workflow):
             state.court = event.court
             state.version = event.version
             state.scrutiny_date = event.scrutiny_date
+            state.completed_checks = list(event.completed_checks or [])
             state.pages_by_slot = pages_by_slot
             state.layouts_by_slot = layouts_by_slot
             state.structured_pages_by_slot = structured_pages_by_slot
@@ -2032,6 +2035,7 @@ async def _run_nested_scrutiny(
             court=state.court,
             version=state.version,
             scrutiny_date=state.scrutiny_date,
+            completed_checks=list(state.completed_checks or []),
         )
     )
     try:

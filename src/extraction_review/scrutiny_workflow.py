@@ -98,10 +98,12 @@ from .scrutiny.prompts import (
 from .scrutiny.rules import (
     Catalogue,
     Defect,
+    catalogue_uses_database,
     check_id_sort_key,
     check_requirement,
     defects_for_filing_type,
     enabled_defect_ids,
+    normalize_check_id,
     normalize_filing_type,
     normalize_special_category,
     refresh_catalogue,
@@ -521,7 +523,10 @@ def require_successful_checks(findings: list[DefectFinding], planned: int) -> No
 
     One model failure stays on that finding and the other findings are
     returned. Every check failing means the model produced nothing to send.
+    Zero planned checks means the request excluded every selected defect.
     """
+    if planned <= 0:
+        return
     usable = sum(not finding.error for finding in findings)
     if usable:
         return
@@ -545,6 +550,8 @@ class ScrutinyEvent(StartEvent):
     version: int | None = None
     # Indian calendar date (YYYY-MM-DD) captured when index or reindex was hit.
     scrutiny_date: str | None = None
+    # Normalized catalogue ids this request left out of the defect select.
+    completed_checks: list[str] = Field(default_factory=list)
 
 
 class Status(Event):
@@ -2448,6 +2455,7 @@ def _defects_for_special_categories(
     *,
     special_categories: list[str],
     court: str | None,
+    defects: list[Defect] | None = None,
 ) -> list[Defect]:
     """Union base checks with every applicable filing overlay."""
     categories: list[str | None] = (
@@ -2460,6 +2468,7 @@ def _defects_for_special_categories(
             filing_type,
             special_category=category,
             court=court,
+            defects=defects,
         ):
             if defect.check_id in seen:
                 continue
@@ -2480,6 +2489,54 @@ def _defects_for_special_categories(
             and duplicate_of[defect.check_id] in selected_ids
         )
     ]
+
+
+def resolve_run_defects(
+    filing_type: str | None,
+    *,
+    special_categories: list[str],
+    court: str | None,
+    completed_checks: list[str],
+    catalogue: Catalogue,
+) -> list[Defect]:
+    """Defects this run will check.
+
+    The cached catalogue answers whether the petition type has any defects.
+    A non-empty completed_checks array then supplies the rows that are
+    actually checked. Database runs load those rows with an excluding select.
+    JSON runs drop the same ids before selection.
+    """
+    applicable = _defects_for_special_categories(
+        filing_type,
+        special_categories=special_categories,
+        court=court,
+    )
+    if not applicable:
+        covered = sorted({defect.main_category for defect in catalogue.defects})
+        raise ValueError(
+            f"No defect checks apply to petition type '{filing_type}'. "
+            f"The catalogue currently covers {', '.join(covered) or 'no categories'} "
+            f"(enabled checks: {', '.join(enabled_defect_ids())})."
+        )
+    if not completed_checks:
+        return applicable
+    if catalogue_uses_database():
+        from .scrutiny.catalogue_db import load_defects_excluding
+
+        source = load_defects_excluding(completed_checks)
+    else:
+        excluded = set(completed_checks)
+        source = [
+            defect
+            for defect in catalogue.defects
+            if normalize_check_id(defect.check_id) not in excluded
+        ]
+    return _defects_for_special_categories(
+        filing_type,
+        special_categories=special_categories,
+        court=court,
+        defects=source,
+    )
 
 
 async def collect_defect_findings(
@@ -2761,19 +2818,13 @@ class ScrutinyWorkflow(Workflow):
             layout=layout,
             filing_type=filing_type,
         )
-        defects = _defects_for_special_categories(
+        defects = resolve_run_defects(
             filing_type,
             special_categories=special_categories,
             court=event.court,
+            completed_checks=list(event.completed_checks or []),
+            catalogue=catalogue,
         )
-
-        if not defects:
-            covered = sorted({d.main_category for d in catalogue.defects})
-            raise ValueError(
-                f"No defect checks apply to petition type '{filing_type}'. "
-                f"The catalogue currently covers {', '.join(covered) or 'no categories'} "
-                f"(enabled checks: {', '.join(enabled_defect_ids())})."
-            )
 
         absence_owners = _absence_owner_check_ids(defects, layout)
         if absence_owners:
@@ -2909,6 +2960,7 @@ class ScrutinyWorkflow(Workflow):
                 usage=summarize_usage(snapshot, model=defect_model),
                 planned_checks=planned,
                 stopped_early=stopped_early,
+                completed_checks=list(event.completed_checks or []),
             )
 
         persist_lock = asyncio.Lock()
