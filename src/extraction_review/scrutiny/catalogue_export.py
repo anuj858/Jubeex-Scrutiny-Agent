@@ -150,8 +150,6 @@ def _defect_row(defect: Defect, source_codes: list[str]) -> dict[str, Any]:
         "how_to_cure": list(defect.how_to_cure),
         "trigger_words": split_trigger_words(defect.trigger_words),
         "legal_verification_status": defect.legal_verification_status,
-        "evaluation_config": defect.evaluation_config,
-        "decision_profile": defect.decision_profile,
         "overlap_note": defect.overlap_note,
         "applies_to_all_petition_types": applicability.applies_to_all,
         "petition_type_codes": applicability.petition_type_codes(),

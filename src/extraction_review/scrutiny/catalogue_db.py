@@ -399,8 +399,6 @@ def _defect_from_row(row: dict[str, Any]) -> Defect:
         exclude_parts=_optional_string_list(row.get("exclude_parts")),
         how_to_cure=_string_list(row.get("how_to_cure")),
         remediation_config=_remediation_config(row.get("remediation_config")),
-        evaluation_config=row.get("evaluation_config"),
-        decision_profile=_text(row.get("decision_profile")),
         applicable_rule=_text(row.get("applicable_rule")),
         location_source=str(row.get("location_source") or ""),
         notes=_text(row.get("notes")),

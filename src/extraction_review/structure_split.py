@@ -46,11 +46,11 @@ from .split_repair import (
     _apply_indexed_outer_document_ranges,
     _apply_outer_anchors,
     _apply_strong_index_content_spans,
-    _explicit_unmapped_document_heading,
     _force_annexure_nesting,
     _has_explicit_record_of_proceedings_identity,
     _has_leading_high_court_caption,
     _heading_window,
+    _explicit_unmapped_document_heading,
     _is_lower_court_caption,
     _is_near_blank_page,
     _is_sci_caption,
@@ -100,9 +100,8 @@ _OCR_TEXT_MIN = 50
 _SUSPICIOUS_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _ANNEXURE_HEADING_RE = re.compile(
-    r"(?m)^\s*(?:annexure|exhibit)\s*[-–—:./\s]*"
-    r"(?:[a-z]\s*[-–—:./\s]*)?\d+\b",
-    re.IGNORECASE,
+    r"(?m)^\s*(?:annexure|exhibit)\s*[-–—:]?\s*[a-z]?\s*-?\s*p?-?\s*\d+\b",
+    re.I,
 )
 
 _INDEX_ANNEXURE_ROW_RE = re.compile(
@@ -936,7 +935,13 @@ def classify_page(
     # paper-book Index.  Resolve that exact outer form before preserving a
     # model Index hint; otherwise Llama agreement protects the broader label
     # and the deterministic Filing Memo correction can never be committed.
-    if registry_notice_without_rop_identity:
+    if unmapped_heading:
+        # A strong title outside the controlled taxonomy must remain Other;
+        # never coerce a future document type into the closest known slot.
+        doc_type = "other"
+        score = 0.95
+        signals.append("unmapped_document_heading")
+    elif registry_notice_without_rop_identity:
         # Service/Registry notices contain an SCI caption, hearing language,
         # delivery mode and an Assistant Registrar signature.  Those are
         # useful exclusion cues, but they do not make the sheet a Record of
@@ -945,12 +950,6 @@ def classify_page(
         doc_type = "other"
         score = 0.9
         signals.extend(("registry_notice", "explicit_rop_identity_absent"))
-    elif unmapped_heading:
-        # A strong title outside the controlled taxonomy must remain Other;
-        # never coerce a future document type into the closest known slot.
-        doc_type = "other"
-        score = 0.95
-        signals.append("unmapped_document_heading")
     elif outer_anchor == "Filing Memo":
         doc_type = "Filing Memo"
         score = 0.95
@@ -1010,12 +1009,12 @@ def classify_page(
 
     if llama_hint:
         hint = _normalize_taxonomy(llama_hint)
-        if registry_notice_without_rop_identity and hint == "Record of Proceedings":
+        if unmapped_heading and hint != "other":
+            signals.append("llama_known_label_rejected")
+        elif registry_notice_without_rop_identity and hint == "Record of Proceedings":
             # A broad Llama boundary label cannot override the absence of the
             # defining RoP heading/order-sheet structure on a Registry notice.
             signals.append("llama_rop_rejected")
-        elif unmapped_heading and hint != "other":
-            signals.append("llama_known_label_rejected")
         elif hint == _normalize_taxonomy(doc_type):
             score = min(0.99, score + 0.05)
             signals.append("llama_agree")
@@ -2070,38 +2069,24 @@ def reconcile_compiled_split(
             )
             if verified_stamped_annexure_envelope:
                 evidence.append("consecutive_outer_annexure_envelope")
-            page_opening_text = page_text.get(page, "")
-            exact_explicit_annexure_opening = bool(
-                len(new) == 1
-                and family_split_name(new[0]) == ANNEXURE_FAMILY
-                and original_segment_range
-                and original_segment_range[0] < page
-                and proposed_segment_range
-                and proposed_segment_range[0] == page
-                and _has_explicit_annexure_heading(page_opening_text)
-                and annexure_label_from_text(page_opening_text) == new[0]
-            )
             verified_exact_outer_relabel = bool(
-                exact_explicit_annexure_opening
-                or (
-                    len(new) == 1
-                    and direct
-                    and classification_supports_labels(direct, new)
-                    and "outer_anchor" in direct.signals
-                    and _outer_anchor_label(page_opening_text) == new[0]
-                    and (
-                        new[0] != "Index"
-                        or _has_explicit_index_opening(page_opening_text)
-                    )
-                    and original_segment_range
-                    and proposed_segment_range
-                    and original_segment_range[0] == page
-                    and proposed_segment_range[0] == page
-                    and not (
-                        old == ("Impugned Order",)
-                        and new == (MAIN_PETITION_PART,)
-                        and _looks_like_judgment_continuation(page_opening_text)
-                    )
+                len(new) == 1
+                and direct
+                and classification_supports_labels(direct, new)
+                and "outer_anchor" in direct.signals
+                and _outer_anchor_label(page_text.get(page, "")) == new[0]
+                and (
+                    new[0] != "Index"
+                    or _has_explicit_index_opening(page_text.get(page, ""))
+                )
+                and original_segment_range
+                and proposed_segment_range
+                and original_segment_range[0] == page
+                and proposed_segment_range[0] == page
+                and not (
+                    old == ("Impugned Order",)
+                    and new == (MAIN_PETITION_PART,)
+                    and _looks_like_judgment_continuation(page_text.get(page, ""))
                 )
             )
             unmapped_opening_page = (

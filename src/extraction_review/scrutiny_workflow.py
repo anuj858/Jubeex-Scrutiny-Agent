@@ -77,6 +77,11 @@ from .process_file import FILE_DOWNLOAD_TIMEOUT_S, _require_pdf_bytes
 from .remote_download import download_remote_pdf
 from .reranking import rerank_chunks_for_defect
 from .s3_artifacts import STEP_DEFECTS, download_json_object, upload_step_json
+from .split_upload import (
+    PARSE_ARTIFACT_KEY_KEY,
+    PARSE_ARTIFACT_URL_KEY,
+    load_parse_artifact,
+)
 from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
@@ -123,7 +128,6 @@ from .scrutiny.schema import (
     apply_internal_contradiction_policy,
     apply_margin_layout_policy,
     apply_presence_only_policy,
-    apply_recurring_false_positive_policy,
     apply_retrieval_policy,
     apply_review_reason_consistency_policy,
     apply_reviewed_document_policy,
@@ -143,11 +147,6 @@ from .scrutiny.schema import (
     missing_parts_in_layout,
     summarize,
     summarize_usage,
-)
-from .split_upload import (
-    PARSE_ARTIFACT_KEY_KEY,
-    PARSE_ARTIFACT_URL_KEY,
-    load_parse_artifact,
 )
 from .vector_store import (
     VECTOR_SCHEMA_VERSION,
@@ -206,12 +205,6 @@ def _defect_requires_visual_evidence(defect: Defect) -> bool:
     to block otherwise decisive text. Only the rule wording and substantive
     TEST, EVIDENCE and GUARDRAILS sections participate here.
     """
-    evaluation_config = getattr(defect, "evaluation_config", None)
-    if isinstance(evaluation_config, dict):
-        modes = evaluation_config.get("modes") or []
-        if any(str(mode).strip().lower() == "visual" for mode in modes):
-            return True
-
     sections = {
         name: body
         for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
@@ -1548,14 +1541,6 @@ async def _finalize_defect_evaluation(
     response = apply_conditional_manifest_policy(defect, response, layout)
     response = apply_element_status_contract_policy(
         response,
-        scope_complete=coverage.scope_complete,
-        visual_required=coverage.visual_required,
-        visual_complete=coverage.visual_complete,
-    )
-    response = apply_recurring_false_positive_policy(
-        defect,
-        response,
-        layout,
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,
