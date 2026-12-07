@@ -3302,6 +3302,9 @@ class ScrutinyReport(BaseModel):
     usage: UsageSummary | None = None
     planned_checks: int | None = None
     stopped_early: bool = False
+    # Normalized check ids this request left out of the defect select.
+    # Present so a later debug can see the exclusion. Callers read findings.
+    completed_checks: list[str] = Field(default_factory=list)
 
 
 def scrutiny_report_is_current(

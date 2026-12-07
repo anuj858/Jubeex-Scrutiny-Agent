@@ -183,15 +183,15 @@ def load_catalogue_from_db(revision: int | None = None) -> Catalogue:
     return catalogue_from_rows(defect_rows, source_rows, special_rows, revision)
 
 
-def catalogue_from_rows(
+def _defects_from_rows(
     defect_rows: list[dict[str, Any]],
-    source_rows: list[dict[str, Any]],
-    special_rows: list[dict[str, Any]],
-    revision: int,
-) -> Catalogue:
-    sources = [_source_from_row(row) for row in source_rows]
-    defects = []
-    for row in sorted(defect_rows, key=lambda item: check_id_sort_key(str(item.get("check_id") or ""))):
+    sources: list[CatalogueSource],
+) -> list[Defect]:
+    defects: list[Defect] = []
+    for row in sorted(
+        defect_rows,
+        key=lambda item: check_id_sort_key(str(item.get("check_id") or "")),
+    ):
         defect = _defect_from_row(row)
         original = defect.location_source
         defects.append(
@@ -202,6 +202,39 @@ def catalogue_from_rows(
                 }
             )
         )
+    return defects
+
+
+def load_defects_excluding(completed_checks: list[str]) -> list[Defect]:
+    """Defect rows for one run, with completed ids left in Postgres.
+
+    This does not replace the shared catalogue cache. ``completed_checks``
+    is already normalized, so the column compare is exact.
+    """
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM v_parse_defects WHERE check_id <> ALL(%s::text[])",
+            (completed_checks,),
+        )
+        defect_cols = [desc.name for desc in cur.description]
+        defect_rows = [
+            dict(zip(defect_cols, row, strict=True)) for row in cur.fetchall()
+        ]
+        _attach_remediation_config(cur, defect_rows)
+        _attach_requirement_ai(cur, defect_rows)
+    from .rules import get_catalogue
+
+    return _defects_from_rows(defect_rows, get_catalogue().sources)
+
+
+def catalogue_from_rows(
+    defect_rows: list[dict[str, Any]],
+    source_rows: list[dict[str, Any]],
+    special_rows: list[dict[str, Any]],
+    revision: int,
+) -> Catalogue:
+    sources = [_source_from_row(row) for row in source_rows]
+    defects = _defects_from_rows(defect_rows, sources)
     specials: dict[str, list[str]] = {}
     for row in special_rows:
         filing = normalize_filing_type(str(row.get("agent_filing_type") or ""))
