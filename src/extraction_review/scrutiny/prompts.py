@@ -1759,10 +1759,10 @@ def defect_uses_scrutiny_date(defect: Defect) -> bool:
     """True when this check counts limitation to the live scrutiny date."""
     parts = [
         check_requirement(defect),
-        defect.requirement or "",
-        defect.ai_note or "",
+        getattr(defect, "requirement", "") or "",
+        getattr(defect, "ai_note", "") or "",
     ]
-    parts.extend(str(step) for step in defect.where_to_look or [])
+    parts.extend(str(step) for step in getattr(defect, "where_to_look", None) or [])
     return _SCRUTINY_DATE_RE.search("\n".join(parts)) is not None
 
 

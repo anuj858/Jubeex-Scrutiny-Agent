@@ -26,6 +26,91 @@ CASE_TYPES_FILENAME = "sci_case_types.v1.json"
 
 DEFAULT_ENABLED_DEFECTS: tuple[str, ...] = ()
 
+EVALUATION_MODES = frozenset({"comparison", "visual"})
+DECISION_PROFILES = frozenset(
+    {
+        "office_report_delay",
+        "petitioner_in_person_memo",
+        "affidavit_particulars",
+        "paper_book_sequence",
+        "certified_copy_endorsement",
+        "volume_cover_requirement",
+    }
+)
+
+
+def default_evaluation_config() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "modes": [],
+        "require_complete_scope": False,
+        "comparison": {
+            "minimum_grounded_values": 2,
+            "require_distinct_sources": True,
+        },
+        "visual": {"require_rendered_pages": True},
+    }
+
+
+def _strict_bool(value: object, *, field: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value in (0, 1):
+        return bool(value)
+    raise ValueError(f"{field} must be a boolean")
+
+
+def normalize_evaluation_config(value: object) -> dict[str, Any]:
+    """Validate the Hub-owned precision policy before a check can run."""
+    if value is None or value == {}:
+        return default_evaluation_config()
+    if not isinstance(value, dict):
+        raise TypeError("evaluation_config must be an object")
+
+    raw_modes = value.get("modes") or []
+    if not isinstance(raw_modes, list):
+        raise TypeError("evaluation_config.modes must be a list")
+    modes: list[str] = []
+    for raw in raw_modes:
+        mode = str(raw).strip().lower()
+        if mode not in EVALUATION_MODES:
+            raise ValueError("evaluation_config supports only comparison and visual")
+        if mode not in modes:
+            modes.append(mode)
+
+    comparison = value.get("comparison") or {}
+    visual = value.get("visual") or {}
+    if not isinstance(comparison, dict) or not isinstance(visual, dict):
+        raise TypeError("evaluation_config mode settings must be objects")
+    try:
+        minimum = int(comparison.get("minimum_grounded_values", 2))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("minimum_grounded_values must be an integer") from exc
+    if not 2 <= minimum <= 6:
+        raise ValueError("minimum_grounded_values must be between 2 and 6")
+
+    return {
+        "version": 1,
+        "modes": modes,
+        "require_complete_scope": _strict_bool(
+            value.get("require_complete_scope", False),
+            field="require_complete_scope",
+        ),
+        "comparison": {
+            "minimum_grounded_values": minimum,
+            "require_distinct_sources": _strict_bool(
+                comparison.get("require_distinct_sources", True),
+                field="require_distinct_sources",
+            ),
+        },
+        "visual": {
+            "require_rendered_pages": _strict_bool(
+                visual.get("require_rendered_pages", True),
+                field="require_rendered_pages",
+            )
+        },
+    }
+
 _DRIVE_FILE_MARKER = "/file/d/"
 
 
@@ -322,6 +407,10 @@ class Defect(_Strict):
     ] = "not_required"
     how_to_cure: list[str]
     remediation_config: dict[str, Any] = Field(default_factory=dict)
+    evaluation_config: dict[str, Any] = Field(
+        default_factory=default_evaluation_config
+    )
+    decision_profile: str | None = None
     applicable_rule: str | None = None
     location_source: str
     notes: str | None = None
@@ -359,6 +448,7 @@ class Defect(_Strict):
         "ai_note",
         "requirement_ai",
         "court_code",
+        "decision_profile",
         mode="before",
     )
     @classmethod
@@ -366,6 +456,24 @@ class Defect(_Strict):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("evaluation_config", mode="before")
+    @classmethod
+    def _validated_evaluation_config(cls, value: object) -> dict[str, Any]:
+        return normalize_evaluation_config(value)
+
+    @field_validator("decision_profile", mode="after")
+    @classmethod
+    def _validated_decision_profile(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        profile = value.strip().lower()
+        if profile not in DECISION_PROFILES:
+            raise ValueError(
+                "decision_profile must be one of: "
+                + ", ".join(sorted(DECISION_PROFILES))
+            )
+        return profile
 
     @field_validator("main_category", mode="before")
     @classmethod
