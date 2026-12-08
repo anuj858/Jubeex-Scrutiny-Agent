@@ -56,6 +56,8 @@ from extraction_review.visual.store import (
 
 @pytest.fixture(autouse=True)
 def _allow_visual_test_download_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCRUTINY_MODEL_MEDIUM", "google/gemini-4-argon")
+
     async def allow(url: str) -> str:
         return url
 

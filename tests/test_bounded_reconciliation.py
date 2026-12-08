@@ -3,10 +3,63 @@
 from extraction_review.structure_split import (
     PageClassification,
     PageUnit,
+    _preserve_repeated_poa_packet,
     classify_page,
     reconcile_compiled_split,
     validate_reconciliation_page_map,
 )
+
+
+def test_repeated_indexes_remain_nested_in_poa_packet() -> None:
+    baseline = {page: ["PoA/BR"] for page in range(469, 489)}
+    proposed = {
+        page: (["Index"] if (page - 470) % 4 == 0 else ["Undefined"])
+        for page in range(469, 489)
+    }
+    texts = {
+        page: (
+            "INDEX\nParticulars\nPage No."
+            if proposed[page] == ["Index"]
+            else "CERTIFIED TRUE COPY OF BOARD RESOLUTION authorising the attorney holder"
+        )
+        for page in range(469, 489)
+    }
+
+    result = _preserve_repeated_poa_packet(
+        baseline,
+        proposed,
+        texts,
+        page_count=488,
+    )
+
+    assert all(result[page] == ["PoA/BR"] for page in range(469, 489))
+
+
+def test_poa_packet_does_not_absorb_real_outer_application() -> None:
+    baseline = {page: ["PoA/BR"] for page in range(1, 7)}
+    proposed = {
+        1: ["Index"],
+        2: ["Undefined"],
+        3: ["Index"],
+        4: ["Undefined"],
+        5: ["Application 1"],
+        6: ["Application 1"],
+    }
+    texts = {
+        1: "INDEX\nParticulars\nPage No.",
+        2: "BOARD RESOLUTION authorising a director",
+        3: "INDEX\nParticulars\nPage No.",
+        4: "POWER OF ATTORNEY",
+        5: "IN THE SUPREME COURT OF INDIA\nAPPLICATION FOR EXEMPTION",
+        6: "application continuation",
+    }
+
+    assert _preserve_repeated_poa_packet(
+        baseline,
+        proposed,
+        texts,
+        page_count=6,
+    ) == proposed
 
 
 def _strong(page: int, document_type: str, signal: str) -> PageClassification:

@@ -9,6 +9,7 @@ import pytest
 from psycopg import errors
 
 from extraction_review.scrutiny.catalogue_db import (
+    _attach_evaluation_policy,
     _attach_remediation_config,
     _attach_requirement_ai,
     catalogue_from_rows,
@@ -158,6 +159,52 @@ def test_missing_requirement_ai_column_keeps_catalogue_rows(
     assert cursor.connection.rolled_back
     assert rows == [{"check_id": "D-1", "requirement": "User text"}]
     assert "requirement_ai" in caplog.text
+
+
+def test_evaluation_policy_is_copied_when_the_view_omits_it() -> None:
+    class Connection:
+        @contextmanager
+        def transaction(self):
+            yield
+
+    class Cursor:
+        connection = Connection()
+
+        def execute(self, query, params):
+            assert "evaluation_config" in query
+            assert "decision_profile" in query
+            assert params == (["D-76"],)
+
+        def fetchall(self):
+            return [
+                (
+                    "D-76",
+                    {"version": 1, "modes": ["visual", "conditional"]},
+                    "affidavit_particulars",
+                )
+            ]
+
+    rows = [{"check_id": "D-76"}]
+    _attach_evaluation_policy(Cursor(), rows)
+
+    assert rows[0]["evaluation_config"]["modes"] == ["visual", "conditional"]
+    assert rows[0]["decision_profile"] == "affidavit_particulars"
+
+
+def test_missing_evaluation_policy_schema_fails_fast() -> None:
+    class Connection:
+        @contextmanager
+        def transaction(self):
+            yield
+
+    class Cursor:
+        connection = Connection()
+
+        def execute(self, *_args):
+            raise errors.UndefinedColumn("column evaluation_config does not exist")
+
+    with pytest.raises(RuntimeError, match="migration 0120"):
+        _attach_evaluation_policy(Cursor(), [{"check_id": "D-76"}])
 
 
 def test_local_catalogue_url_reads_the_json_file_only(monkeypatch: pytest.MonkeyPatch) -> None:

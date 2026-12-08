@@ -151,8 +151,29 @@ async def test_unverified_rule_is_evaluated_from_filing_evidence(monkeypatch) ->
         defect,
         catalogue=catalogue,
         record={},
-        chunks=[],
+        chunks=[
+            {
+                "page": 1,
+                "text": "Dated this day of: __________",
+                "document_part": "Vakalatnama",
+                "chunk_kind": "page",
+                "complete_part_retry": True,
+            }
+        ],
         filing_type="SLP_CIVIL",
+        layout={
+            1: {
+                "document_part": "Vakalatnama",
+                "text": "Dated this day of: __________",
+            }
+        },
+        visual_index={
+            "status": "ok",
+            "targets": [{"page": 1, "document_types": ["Vakalatnama"]}],
+            "pages": [1],
+            "marks": [],
+            "failures": [],
+        },
         model="google/gemini-test",
     )
 

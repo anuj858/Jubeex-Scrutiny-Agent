@@ -255,6 +255,26 @@
           "type": "object",
           "description": "Frontend remediation actions stored with the defect."
         },
+        "evaluation_config": {
+          "$ref": "#/$defs/evaluation_config",
+          "description": "Hub-managed evidence contract used to validate AI conclusions."
+        },
+        "decision_profile": {
+          "type": ["string", "null"],
+          "enum": [
+            "office_report_delay",
+            "petitioner_in_person_memo",
+            "affidavit_particulars",
+            "paper_book_sequence",
+            "certified_copy_endorsement",
+            "volume_cover_requirement",
+            "petitioner_in_person_representation",
+            "condonation_application",
+            "surrender_exemption",
+            null
+          ],
+          "description": "Optional deterministic decision profile selected in Scrutiny Hub."
+        },
         "how_to_cure": {
           "type": "array",
           "items": {
@@ -282,6 +302,49 @@
         "notes_2": {
           "type": ["string", "null"],
           "description": "Spreadsheet Notes 2"
+        }
+      }
+    },
+    "evaluation_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "modes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["comparison", "visual", "conditional"]
+          }
+        },
+        "require_complete_scope": {
+          "type": "boolean"
+        },
+        "comparison": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "minimum_grounded_values": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            },
+            "require_distinct_sources": {
+              "type": "boolean"
+            }
+          }
+        },
+        "visual": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require_rendered_pages": {
+              "type": "boolean"
+            }
+          }
         }
       }
     }

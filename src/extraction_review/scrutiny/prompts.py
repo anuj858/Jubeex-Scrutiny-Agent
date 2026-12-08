@@ -1621,6 +1621,38 @@ def _document_types_for_prompt(defect: Defect) -> str:
     return "\n".join(lines)
 
 
+def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
+    config = getattr(defect, "evaluation_config", None)
+    if not isinstance(config, dict):
+        return None
+    modes = {str(mode).strip().lower() for mode in config.get("modes") or []}
+    lines: list[str] = []
+    if "conditional" in modes:
+        lines.append(
+            "This is a conditional rule. First prove its prerequisite from a cited filing passage. "
+            "If the prerequisite is absent, return not_applicable; if it cannot be decided, "
+            "return needs_review. Do not infer applicability from silence."
+        )
+    if "comparison" in modes:
+        minimum = int(
+            (config.get("comparison") or {}).get("minimum_grounded_values", 2)
+        )
+        lines.append(
+            f"This is a comparison rule. Cite both compared values (at least {minimum}) and "
+            "identify their respective filing documents. One missing value is not a mismatch."
+        )
+    if "visual" in modes:
+        lines.append(
+            "This is a visual rule. Base physical appearance, handwriting, blank-field and "
+            "legibility conclusions on stored visual observations, not Markdown or OCR alone."
+        )
+    if bool(config.get("require_complete_scope")):
+        lines.append(
+            "A defect requires inspection of the complete configured document scope."
+        )
+    return "\n".join(lines) or None
+
+
 def _format_prior_decision(
     *,
     check_id: str,
@@ -1641,7 +1673,15 @@ def _format_prior_decision(
         lines.append(f"Previous call id: {call_id}")
     if generation_id:
         lines.append(f"Generation id: {generation_id}")
-    for key in ("status", "confidence", "gap", "gap_detail", "summary", "observed", "conclusion"):
+    for key in (
+        "status",
+        "confidence",
+        "gap",
+        "gap_detail",
+        "summary",
+        "observed",
+        "conclusion",
+    ):
         value = prior.get(key)
         if value is None or value == "":
             continue
@@ -1654,37 +1694,37 @@ def _indexed_chunks_note(defect: Defect) -> str:
     parts = required_parts_for_defect(defect)
     listed = ", ".join(parts) if parts else "the document types listed above"
     lines = [
-            (
-                "Each excerpt is one stored chunk, not the whole page. "
-                f"This check may use only these document parts: {listed}."
-            ),
-            (
-                "The chunk body is stored as normalized_text and embedded with "
-                "llama-text-embed-v2. Ids run in reading order as page and "
-                "chunk_index. A page can contain several chunks. A long page "
-                "may include 200 characters from the previous or next page "
-                "only when both pages are the same document_part."
-            ),
-            (
-                "Set evidence_request only when status is needs_review, "
-                "confidence is below 0.6, and one more stored chunk could "
-                "decide this row. Otherwise action is none."
-            ),
-            (
-                "adjacent asks for the previous or next 1 or 2 chunks of an "
-                "excerpt already shown. anchor_chunk_id is that excerpt label. "
-                "The server reads only those chunks, and only inside the same "
-                "inspect part."
-            ),
-            (
-                "search_text is at most 200 characters of the clause as it is "
-                "printed on the missing page. That whole string is embedded and "
-                "matched by meaning to normalized_text. Put the printed clause "
-                "first. Do not copy the Standard or this task's defect sentence. "
-                "It is not a keyword filter and not a metadata field name. "
-                "document_part must be one of the inspect parts above, or null "
-                "to search all of them."
-            ),
+        (
+            "Each excerpt is one stored chunk, not the whole page. "
+            f"This check may use only these document parts: {listed}."
+        ),
+        (
+            "The chunk body is stored as normalized_text and embedded with "
+            "llama-text-embed-v2. Ids run in reading order as page and "
+            "chunk_index. A page can contain several chunks. A long page "
+            "may include 200 characters from the previous or next page "
+            "only when both pages are the same document_part."
+        ),
+        (
+            "Set evidence_request only when status is needs_review, "
+            "confidence is below 0.6, and one more stored chunk could "
+            "decide this row. Otherwise action is none."
+        ),
+        (
+            "adjacent asks for the previous or next 1 or 2 chunks of an "
+            "excerpt already shown. anchor_chunk_id is that excerpt label. "
+            "The server reads only those chunks, and only inside the same "
+            "inspect part."
+        ),
+        (
+            "search_text is at most 200 characters of the clause as it is "
+            "printed on the missing page. That whole string is embedded and "
+            "matched by meaning to normalized_text. Put the printed clause "
+            "first. Do not copy the Standard or this task's defect sentence. "
+            "It is not a keyword filter and not a metadata field name. "
+            "document_part must be one of the inspect parts above, or null "
+            "to search all of them."
+        ),
     ]
     return "\n".join(lines)
 
@@ -1872,6 +1912,9 @@ def build_defect_prompt(
         operational_note = _operational_ai_note(ai_note)
         if operational_note:
             sections.extend(["", "## Note for AI", operational_note])
+    evaluation_policy = _evaluation_policy_for_prompt(defect)
+    if evaluation_policy:
+        sections.extend(["", "## Evidence decision contract", evaluation_policy])
     if any(chunk.get("complete_part_retry") for chunk in chunks):
         sections.extend(
             [

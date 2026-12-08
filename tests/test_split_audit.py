@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from extraction_review.split_audit import (
+    IndexPrintedRow,
+    _project_printed_rows_to_physical_pages,
     aligned_index_printed_rows,
     annexure_labels_from_text,
     audit_compiled_split,
@@ -14,6 +16,29 @@ from extraction_review.split_audit import (
     map_index_particulars_to_part,
     parse_index_rows,
 )
+
+
+def test_printed_index_projection_does_not_cross_restarted_folio_epochs() -> None:
+    rows = [
+        IndexPrintedRow("Impugned Order", "Impugned Order", "number", 1, 4),
+        IndexPrintedRow("Main Petition", "Main Petition", "number", 5, 8),
+    ]
+    page_text = {
+        **{page: f"first packet\n{page - 35}" for page in range(36, 44)},
+        **{page: f"embedded packet\n{page - 299}" for page in range(300, 308)},
+    }
+    projected = _project_printed_rows_to_physical_pages(
+        rows,
+        {
+            **{page: ["Impugned Order"] for page in range(36, 40)},
+            **{page: ["Main Petition"] for page in range(40, 44)},
+        },
+        page_text,
+        first_body_page=36,
+    )
+
+    assert projected[rows[0]] == (36, 39)
+    assert projected[rows[1]] == (40, 43)
 
 
 def test_index_recovers_two_missing_ranges_only_from_unique_openings() -> None:

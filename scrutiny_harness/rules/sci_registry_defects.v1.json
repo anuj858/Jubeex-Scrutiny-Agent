@@ -2138,6 +2138,7 @@
     },
     {
       "check_id": "D-55",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The affidavit enclosed with the petition is not of the same or subsequent date to the drafting of the petition",
@@ -2206,6 +2207,7 @@
     },
     {
       "check_id": "D-57",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Vakalatnama is not of the same or prior date to that of drafting the petition",
@@ -2242,6 +2244,7 @@
     },
     {
       "check_id": "D-58",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The page numbers written in the Index of the case file/paper book are not in running pagination order; they restart, skip, overlap or go out of sequence.",
@@ -2279,6 +2282,7 @@
     },
     {
       "check_id": "D-59",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "AoR has not certified on the Advocate's Checklist that he has personally verified the petition & it is in conformity with the Supreme Court Rules, 2013.",
@@ -2346,6 +2350,7 @@
     },
     {
       "check_id": "D-61",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "AoR has not filed the requisite checklist in the prescribed format along with the Petition/Appeal.",
@@ -2377,6 +2382,8 @@
     },
     {
       "check_id": "D-62",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "office_report_delay",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Complete Office Report of Limitation not filed",
@@ -2472,6 +2479,7 @@
     },
     {
       "check_id": "D-68",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Translations of vernacular documents/portions/lines are not filed",
@@ -2579,6 +2587,14 @@
     },
     {
       "check_id": "D-72",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "visual",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Main Petition is not endorsed with name of the Court appealed from, full title, AOR name/petitioner-in-person name, registered address & e-mail",
@@ -2592,6 +2608,7 @@
       ],
       "inspect_parts": [
         "Main Petition",
+        "Cover Page",
         "Vakalatnama"
       ],
       "dependency_parts": [
@@ -2621,6 +2638,8 @@
     },
     {
       "check_id": "D-73",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "petitioner_in_person_representation",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Vakalatnama not duly executed by the petitioner(s) and/or the same is not accepted by AOR",
@@ -2654,6 +2673,8 @@
     },
     {
       "check_id": "D-74",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "petitioner_in_person_memo",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Memo of Appearance is not filed",
@@ -2683,6 +2704,7 @@
     },
     {
       "check_id": "D-75",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The AOR has neither: (i) certified that the Vakalatnama was executed in his presence, nor (ii) Made an endorsement that he has satisfied himself about its due execution",
@@ -2713,6 +2735,8 @@
     },
     {
       "check_id": "D-76",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "affidavit_particulars",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The affidavit is not drawn up in the first person, not divided into paragraphs numbered consecutively, or does not state the description, occupation (if any) and true place of abode of the deponent",
@@ -2744,6 +2768,7 @@
     },
     {
       "check_id": "D-77",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Affidavit contains matters beyond deponent's personal knowledge",
@@ -2837,6 +2862,7 @@
     },
     {
       "check_id": "D-81",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Document filed is not clear, sharp and legible and is not accompanied by clearly typed/ written copy certified as true copy by AOR or party-in-person",
@@ -2870,6 +2896,7 @@
     },
     {
       "check_id": "D-82",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Annexures filed by petitioner/appellant not marked P-1, P-2, P-3 or A-1, A-2, A-3 etc.; by Respondent No. 1 not marked as R-I/1, 2, 3; by Respondent No. 2 not marked as R-II/1, 2, 3; and so on",
@@ -3048,6 +3075,7 @@
     },
     {
       "check_id": "D-94",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Cause title does not correspond to impugned judgment and names of the parties therein",
@@ -3083,6 +3111,7 @@
     },
     {
       "check_id": "D-95",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The petitioner fails to specify the proper department and address of the Union of India or the State Govt. on and through whom the notice is required to be served, when they are party to the case",
@@ -3374,6 +3403,7 @@
     },
     {
       "check_id": "D-104",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Columns Nos.6 and 7 of Listing Proforma/Proforma for First Listing not duly filled in",
@@ -3405,6 +3435,7 @@
     },
     {
       "check_id": "D-105",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Despite the petition being time-barred, an application seeking condonation of delay has not been filed aling with an affidavit.",
@@ -3505,6 +3536,7 @@
     },
     {
       "check_id": "D-108",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Particulars of impugned judgment not uniformly written in all documents",
@@ -3545,6 +3577,7 @@
     },
     {
       "check_id": "D-109",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Annexures referred in Index / List of Dates do not match actual annexures",
@@ -3647,6 +3680,15 @@
     },
     {
       "check_id": "D-112",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "visual",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
+      "decision_profile": "petitioner_in_person_representation",
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -3805,6 +3847,37 @@
       "notes_2": null,
       "parent_check_id": null,
       "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a date on which the Memo of Appearance is executed or signed.\n\nEVIDENCE\nPrimary documents: Vakalatnama.\nPrimary dependency: Vakalatnama.\nFocus: Memo of Appearance: date of execution next to the Advocate's signature The lines just above or beside the Advocate-on-Record's name and signature, such as \"Date:\" and \"Place: New Delhi\".\n\nDECISION\nDEFECT: Return Defect Found when the shown date line of the memo is printed with no date after it and the visual detections show no handwritten date; quote that line.\nCOMPLIANT: Return Compliant when a date of execution is shown on the memo.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not take the date of the Vakalatnama, the Advocate's acceptance date on it, or a date in the cause title as the memo's date. Handwritten dates are often missing from OCR; check the visual detections for a handwritten date near the signature.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Vakalatnama, and every compared value used in the decision."
+    },
+    {
+      "check_id": "D-117",
+      "main_category": "General/Global",
+      "special_category": null,
+      "legal_verification_status": "needs_verification",
+      "defect": "The Memo of Appearance does not specify whether the Advocate is appearing for the Petitioner(s), Appellant(s), Respondent(s), or Intervenor(s).",
+      "requirement": "The Memo of Appearance must specify whether the Advocate is appearing for the Petitioner(s), Appellant(s), Respondent(s), or Intervenor(s).",
+      "trigger_words": "Please enter my appearance; on behalf of the; Advocate for the Petitioner; Advocate for the Respondent; for the Appellant; Intervenor",
+      "where_to_look": [
+        "Memo of Appearance: side for which the Advocate enters appearance",
+        "The body line 'Please enter my appearance on behalf of the …' and the description below the Advocate's name and signature at the end of the memo.",
+        "A valid entry names the side represented in full; a blank after 'on behalf of the', or a printed list of sides with none selected, does not comply."
+      ],
+      "inspect_parts": [
+        "Vakalatnama"
+      ],
+      "dependency_parts": [
+        "Vakalatnama"
+      ],
+      "how_to_cure": [
+        "1. Option for Jubeex to prompt the User to select the party on whose behalf the Advocate is appearing and automatically insert the appropriate designation, e.g., 'Advocate for Petitioner', below the Advocate's name/signature.",
+        "2. Option for the User to upload the Memo of Appearance with Jubeex."
+      ],
+      "applicable_rule": null,
+      "location_source": "Official source not recorded",
+      "notes": null,
+      "ivan_comment": null,
+      "notes_2": null,
+      "parent_check_id": null,
+      "ai_note": "SCOPE\nApply to: General/Global when a Memo of Appearance is filed.\n\nTEST\n1. Read the Memo of Appearance line stating on whose behalf appearance is entered.\n2. Check the designation below the Advocate's name and signature.\n3. Confirm that at least one side is expressly identified: Petitioner(s), Appellant(s), Respondent(s), or Intervenor(s).\n\nEVIDENCE\nPrimary document: Memo of Appearance. Inspect both the body line and the Advocate's closing designation.\n\nDECISION\nDEFECT: Return Defect Found only when the complete Memo positively shows a blank representation field or an unselected printed list and no closing designation identifies the represented side.\nCOMPLIANT: Return Compliant when either location clearly identifies the represented side.\nN/A: Return Not Applicable when the complete filing establishes that no Memo of Appearance is required for the applicable representation route.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required field is absent, return Defect, not Need Review. Use Need Review only when the rendered evidence remains genuinely unreadable after visual inspection or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not raise a defect merely because one location is blank if the other clearly states the represented side. Do not infer a blank field from OCR silence; inspect the rendered page for handwritten or marked selections.\n\nRECORD\nRecord the physical filing page and quote or visual observation identifying the representation field and closing designation."
     },
     {
       "check_id": "D-118",
@@ -4031,6 +4104,7 @@
     },
     {
       "check_id": "D-125",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Affidavit not filed in the respective cause, appeal or matter for which it is sworn.",
@@ -4096,6 +4170,7 @@
     },
     {
       "check_id": "D-127",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -4939,6 +5014,7 @@
     },
     {
       "check_id": "D-152",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
       "main_category": "Refiling Defects",
       "special_category": null,
       "defect": "\n\nApplicant has not cured the defect within period not exceeding 28 days in aggregate (calculated from the date of reciept of notice under Order VIII Rule 6(3) and (4))",
@@ -5005,6 +5081,7 @@
     },
     {
       "check_id": "D-154",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
       "main_category": "Refiling Defects",
       "special_category": null,
       "defect": "Defects not removed within 90 days from the date of communication of the defects",
@@ -5551,6 +5628,7 @@
     },
     {
       "check_id": "D-173",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "Page numbers of Annexures not indicated",
@@ -5787,6 +5865,14 @@
     },
     {
       "check_id": "D-181",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "visual",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "SLP is not accompanied by affidavit in support of the statement of facts contained in the petition",
@@ -5820,6 +5906,7 @@
     },
     {
       "check_id": "D-182",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "Annexures to SLP filed with the petition are neither certified copies of documents forming part of the record of the court sought to be appealed from nor uncertified copies affirmed to be true copies by affidavit.",
@@ -7055,6 +7142,8 @@
     },
     {
       "check_id": "D-225",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
+      "decision_profile": "paper_book_sequence",
       "main_category": "SLP (Civil)/SLP (Criminal)",
       "special_category": null,
       "defect": "\n\n\nPetition not arranged as: (1)  Index (2) Office Report on Limitation (3) Synopsis and List of Dates (4) Impugned Judgment (5) SLP with Affidavit and Certificate (6)Appendix (if any) (7) Annexures referred to in the SLP (10) Applications.",
@@ -7127,6 +7216,7 @@
     },
     {
       "check_id": "D-227",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Civil)/SLP (Criminal)",
       "special_category": null,
       "defect": "The Advocate-on-Record failed to certify that the SLP is confined only to the pleadings before the Court/Tribunal whose order is challenged and the documents relied upon therein; that no additional facts, documents or grounds have been taken or relied upon; and that the annexures are necessary to answer the question of law raised. The certificate fails to add that it is given on the basis of the petitioner's instructions",
@@ -8201,6 +8291,8 @@
     },
     {
       "check_id": "D-260",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "certified_copy_endorsement",
       "main_category": "SLP (Civil)/Writ Petition (Civil)/Civil Appeal/SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Eviction Matters",
       "defect": "Certified copy of impugned order/judgement is not filed",
@@ -8395,6 +8487,8 @@
     },
     {
       "check_id": "D-266",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "certified_copy_endorsement",
       "main_category": "SLP (Criminal)",
       "special_category": null,
       "defect": "SLP (Criminal) is not accompanied by certified copy of judgment/order",
@@ -8425,6 +8519,8 @@
     },
     {
       "check_id": "D-267",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "certified_copy_endorsement",
       "main_category": "SLP (Criminal)",
       "special_category": null,
       "defect": "SLP (Criminal) filed without the certified copy of the impugned judgment/order and without an application for exemption from filing the certified copy.",
@@ -8524,6 +8620,7 @@
     },
     {
       "check_id": "D-270",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "visual"]},
       "main_category": "SLP (Criminal)/Criminal Appeal/Writ Petition (Criminal)/Transfer Petition (Criminal)/Review Petition (Criminal)/Contempt Petition (Criminal)/Curative Petition (Criminal)",
       "special_category": null,
       "defect": "The date of attestation on the vakalatnama by the Jail Superintendent is not of the same or subsequent to the date on which it was executed by the accused person.",
@@ -8555,6 +8652,8 @@
     },
     {
       "check_id": "D-271",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "surrender_exemption",
       "main_category": "SLP (Criminal)/Criminal Appeal/Writ Petition (Criminal)/Transfer Petition (Criminal)/Review Petition (Criminal)/Contempt Petition (Criminal)/Curative Petition (Criminal)",
       "special_category": null,
       "defect": "A proof of surrender i.e. the certified copy of the order of the Court in which Petitioner has surrendered or a certificate of competent officer of the jail in which he is undergoing the sentence- has not been filed",
@@ -8714,6 +8813,7 @@
     },
     {
       "check_id": "D-276",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "\nCopy of FIR/Quashing order under Section 528 Bharatiya Nagarik Suraksha Sanhita (BNSS), 2023 is not filed",
@@ -8901,6 +9001,7 @@
     },
     {
       "check_id": "D-282",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Clear and Legible copy of Annexures is not filed",
@@ -9200,6 +9301,7 @@
     },
     {
       "check_id": "D-292",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Where the number of accused is more than one, the affidavit fails to state that, no bail application has been moved by any of the co-accused persons and, if such an application has been moved, it's details fail to provide the Serial No. for the accused persons",
@@ -9316,6 +9418,7 @@
     },
     {
       "check_id": "D-295",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Where the number of accused is more than one, the affidavit fails to state that, no bail application has been moved by any of the co-accused persons and, if such an application has been moved, it's details fail to disclose the Case Number of the impugned order",
@@ -9392,6 +9495,7 @@
     },
     {
       "check_id": "D-297",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Where the number of accused is more than one, the affidavit fails to state that, no bail application has been moved by any of the co-accused persons and, if such an application has been moved, it's details fail to disclose the Bench of the impugned order",
@@ -10255,6 +10359,8 @@
     },
     {
       "check_id": "D-324",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "petitioner_in_person_representation",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "AOR Certificate has not been filed",
@@ -10417,6 +10523,7 @@
     },
     {
       "check_id": "D-332",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The petition has not been filed within the prescribed period of limitation.",
@@ -12019,6 +12126,8 @@
     },
     {
       "check_id": "D-360",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
+      "decision_profile": "condonation_application",
       "main_category": "Special Leave Petition (Criminal)",
       "special_category": null,
       "defect": "The petition is filed after the expiry of the prescribed period of ninety days from the date of the impugned order, in a case not involving a sentence of death, and is not accompanied by an application for condonation of delay.",
@@ -12075,6 +12184,14 @@
     },
     {
       "check_id": "D-361",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "comparison",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Civil Appeal, Criminal Appeal, Review Petition (Civil), Review Petition (Criminal), Arbitration Petition, Contempt Petition (Civil), Contempt Petition (Criminal)",
       "special_category": null,
       "defect": "The number of days of  delay stated in the Application for Condonation of Delay does not match the delay independently calculated from the relevant date  up to the Scrutiny Date.",
@@ -12144,6 +12261,11 @@
     },
     {
       "check_id": "D-362",
+      "evaluation_config": {
+        "version": 1,
+        "modes": ["comparison", "conditional"],
+        "require_complete_scope": true
+      },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Civil Appeal, Criminal Appeal, Review Petition (Civil), Review Petition (Criminal), Arbitration Petition, Contempt Petition (Civil), Contempt Petition (Criminal)",
       "special_category": null,
       "defect": "The delay recorded in the Office Report on Limitation does not match the delay independently calculated from the relevant date up to the Scrutiny Date.",
@@ -12213,6 +12335,14 @@
     },
     {
       "check_id": "D-363",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "comparison",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Contempt Petition (Civil), Contempt Petition (Criminal), Arbitration Petition, Civil Appeal, Criminal Appeal",
       "special_category": null,
       "defect": "The delay recorded in the Office Report on Limitation does not match the number of days of delay stated in the Application for Condonation of Delay.",
@@ -12357,6 +12487,8 @@
     },
     {
       "check_id": "D-365",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "volume_cover_requirement",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "A separate cover page has not been placed at the beginning of each volume in case the matter consists of more than one volume.",
@@ -12428,6 +12560,8 @@
     },
     {
       "check_id": "D-366",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "volume_cover_requirement",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "A separate Index of each volume has not been placed after the cover page of the respective volume. In the first volume, the separate Index of Volume I has not been placed after the Master/Common Index.",

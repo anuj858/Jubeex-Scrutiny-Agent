@@ -305,6 +305,9 @@ jobs:
           AGENT_TASK: ${{ steps.tasks.outputs.agent }}
           AGENT_SERVICE: ${{ needs.select-environment.outputs.agent_service }}
           ENVIRONMENT_NAME: ${{ needs.select-environment.outputs.name }}
+          API_IMAGE: ${{ steps.images.outputs.api }}
+          WORKER_IMAGE: ${{ steps.images.outputs.worker }}
+          AGENT_IMAGE: ${{ steps.images.outputs.agent }}
         run: |
           set -euo pipefail
           dev_staging_is_active=true
@@ -345,30 +348,65 @@ jobs:
               "${PREFIX}-ingestion-worker" \
               "${PREFIX}-scrutiny-worker" \
               "${AGENT_SERVICE}"
-          unhealthy=""
+          declare -A expected_tasks=(
+            ["${PREFIX}-scrutiny-api"]="${API_TASK}"
+            ["${PREFIX}-ingestion-worker"]="${INGESTION_TASK}"
+            ["${PREFIX}-scrutiny-worker"]="${SCRUTINY_TASK}"
+            ["${AGENT_SERVICE}"]="${AGENT_TASK}"
+          )
+          declare -A expected_images=(
+            ["${PREFIX}-scrutiny-api"]="${API_IMAGE}"
+            ["${PREFIX}-ingestion-worker"]="${WORKER_IMAGE}"
+            ["${PREFIX}-scrutiny-worker"]="${WORKER_IMAGE}"
+            ["${AGENT_SERVICE}"]="${AGENT_IMAGE}"
+          )
+          failed_services=()
           for attempt in $(seq 1 60); do
-            service_state="$(aws ecs describe-services \
-              --cluster "${CLUSTER}" \
-              --services \
-                "${PREFIX}-scrutiny-api" \
-                "${PREFIX}-ingestion-worker" \
-                "${PREFIX}-scrutiny-worker" \
-                "${AGENT_SERVICE}" \
-              --output json)"
-            unhealthy="$(jq -r '
-              .services[]
-              | select(
-                  .runningCount != .desiredCount
-                  or ([.deployments[] | select(.status == "PRIMARY" and .rolloutState == "COMPLETED")] | length) != 1
-                )
-              | .serviceName
-            ' <<<"${service_state}")"
-            [[ -z "${unhealthy}" ]] && break
+            failed_services=()
+            for service in "${!expected_tasks[@]}"; do
+              expected_task="${expected_tasks[$service]}"
+              actual_task="$(aws ecs describe-services \
+                --cluster "${CLUSTER}" --services "${service}" \
+                --query 'services[0].taskDefinition' --output text)"
+              rollout_state="$(aws ecs describe-services \
+                --cluster "${CLUSTER}" --services "${service}" \
+                --query 'services[0].deployments[?status==`PRIMARY`].rolloutState | [0]' \
+                --output text)"
+              actual_image="$(aws ecs describe-task-definition \
+                --task-definition "${actual_task}" \
+                --query 'taskDefinition.containerDefinitions[0].image' --output text)"
+              stale_running_tasks="$(aws ecs list-tasks \
+                --cluster "${CLUSTER}" --service-name "${service}" \
+                --desired-status RUNNING --query 'taskArns' --output text)"
+              if [[ -n "${stale_running_tasks}" && "${stale_running_tasks}" != "None" ]]; then
+                stale_running_tasks="$(aws ecs describe-tasks \
+                  --cluster "${CLUSTER}" --tasks ${stale_running_tasks} \
+                  --query "tasks[?taskDefinitionArn!='${expected_task}'].taskArn" \
+                  --output text)"
+              else
+                stale_running_tasks=""
+              fi
+              if [[ "${actual_task}" != "${expected_task}" || \
+                    "${actual_image}" != "${expected_images[$service]}" || \
+                    "${rollout_state}" != "COMPLETED" || \
+                    -n "${stale_running_tasks}" ]]; then
+                failed_services+=("${service}")
+              fi
+            done
+            (( ${#failed_services[@]} == 0 )) && break
             sleep 10
           done
-          if [[ -n "${unhealthy}" ]]; then
-            echo "ECS rollout verification failed for: ${unhealthy}" >&2
-            jq '{services: [.services[] | {serviceName, desiredCount, runningCount, deployments, events: .events[:5]}]}' \
-              <<<"${service_state}" >&2
+          if (( ${#failed_services[@]} > 0 )); then
+            for service in "${failed_services[@]}"; do
+              echo "Deployment verification failed for ${service}" >&2
+              echo "  expected task:  ${expected_tasks[$service]}" >&2
+              echo "  expected image: ${expected_images[$service]}" >&2
+              aws ecs describe-services \
+                --cluster "${CLUSTER}" --services "${service}" \
+                --query 'services[0].{taskDefinition:taskDefinition,deployments:deployments,events:events[:10]}' \
+                --output json >&2
+            done
+            echo "ECS rolled back or retained an old image for: ${failed_services[*]}" >&2
             exit 1
           fi
+          echo "Verified exact task definitions and immutable image digests for every service."

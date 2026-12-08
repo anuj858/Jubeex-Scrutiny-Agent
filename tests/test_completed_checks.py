@@ -181,6 +181,8 @@ def test_excluding_select_compares_check_id_exactly(
         "release_stage": "production",
         "remediation_config": {},
         "requirement_ai": "Keep it",
+        "evaluation_config": {"version": 1, "modes": []},
+        "decision_profile": None,
         "defect_version": 1,
     }
     columns = list(row)

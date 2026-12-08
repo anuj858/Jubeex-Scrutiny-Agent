@@ -77,11 +77,6 @@ from .process_file import FILE_DOWNLOAD_TIMEOUT_S, _require_pdf_bytes
 from .remote_download import download_remote_pdf
 from .reranking import rerank_chunks_for_defect
 from .s3_artifacts import STEP_DEFECTS, download_json_object, upload_step_json
-from .split_upload import (
-    PARSE_ARTIFACT_KEY_KEY,
-    PARSE_ARTIFACT_URL_KEY,
-    load_parse_artifact,
-)
 from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
@@ -115,6 +110,7 @@ from .scrutiny.schema import (
     DefectResponse,
     LlmUsage,
     ScrutinyReport,
+    apply_accuracy_policy,
     apply_affidavit_reference_policy,
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
@@ -147,6 +143,11 @@ from .scrutiny.schema import (
     missing_parts_in_layout,
     summarize,
     summarize_usage,
+)
+from .split_upload import (
+    PARSE_ARTIFACT_KEY_KEY,
+    PARSE_ARTIFACT_URL_KEY,
+    load_parse_artifact,
 )
 from .vector_store import (
     VECTOR_SCHEMA_VERSION,
@@ -205,9 +206,13 @@ def _defect_requires_visual_evidence(defect: Defect) -> bool:
     to block otherwise decisive text. Only the rule wording and substantive
     TEST, EVIDENCE and GUARDRAILS sections participate here.
     """
+    evaluation_config = getattr(defect, "evaluation_config", None)
+    if isinstance(evaluation_config, dict) and "visual" in {
+        str(mode).strip().lower() for mode in evaluation_config.get("modes") or []
+    }:
+        return True
     sections = {
-        name: body
-        for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
+        name: body for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
     }
     substantive_note = " ".join(
         sections.get(name, "") for name in ("TEST", "EVIDENCE", "GUARDRAILS")
@@ -662,9 +667,7 @@ async def _layout_with_parse_markdown(
         return layout
     key = str(metadata.get(PARSE_ARTIFACT_KEY_KEY) or "").strip()
     url = str(metadata.get(PARSE_ARTIFACT_URL_KEY) or "").strip()
-    payload = (
-        await asyncio.to_thread(download_json_object, key) if key else None
-    )
+    payload = await asyncio.to_thread(download_json_object, key) if key else None
     if payload is None and url:
         try:
             timeout = httpx.Timeout(FILE_DOWNLOAD_TIMEOUT_S)
@@ -682,8 +685,8 @@ async def _layout_with_parse_markdown(
             )
     if not isinstance(payload, dict):
         return layout
-    _slots, _order, pages_by_slot, _jobs, _layouts, _structured = (
-        load_parse_artifact(payload)
+    _slots, _order, pages_by_slot, _jobs, _layouts, _structured = load_parse_artifact(
+        payload
     )
     if not pages_by_slot:
         return layout
@@ -1541,6 +1544,14 @@ async def _finalize_defect_evaluation(
     response = apply_conditional_manifest_policy(defect, response, layout)
     response = apply_element_status_contract_policy(
         response,
+        scope_complete=coverage.scope_complete,
+        visual_required=coverage.visual_required,
+        visual_complete=coverage.visual_complete,
+    )
+    response = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,

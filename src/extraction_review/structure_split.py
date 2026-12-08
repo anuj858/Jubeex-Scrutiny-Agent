@@ -1009,12 +1009,12 @@ def classify_page(
 
     if llama_hint:
         hint = _normalize_taxonomy(llama_hint)
-        if unmapped_heading and hint != "other":
-            signals.append("llama_known_label_rejected")
-        elif registry_notice_without_rop_identity and hint == "Record of Proceedings":
+        if registry_notice_without_rop_identity and hint == "Record of Proceedings":
             # A broad Llama boundary label cannot override the absence of the
             # defining RoP heading/order-sheet structure on a Registry notice.
             signals.append("llama_rop_rejected")
+        elif unmapped_heading and hint != "other":
+            signals.append("llama_known_label_rejected")
         elif hint == _normalize_taxonomy(doc_type):
             score = min(0.99, score + 0.05)
             signals.append("llama_agree")
@@ -2106,6 +2106,12 @@ def reconcile_compiled_split(
             )
             if verified_unmapped_document:
                 evidence.append("explicit_unmapped_heading")
+            verified_front_judgment_packet = bool(
+                new == ("Impugned Order",)
+                and {"judgment_opening", "following_petition_boundary"}.issubset(
+                    evidence
+                )
+            )
             protected_segment = protected_by_page.get(page)
             protected_owner = (
                 str(protected_segment.get("category") or "")
@@ -2459,6 +2465,12 @@ def reconcile_compiled_split(
                 and (folio := _printed_folio(page_text.get(page, "")))
                 and folio[0] == "number"
             )
+            explicit_annexure_identity = bool(
+                "annexure_stamp" in evidence
+                and len(new) == 1
+                and family_split_name(new[0]) == ANNEXURE_FAMILY
+                and annexure_label_from_text(page_text.get(page, "")) == new[0]
+            )
             lower_court_source_correction = bool(
                 "leading_lower_court_caption" in evidence
                 and "not_sci_main_petition" in evidence
@@ -2474,6 +2486,8 @@ def reconcile_compiled_split(
                 or verified_exact_outer_relabel
                 or verified_preceding_opening_continuation
                 or index_proves_annexure_identity
+                or explicit_annexure_identity
+                or verified_front_judgment_packet
                 or lower_court_source_correction
                 or verified_unmapped_document
             ) or (
@@ -2674,6 +2688,82 @@ def reconcile_compiled_split(
     )
 
     return result, changes
+
+
+def _preserve_repeated_poa_packet(
+    baseline: PagePartMap,
+    proposed: PagePartMap,
+    page_text: Mapping[int, str],
+    *,
+    page_count: int,
+) -> PagePartMap:
+    """Keep nested corporate indexes inside a model-owned PoA/BR packet.
+
+    Corporate authorisation bundles commonly repeat ``INDEX`` before every
+    board resolution or power-of-attorney body. Page-local classification can
+    otherwise alternate the outer split between Index and Undefined. Preserve
+    the contiguous PoA/BR owner only when the candidate fragmentation consists
+    solely of those weak labels, at least two internal Index openings exist,
+    and the packet contains affirmative corporate-authority language. A real
+    filing-level outer heading still terminates the packet.
+    """
+    updated = _copy_page_parts(proposed)
+    page = 1
+    packet_language = re.compile(
+        r"\b(?:power\s+of\s+attorney|board\s+resolution|"
+        r"authori[sz](?:e|ed|ation)|attorney\s+holder)\b",
+        re.IGNORECASE,
+    )
+    weak_labels = {"Index", "Undefined", "Unidentified", "other", "PoA/BR"}
+    forbidden_anchors = {
+        "Main Petition",
+        "Impugned Order",
+        "Application 1",
+        "Vakalatnama",
+        "Memo of Appearance",
+        "Filing Memo",
+        "Affidavit",
+        "AOR's Certificate",
+    }
+    while page <= page_count:
+        if parts_on_page(baseline.get(page)) != ["PoA/BR"]:
+            page += 1
+            continue
+        start = page
+        while (
+            page <= page_count
+            and parts_on_page(baseline.get(page)) == ["PoA/BR"]
+        ):
+            page += 1
+        end = page - 1
+        if end - start + 1 < 3:
+            continue
+        candidate_labels = {
+            label
+            for source_page in range(start, end + 1)
+            for label in parts_on_page(updated.get(source_page))
+        }
+        if candidate_labels - weak_labels:
+            continue
+        index_pages = [
+            source_page
+            for source_page in range(start, end + 1)
+            if "Index" in parts_on_page(updated.get(source_page))
+            or _has_explicit_index_opening(page_text.get(source_page, ""))
+        ]
+        if len(index_pages) < 2 or not any(
+            packet_language.search(page_text.get(source_page, ""))
+            for source_page in range(start, end + 1)
+        ):
+            continue
+        if any(
+            _outer_anchor_label(page_text.get(source_page, "")) in forbidden_anchors
+            for source_page in range(start + 1, end + 1)
+        ):
+            continue
+        for source_page in range(start, end + 1):
+            updated[source_page] = ["PoA/BR"]
+    return updated
 
 
 def _restore_annexed_lower_court_petitions(
@@ -3012,6 +3102,12 @@ def structure_aware_split(
             texts,
             page_count=len(units),
         )
+        proposed = _preserve_repeated_poa_packet(
+            baseline,
+            proposed,
+            texts,
+            page_count=len(units),
+        )
         # A model is constrained to the known taxonomy and can therefore force
         # a genuinely new document into the nearest familiar slot. Correct
         # that only at the start of an existing model segment: a prominent,
@@ -3059,7 +3155,12 @@ def structure_aware_split(
                 texts,
                 page_count=len(units),
             )
-            return fresh
+            return _preserve_repeated_poa_packet(
+                current,
+                fresh,
+                texts,
+                page_count=len(units),
+            )
 
         if reconciliation_mode == "legacy":
             # Diagnostic compatibility: reproduce the former aggressive
