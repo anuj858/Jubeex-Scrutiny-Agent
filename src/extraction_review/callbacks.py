@@ -148,6 +148,8 @@ async def notify_job_finished(
         event = "INGESTION_COMPLETED" if completed else "INGESTION_FAILED"
     elif kind == "annexure_index":
         event = "ANNEXURE_INDEX_COMPLETED" if completed else "ANNEXURE_INDEX_FAILED"
+    elif kind == "translation":
+        event = "TRANSLATION_COMPLETED" if completed else "TRANSLATION_FAILED"
     else:
         event = "SCRUTINY_COMPLETED" if completed else "SCRUTINY_FAILED"
     artifact_map = artifacts or {}

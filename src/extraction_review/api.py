@@ -58,6 +58,9 @@ from .scrutiny.rules import normalize_completed_checks, special_categories_for_c
 from .scrutiny_workflow import ScrutinyAfterIndexError, ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
 from .split_upload import ui_catalog
+from .translation.models import TranslationIn
+from .translation.workflow import TranslationEvent
+from .translation.workflow import workflow as translation_workflow
 from .vector_store import delete_workspace_records
 
 load_dotenv()
@@ -65,7 +68,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 silence_http_client_request_logs()
 
-JobKind = Literal["process_file", "scrutiny", "annexure_index"]
+JobKind = Literal["process_file", "scrutiny", "annexure_index", "translation"]
 JobStatus = Literal["running", "completed", "failed"]
 ReviewStatus = Literal["pending_review", "approved", "rejected"]
 
@@ -901,6 +904,46 @@ def _accept_process_file(
     return JobAccepted(job_id=job_id, poll_url=f"/v1/jobs/{job_id}")
 
 
+async def _start_translation(job: JobState, event: TranslationEvent) -> None:
+    set_job_context(job.job_id, job.organization_id, job.workspace_id)
+    handler = translation_workflow.run(start_event=event)
+    await _run_workflow(job, handler)
+
+
+def _accept_translation(
+    event: TranslationEvent,
+    *,
+    callback_url: str | None,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    job_id = str(uuid.uuid4())
+    job = JobState(
+        job_id=job_id,
+        kind="translation",
+        organization_id=event.organization_id,
+        workspace_id=event.workspace_id,
+        user_id=event.user_id,
+    )
+    job.callback_url = callback_url
+    job.callback_kind = "translation"
+    JOBS[job_id] = job
+    _persist_accepted_job(job)
+    if sqs_enabled():
+        enqueue_job(
+            {
+                "job_id": job_id,
+                "kind": "translation",
+                "callback_kind": job.callback_kind,
+                "event_id": job.event_id,
+                "callback_url": job.callback_url,
+                "event": event.model_dump(exclude_none=True),
+            }
+        )
+    else:
+        background_tasks.add_task(_start_translation, job, event)
+    return JobAccepted(job_id=job_id, poll_url=f"/v1/jobs/{job_id}")
+
+
 async def _start_scrutiny(job: JobState, event: ScrutinyEvent) -> None:
     set_job_context(
         job.job_id,
@@ -994,6 +1037,34 @@ async def create_filing(
     payload.pop("callback_url", None)
     event = _file_event_http(payload)
     return _accept_process_file(
+        event,
+        callback_url=body.callback_url,
+        background_tasks=background_tasks,
+    )
+
+
+@app.post(
+    "/v1/translations",
+    response_model=JobAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["translations"],
+    dependencies=[Depends(require_api_key)],
+)
+async def create_translation(
+    body: TranslationIn,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    """Translate one PDF into an English PDF. Poll GET /v1/jobs/{job_id}."""
+    event = TranslationEvent(
+        model_tier=body.model_tier,
+        handwritten_or_scanned=body.handwritten_or_scanned,
+        source_language=body.source_language,
+        download_url=body.resolved_pdf_url(),
+        organization_id=body.organization_id,
+        workspace_id=body.workspace_id,
+        user_id=body.user_id,
+    )
+    return _accept_translation(
         event,
         callback_url=body.callback_url,
         background_tasks=background_tasks,
