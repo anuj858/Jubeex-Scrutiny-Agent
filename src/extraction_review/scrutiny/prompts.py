@@ -1650,6 +1650,31 @@ def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
         lines.append(
             "A defect requires inspection of the complete configured document scope."
         )
+    profile = str(getattr(defect, "decision_profile", None) or "").strip().lower()
+    if profile == "official_translation_exemption":
+        lines.append(
+            "Official translation and an application seeking exemption from filing it are "
+            "alternative routes. If the matching exemption application is filed, the absence "
+            "of an official translation is compliant, not a failed element."
+        )
+    elif profile == "government_service_address":
+        lines.append(
+            "Do not invent mandatory address components. A named service office together with "
+            "a usable city/state and postal code is an address; absence of a street or building "
+            "alone does not establish this defect."
+        )
+    elif profile == "vakalatnama_execution":
+        lines.append(
+            "Read the complete endorsement and stored signature observations. Treat approved "
+            "equivalent execution wording such as 'Accepted, Certified and Satisfied' as an "
+            "identification endorsement when it is signed by the Advocate."
+        )
+    elif profile == "authority_gated_document_requirement":
+        lines.append(
+            "Do not publish a missing-document defect until the current authority and the "
+            "governing statutory regime are affirmatively established. An unestablished legal "
+            "prerequisite is uncertainty, not non-compliance."
+        )
     return "\n".join(lines) or None
 
 

@@ -2596,7 +2596,8 @@ _ADMITTED_UNCERTAINTY = re.compile(
     r"\b(?:cannot|could\s+not|unable\s+to|not\s+possible\s+to)\s+"
     r"(?:be\s+)?(?:determin(?:e|ed)|establish(?:ed)?|verif(?:y|ied)|"
     r"compar(?:e|ed)|confirm(?:ed)?|ascertain(?:ed)?|read)|"
-    r"\b(?:unclear|uncertain|insufficient\s+evidence|inconclusive|"
+    r"\b(?:not|never)\s+(?:clearly\s+)?(?:established|determined|verified|confirmed)|"
+    r"\b(?:unclear|uncertain|undetermined|insufficient\s+evidence|inconclusive|"
     r"requires?\s+(?:manual\s+)?review)\b",
     re.IGNORECASE,
 )
@@ -2628,6 +2629,38 @@ _SURRENDER_EXEMPTION = re.compile(
 _EXEMPTION_ALLOWED = re.compile(
     r"\b(?:exemption|application)\b.{0,160}\b(?:allowed|granted|continued)\b|"
     r"\b(?:allowed|granted|continued)\b.{0,160}\bexemption\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_OFFICIAL_TRANSLATION_EXEMPTION = re.compile(
+    r"\b(?:application\s+(?:seeking|for)\s+)?(?:exemption|dispensation)\b"
+    r".{0,240}\bfil(?:e|ing)\b.{0,80}\bofficial\s+(?:english\s+)?translations?\b|"
+    r"\bexempt\b.{0,160}\bfrom\s+filing\b.{0,80}"
+    r"\bofficial\s+(?:english\s+)?translations?\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_GOVERNMENT_SERVICE_OFFICE = re.compile(
+    r"\bthrough\b.{0,140}\b(?:police\s+station|secretary|chief\s+secretary|"
+    r"ministry|department|collector|commissioner|government\s+office)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_POSTAL_DESTINATION = re.compile(
+    r"\b(?:pin(?:\s*code)?|pincode)\s*[:.-]?\s*\d{6}\b",
+    re.IGNORECASE,
+)
+_VAKALATNAMA_IDENTIFICATION_ENDORSEMENT = re.compile(
+    r"\baccepted\s*,?\s*(?:certified\s+and\s+satisfied|"
+    r"satisfied\s+and\s+identified|identified(?:\s+and\s+executed)?)\b|"
+    r"\bidentified\s+by\s+me\b|\bexecuted\s+in\s+my\s+presence\b",
+    re.IGNORECASE,
+)
+_SIGNATURE_MARK = re.compile(
+    r"\[(?:handwritten\s+)?signature(?::[^\]]+)?\]|"
+    r"\bhandwritten\s+signature\b",
+    re.IGNORECASE,
+)
+_CURRENT_SUPREME_COURT_AUTHORITY = re.compile(
+    r"\b(?:Supreme\s+Court\s+Rules?|Supreme\s+Court\s+(?:checklist|circular|"
+    r"practice\s+direction))\b.{0,180}\b(?:requires?|mandatory|must\s+be\s+filed)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -2883,6 +2916,62 @@ def apply_accuracy_policy(
         return _not_determined(
             response,
             "An exemption-from-surrender application is present but its disposition must be reconciled.",
+        )
+
+    if profile == "official_translation_exemption" and (
+        _OFFICIAL_TRANSLATION_EXEMPTION.search(corpus)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application seeking exemption from official translation is attached.",
+            observed="The filing uses the configured alternative to an official translation.",
+            conclusion="The official-translation requirement is satisfied by the exemption route.",
+        )
+
+    if (
+        profile == "government_service_address"
+        and _GOVERNMENT_SERVICE_OFFICE.search(quote_text)
+        and _POSTAL_DESTINATION.search(quote_text)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="The government party identifies its service office and postal address.",
+            observed="The cited entry contains a named office, location and six-digit PIN code.",
+            conclusion="No additional unstated street or building field is required by this check.",
+        )
+
+    if profile == "vakalatnama_execution":
+        failures = [
+            f"{item.name} {item.detail}".casefold()
+            for item in response.elements
+            if item.state in {"missing", "incomplete"}
+        ]
+        endorsement_text = f"{quote_text}\n{corpus}"
+        identification_only = bool(failures) and all(
+            any(term in failure for term in ("identif", "endorsement"))
+            for failure in failures
+        )
+        if (
+            identification_only
+            and _VAKALATNAMA_IDENTIFICATION_ENDORSEMENT.search(endorsement_text)
+            and _SIGNATURE_MARK.search(endorsement_text)
+        ):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The signed Vakalatnama contains an accepted identification endorsement.",
+                observed="The Advocate signed the approved equivalent endorsement wording.",
+                conclusion="The claimed missing identification is contradicted by the filing.",
+            )
+
+    if profile == "authority_gated_document_requirement" and not (
+        _CURRENT_SUPREME_COURT_AUTHORITY.search(quote_text)
+    ):
+        return _not_determined(
+            response,
+            "No grounded current Supreme Court authority establishes the proposed document requirement.",
         )
 
     if profile == "office_report_delay":

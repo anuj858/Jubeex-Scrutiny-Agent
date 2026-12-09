@@ -2,6 +2,7 @@ import pytest
 
 from extraction_review.scrutiny import rules as rules_mod
 from extraction_review.scrutiny.rules import (
+    DECISION_PROFILES,
     default_evaluation_config,
     normalize_evaluation_config,
 )
@@ -24,6 +25,15 @@ def test_evaluation_config_accepts_all_hub_modes_without_defect_ids() -> None:
 def test_evaluation_config_rejects_unknown_mode() -> None:
     with pytest.raises(ValueError, match="supports only"):
         normalize_evaluation_config({"modes": ["D-76"]})
+
+
+def test_accuracy_decision_profiles_are_hub_configurable() -> None:
+    assert {
+        "official_translation_exemption",
+        "government_service_address",
+        "vakalatnama_execution",
+        "authority_gated_document_requirement",
+    } <= DECISION_PROFILES
 
 
 def test_high_risk_checks_have_explicit_proof_contracts() -> None:

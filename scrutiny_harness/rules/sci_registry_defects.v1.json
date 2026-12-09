@@ -2511,6 +2511,8 @@
     },
     {
       "check_id": "D-69",
+      "evaluation_config": {"version": 1, "modes": ["conditional"], "require_complete_scope": true},
+      "decision_profile": "official_translation_exemption",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Official Translation is not filed. An application for exemption from filing the official translation also not filed",
@@ -3111,7 +3113,8 @@
     },
     {
       "check_id": "D-95",
-      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"], "require_complete_scope": true},
+      "decision_profile": "government_service_address",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The petitioner fails to specify the proper department and address of the Union of India or the State Govt. on and through whom the notice is required to be served, when they are party to the case",
@@ -3724,6 +3727,8 @@
     },
     {
       "check_id": "D-113",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"], "require_complete_scope": true},
+      "decision_profile": "vakalatnama_execution",
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -8814,6 +8819,7 @@
     {
       "check_id": "D-276",
       "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "authority_gated_document_requirement",
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "\nCopy of FIR/Quashing order under Section 528 Bharatiya Nagarik Suraksha Sanhita (BNSS), 2023 is not filed",

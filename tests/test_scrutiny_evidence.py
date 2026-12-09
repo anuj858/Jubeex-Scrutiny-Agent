@@ -2317,6 +2317,186 @@ def test_surrender_profile_honours_granted_exemption() -> None:
     assert decided.status == "compliant"
 
 
+def test_official_translation_profile_honours_filed_exemption_application() -> None:
+    defect = _scrutiny_row(decision_profile="official_translation_exemption")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.98,
+        summary="Official translations are absent.",
+        elements=[
+            ElementFinding(
+                name="Official translation",
+                state="missing",
+                detail="Only private translations are attached.",
+            )
+        ],
+        evidence=[
+            EvidenceRef(
+                page=2,
+                quote=(
+                    "exempt the Petitioner from filing official English translations "
+                    "of Annexures P-1, P-2 and P-3"
+                ),
+            )
+        ],
+    )
+    layout = {
+        1: {
+            "document_part": "Application 2",
+            "text": "APPLICATION FOR EXEMPTION FROM FILING OFFICIAL ENGLISH TRANSLATIONS",
+        },
+        2: {
+            "document_part": "Application 2",
+            "text": (
+                "It is prayed that this Court exempt the Petitioner from filing "
+                "official English translations of Annexures P-1, P-2 and P-3."
+            ),
+        },
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "compliant"
+
+
+def test_government_service_address_does_not_invent_street_requirement() -> None:
+    defect = _scrutiny_row(decision_profile="government_service_address")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.98,
+        summary="The State entry has an incomplete address.",
+        elements=[
+            ElementFinding(
+                name="Complete address",
+                state="incomplete",
+                detail="No building, street or locality is specified.",
+            )
+        ],
+        evidence=[
+            EvidenceRef(
+                page=1,
+                quote=(
+                    "State of Madhya Pradesh through Police Station Cyber and "
+                    "High-Tech Crime, Bhopal (M.P.) Pin code 462003"
+                ),
+            )
+        ],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {1: {"document_part": "Main Petition", "text": response.evidence[0].quote}},
+        scope_complete=True,
+        visual_required=True,
+        visual_complete=True,
+    )
+
+    assert decided.status == "compliant"
+
+
+def test_vakalatnama_profile_accepts_signed_certified_and_satisfied_wording() -> None:
+    defect = _scrutiny_row(decision_profile="vakalatnama_execution")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.91,
+        summary="The Advocate did not identify the executant.",
+        elements=[
+            ElementFinding(
+                name="Advocate identification of executant",
+                state="missing",
+                detail="The endorsement does not use the word identified.",
+            )
+        ],
+        evidence=[
+            EvidenceRef(page=1, quote="Accepted, Certified and Satisfied by:"),
+            EvidenceRef(
+                page=1,
+                quote="[signature:handwritten signature] (Advocate for the Petitioner)",
+            ),
+        ],
+    )
+    layout = {
+        1: {
+            "document_part": "Vakalatnama",
+            "text": (
+                "Accepted, Certified and Satisfied by: "
+                "[signature:handwritten signature] Advocate for the Petitioner"
+            ),
+        }
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=True,
+        visual_complete=True,
+    )
+
+    assert decided.status == "compliant"
+
+
+def test_authority_gated_profile_withholds_unsupported_document_requirement() -> None:
+    defect = _scrutiny_row(decision_profile="authority_gated_document_requirement")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.9,
+        summary="The FIR or quashing order is required but missing.",
+        evidence=[
+            EvidenceRef(
+                page=2,
+                quote="The second application for regular bail under Section 483 BNSS was dismissed.",
+            )
+        ],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {2: {"document_part": "Main Petition", "text": response.evidence[0].quote}},
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "not_determined"
+
+
+def test_accuracy_policy_recognises_standalone_not_established_uncertainty() -> None:
+    defect = _scrutiny_row()
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.9,
+        summary="The governing statutory regime is not established.",
+        evidence=[EvidenceRef(page=2, quote="Regular bail under Section 483 BNSS")],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {2: {"document_part": "Main Petition", "text": "Section 483 BNSS"}},
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "not_determined"
+
+
 def test_office_report_profile_accepts_within_limitation_branch() -> None:
     defect = _scrutiny_row(decision_profile="office_report_delay")
     response = DefectResponse(

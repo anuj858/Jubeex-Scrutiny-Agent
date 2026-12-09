@@ -38,6 +38,10 @@ DECISION_PROFILES = frozenset(
         "petitioner_in_person_representation",
         "condonation_application",
         "surrender_exemption",
+        "official_translation_exemption",
+        "government_service_address",
+        "vakalatnama_execution",
+        "authority_gated_document_requirement",
     }
 )
 
