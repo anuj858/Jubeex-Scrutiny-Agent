@@ -1316,17 +1316,42 @@ def annexure_label_from_text(text: str) -> str | None:
 def page_starts_application(text: str) -> bool:
     if _looks_like_lower_court_exhibit_list(text):
         return False
+    heading = _heading_window(text, lines=20)
+    # Form-28 petitions contain a numbered declaration saying that a separate
+    # application is being filed.  That sentence describes another document;
+    # it is not the opening of that document.  Keep the declaration inside the
+    # petition unless this page also prints an actual application title.
+    declaration_page = bool(
+        re.search(
+            r"(?mi)^\s*(?:\d+[.)]?\s*)?declaration\s+in\s+terms\s+of\s+rule\b",
+            heading,
+        )
+    )
+    explicit_title = bool(
+        re.search(
+            r"(?mi)^\s*(?:"
+            r"A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|"
+            r"(?:AN\s+)?APPLICATION\b|"
+            r"I\.?\s*A\.?\s*(?:NO\.?\s*)?|"
+            r"INTERLOCUTORY\s+APPLICATION\b|"
+            r"CRL\.?\s*M\.?P\.?\b"
+            r")",
+            heading,
+        )
+    )
+    if declaration_page and not explicit_title:
+        return False
     if _is_sci_application_start(text):
         return True
-    head = "\n".join((text or "").splitlines()[:20])[:2000]
+    head = heading[:2000]
     if re.search(
-        r"(?m)^(?:A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|APPLICATION)\b",
+        r"(?m)^\s*(?:A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|(?:AN\s+)?APPLICATION)\b",
         head,
     ):
         return True
-    if re.search(r"\bcrl\.?\s*m\.?p\.?\b", head, re.I):
+    if re.search(r"(?mi)^\s*crl\.?\s*m\.?p\.?\b", head):
         return True
-    if re.search(r"application seeking exemption", head, re.I):
+    if re.search(r"(?m)^\s*APPLICATION\s+SEEKING\s+EXEMPTION\b", head):
         return True
     return bool(
         _APPLICATION_CAUSE_RE.search(head) and re.search(r"(?m)^APPLICATION\b", head)
@@ -1339,8 +1364,10 @@ def _heading_window(text: str, lines: int = 12) -> str:
 
 
 def _is_sci_application_start(text: str) -> bool:
-    head = _fold(_heading_window(text, lines=20))
-    window = _fold((text or "")[:2000])
+    # Keep line boundaries for title detection. ``_fold`` intentionally
+    # flattens whitespace and would turn an I.A. title into an arbitrary body
+    # occurrence, defeating the page-opening requirement below.
+    head = _heading_window(text, lines=20)
     if not _APPLICATION_CAUSE_RE.search(text[:2000] or ""):
         return False
     # Paper-book covers list pending I.A.s; that is not an application start.
@@ -1360,12 +1387,10 @@ def _is_sci_application_start(text: str) -> bool:
     ):
         return False
     return bool(
-        re.search(r"(?m)^application\b", head)
-        or re.search(r"\bi\.?\s*a\.?\b", head)
-        or "interlocutory application" in head
-        or "crl. mp" in head
-        or "crl mp" in head
-        or "application seeking" in window
+        re.search(r"(?mi)^\s*(?:an\s+)?application\b", head)
+        or re.search(r"(?mi)^\s*i\.?\s*a\.?(?:\s+no\.?)?(?:\s|$)", head)
+        or re.search(r"(?mi)^\s*interlocutory\s+application\b", head)
+        or re.search(r"(?mi)^\s*crl\.?\s*m\.?p\.?\b", head)
     )
 
 

@@ -308,6 +308,145 @@ def test_consecutive_outer_annexure_envelope_contains_nested_documents() -> None
     )
 
 
+def test_numbered_applications_keep_protected_two_page_segments() -> None:
+    """Number a generic Llama application without dropping its continuation."""
+    operations = []
+    baseline = {page: ["Application"] for page in range(88, 92)}
+    proposed = {
+        88: ["Application 1"],
+        89: ["Application 1"],
+        90: ["Application 2"],
+        91: ["Application 2"],
+    }
+    texts = {
+        88: (
+            "IN THE SUPREME COURT OF INDIA\nI.A. NO. OF 2026\n"
+            "APPLICATION FOR EXEMPTION FROM FILING CERTIFIED COPY"
+        ),
+        89: "PRAYER\nFiled by Advocate for the Petitioner",
+        90: (
+            "IN THE SUPREME COURT OF INDIA\nI.A. NO. OF 2026\n"
+            "APPLICATION FOR EXEMPTION FROM FILING OFFICIAL TRANSLATION"
+        ),
+        91: "PRAYER\nFiled by Advocate for the Petitioner",
+    }
+
+    result, _ = reconcile_compiled_split(
+        baseline,
+        proposed,
+        [
+            _strong(88, "Application 1", "outer_anchor"),
+            _strong(90, "Application 1", "outer_anchor"),
+        ],
+        texts,
+        page_count=91,
+        operation_log=operations,
+        authoritative_boundary_pages=[88, 90],
+        protected_segments=[
+            {
+                "category": "Application",
+                "start_page": 88,
+                "end_page": 89,
+                "protected": True,
+            },
+            {
+                "category": "Application",
+                "start_page": 90,
+                "end_page": 91,
+                "protected": True,
+            },
+        ],
+    )
+
+    assert all(result[page] == proposed[page] for page in range(88, 92))
+    assert not any(
+        item.status == "dismissed"
+        and "protected_llama_segment" in item.evidence
+        and any(page in {89, 91} for page in item.original_pages)
+        for item in operations
+    )
+
+
+def test_application_reference_cannot_split_protected_main_petition() -> None:
+    operations = []
+    text = (
+        "9\n3. DECLARATION IN TERMS OF RULE 2(2)\n"
+        "A separate application seeking exemption from filing the certified "
+        "copy is being filed herewith."
+    )
+
+    result, _ = reconcile_compiled_split(
+        {page: ["Main Petition"] for page in range(24, 29)},
+        {
+            24: ["Main Petition"],
+            25: ["Main Petition"],
+            26: ["Main Petition"],
+            27: ["Application 1"],
+            28: ["Main Petition"],
+        },
+        [_strong(27, "Application 1", "outer_anchor")],
+        {27: text},
+        page_count=28,
+        operation_log=operations,
+        authoritative_boundary_pages=[24],
+        protected_segments=[
+            {
+                "category": "Main Petition",
+                "start_page": 24,
+                "end_page": 28,
+                "protected": True,
+            }
+        ],
+    )
+
+    assert result[27] == ["Main Petition"]
+    assert any(
+        item.status in {"dismissed", "left_for_review"}
+        and item.original_pages == (27,)
+        for item in operations
+    )
+
+
+def test_reproduced_affidavit_cannot_split_protected_impugned_order() -> None:
+    operations = []
+    text = (
+        "IN THE HIGH COURT OF MADHYA PRADESH\n"
+        "AFFIDAVIT OF THE INVESTIGATING OFFICER\n"
+        "This affidavit forms part of the record considered in the judgment."
+    )
+
+    result, _ = reconcile_compiled_split(
+        {page: ["Impugned Order"] for page in range(19, 24)},
+        {
+            19: ["Impugned Order"],
+            20: ["Impugned Order"],
+            21: ["Affidavit"],
+            22: ["Impugned Order"],
+            23: ["Impugned Order"],
+        },
+        [_strong(21, "Affidavit", "outer_anchor")],
+        {21: text},
+        page_count=23,
+        operation_log=operations,
+        authoritative_boundary_pages=[19],
+        protected_segments=[
+            {
+                "category": "Impugned Order",
+                "start_page": 19,
+                "end_page": 23,
+                "protected": True,
+            }
+        ],
+    )
+
+    assert result[21] == ["Impugned Order"]
+    assert any(
+        item.status in {"dismissed", "left_for_review"}
+        and item.original_pages == (21,)
+        for item in operations
+    )
+
+
 def test_exact_filing_index_overrides_protected_generic_index() -> None:
     text = (
         "365\nIN THE HON'BLE SUPREME COURT OF INDIA\n"

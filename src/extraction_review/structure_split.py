@@ -1795,11 +1795,12 @@ def reconcile_compiled_split(
         # it has no knowledge of this opening's order in the complete filing.
         # Let that real opening support a repaired Application 2+ span, while
         # retaining any explicit numbered identity already supplied by Llama.
-        if (
-            item.document_type == "Application 1"
-            and set(item.signals) & {"outer_anchor", "application_start"}
-            and page_starts_application(page_text.get(item.page, ""))
-        ):
+        if item.document_type == "Application 1" and set(item.signals) & {
+            "outer_anchor",
+            "application_start",
+        }:
+            if not page_starts_application(page_text.get(item.page, "")):
+                return False
             seeded_identities = {
                 name
                 for name in parts_on_page(result.get(item.page))
@@ -2118,11 +2119,41 @@ def reconcile_compiled_split(
                 if protected_segment
                 else ""
             )
+            if protected_owner in {MAIN_PETITION_PART, "Impugned Order"}:
+                opening_text = page_text.get(page, "")
+                current_filing_opening = bool(
+                    (
+                        new == ("Impugned Order",)
+                        and _has_leading_high_court_caption(opening_text)
+                    )
+                    or (
+                        _is_sci_caption(opening_text)
+                        and (anchor := _outer_anchor_label(opening_text)) is not None
+                        and any(_same_document_type(anchor, label) for label in new)
+                    )
+                    or "master_index_and_folio" in evidence
+                )
+                # Complete Petitions and Impugned Orders often reproduce
+                # headings such as AFFIDAVIT, APPLICATION and INDEX in their
+                # body. A page-local heading is not an independent outer
+                # boundary unless it belongs to the current SCI filing (or is
+                # corroborated by the master Index/folio map).
+                if not current_filing_opening:
+                    verified_internal_opening = False
+                    verified_exact_outer_relabel = False
+            protected_family_normalization = bool(
+                protected_owner in {"Application", "Applications"}
+                and new
+                and all(
+                    family_split_name(label) == "Application" for label in new
+                )
+            )
             breaks_protected_segment = bool(
                 protected_segment
                 and protected_owner
                 and _labels_match_type(old, protected_owner)
                 and not _labels_match_type(new, protected_owner)
+                and not protected_family_normalization
             )
             index_reference_conflict = bool(
                 breaks_protected_segment
@@ -2336,7 +2367,11 @@ def reconcile_compiled_split(
             unambiguous_boundary_correction = bool(
                 len(new) == 1
                 and (
-                    verified_exact_outer_relabel
+                    # The protected boundary already says this is an
+                    # Application. Assigning its stable ordinal changes only
+                    # the identity within that family, not physical ownership.
+                    protected_family_normalization
+                    or verified_exact_outer_relabel
                     or verified_unmapped_document
                     or verified_stamped_annexure_envelope
                     or (
