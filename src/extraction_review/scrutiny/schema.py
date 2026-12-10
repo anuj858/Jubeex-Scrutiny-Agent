@@ -54,7 +54,6 @@ ResultState = Literal[
     "defect_found",
     "compliant",
     "not_applicable",
-    "not_determined",
     "needs_review",
     "rule_verification_pending",
 ]
@@ -63,7 +62,6 @@ ModelResultState = Literal[
     "defect_found",
     "compliant",
     "not_applicable",
-    "not_determined",
     "needs_review",
 ]
 
@@ -1744,13 +1742,13 @@ def apply_final_evidence_contract_policy(
     *,
     complete_document_retried: bool = True,
 ) -> DefectResponse:
-    """Keep exhausted retrieval failures out of the manual-review queue.
+    """Keep exhausted retrieval failures visible in the manual-review queue.
 
     ``part_not_in_excerpts`` and ``element_page_not_in_excerpts`` are internal
     retry signals.  The workflow expands them to the complete relevant parts
     before this policy runs.  If either signal survives that retry, the check
-    did not complete technically; it is not genuine uncertainty in the filing
-    evidence and must not be presented to an AOR as ``Needs Review``.
+    did not complete technically.  It must remain visible as ``Needs Review``
+    rather than disappearing into a private terminal status.
 
     ``complete_document_retried`` is true only after that retry called the
     model. A context follow-up is not that retry. Leaving the flag false keeps
@@ -1764,10 +1762,10 @@ def apply_final_evidence_contract_policy(
     }:
         return response
     original_detail = response.gap_detail.strip()
-    response.status = "not_determined"
-    response.confidence = 0.0
-    response.gap = None
-    response.gap_detail = ""
+    response.status = "needs_review"
+    response.confidence = min(
+        response.confidence, max(0.0, review_confidence_threshold() - 0.01)
+    )
     response.summary = (
         "This check could not be completed because its required evidence was not "
         "processed."
@@ -2120,7 +2118,7 @@ def apply_deterministic_postclassification_policy(
     """Resolve complete, field-specific evidence after all retrieval retries."""
     if _normalized_check_id(defect) != "D75" or not scope_complete:
         return response
-    if response.status not in {"needs_review", "not_determined"}:
+    if response.status != "needs_review":
         return response
     text = "\n".join(str(chunk.get("text") or "") for chunk in chunks)
     if _AOR_EXECUTION_ENDORSEMENT.search(text):
@@ -2759,10 +2757,61 @@ def _comparison_value_count(response: DefectResponse) -> int:
 
 
 def _grounded_sources(
-    response: DefectResponse, layout: dict[int, dict[str, Any]] | None
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None = None,
 ) -> set[str]:
+    """Return stable document identities for grounded comparison evidence.
+
+    Split PDFs restart their local page numbering at one, so a local page is
+    not a document identity.  Prefer the excerpt's stored subtype (for example
+    ``annexure_p3``), then its canonical document part, and use the layout/page
+    fallback only for legacy chunks that do not carry document metadata.
+    """
     sources: set[str] = set()
+    by_excerpt = {
+        str(chunk.get("excerpt_id") or "").strip().casefold(): chunk
+        for chunk in chunks or []
+        if str(chunk.get("excerpt_id") or "").strip()
+    }
     for ref in _grounded_refs(response):
+        excerpt_id = (
+            re.sub(r"[\[\]]", "", str(ref.chunk_id or ""))
+            .split("|")[0]
+            .strip()
+            .casefold()
+        )
+        chunk = by_excerpt.get(excerpt_id)
+        if isinstance(chunk, dict):
+            subtype_ids = [
+                str(value).strip().casefold()
+                for value in chunk.get("document_subtype_ids") or []
+                if str(value).strip()
+            ]
+            subtype = str(chunk.get("document_subtype_id") or "").strip().casefold()
+            if subtype and subtype not in subtype_ids:
+                subtype_ids.insert(0, subtype)
+            if subtype_ids:
+                sources.update(f"subtype:{value}" for value in subtype_ids)
+                continue
+
+            part_ids = [
+                str(value).strip().casefold()
+                for value in chunk.get("document_part_ids") or []
+                if str(value).strip()
+            ]
+            part_id = str(chunk.get("document_part_id") or "").strip().casefold()
+            if part_id and part_id not in part_ids:
+                part_ids.insert(0, part_id)
+            if part_ids:
+                sources.update(f"part-id:{value}" for value in part_ids)
+                continue
+
+            chunk_parts = parts_on_page(chunk.get("document_part"))
+            if chunk_parts:
+                sources.update(f"part:{part.casefold()}" for part in chunk_parts)
+                continue
+
         page = (layout or {}).get(ref.page or -1)
         parts = (
             parts_on_page(page.get("document_part")) if isinstance(page, dict) else []
@@ -2774,17 +2823,21 @@ def _grounded_sources(
     return sources
 
 
-def _not_determined(response: DefectResponse, detail: str) -> DefectResponse:
-    """Suppress an unsupported assertion without filling the manual-review queue."""
-    response.status = "not_determined"
-    response.confidence = 0.0
-    response.gap = None
-    response.gap_detail = ""
-    response.review_reason = ""
+def _unsupported_finding_review(
+    response: DefectResponse,
+    detail: str,
+    *,
+    gap: GapKind = "ambiguous",
+) -> DefectResponse:
+    """Withhold an unsafe defect while keeping the completed check visible."""
+    response = _move_to_review(response, gap=gap, detail=detail)
+    response.review_reason = detail
     response.evidence_request = None
-    response.summary = "This check did not produce a supported filing conclusion."
     response.observed = detail
-    response.conclusion = "No defect is published without decisive filing evidence."
+    response.conclusion = (
+        "Manual review is required because the filing evidence does not safely "
+        "prove either compliance or this defect."
+    )
     return response
 
 
@@ -2812,6 +2865,7 @@ def apply_accuracy_policy(
     defect: Defect,
     response: DefectResponse,
     layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None = None,
     *,
     scope_complete: bool,
     visual_required: bool,
@@ -2819,23 +2873,18 @@ def apply_accuracy_policy(
 ) -> DefectResponse:
     """Enforce Hub-owned proof contracts without hard-coded defect-id lists.
 
-    Strong, grounded findings stay defects. Unsupported model conclusions become
-    ``not_determined`` (an internal outcome), not a user-facing review item.
+    Strong, grounded findings stay defects. Unsupported model conclusions remain
+    visible as ``needs_review`` with an evidence-specific reason.
     """
     if response.status != "defect_found":
         return response
-    claim = _response_claim_text(response)
-    if _ADMITTED_UNCERTAINTY.search(claim):
-        return _not_determined(
-            response,
-            "The proposed finding states that its decisive fact could not be established.",
-        )
-
     config = _evaluation_config(defect)
     modes = _evaluation_modes(defect)
     if bool(config.get("require_complete_scope")) and not scope_complete:
-        return _not_determined(
-            response, "The complete configured evidence scope was not inspected."
+        return _unsupported_finding_review(
+            response,
+            "The complete configured evidence scope was not inspected.",
+            gap="part_not_in_excerpts",
         )
     if (
         "visual" in modes
@@ -2843,23 +2892,24 @@ def apply_accuracy_policy(
         and visual_required
         and not visual_complete
     ):
-        return _not_determined(
+        return _unsupported_finding_review(
             response,
             "The required rendered-page evidence was not completely inspected.",
+            gap="unreadable",
         )
     if "comparison" in modes:
         comparison = config.get("comparison") or {}
         minimum = max(2, int(comparison.get("minimum_grounded_values", 2)))
         if _comparison_value_count(response) < minimum:
-            return _not_determined(
+            return _unsupported_finding_review(
                 response,
                 f"The mismatch is not supported by {minimum} grounded comparison values.",
             )
         if (
             bool(comparison.get("require_distinct_sources", True))
-            and len(_grounded_sources(response, layout)) < 2
+            and len(_grounded_sources(response, layout, chunks)) < 2
         ):
-            return _not_determined(
+            return _unsupported_finding_review(
                 response,
                 "The mismatch is not supported by two distinct filing sources.",
             )
@@ -2913,7 +2963,7 @@ def apply_accuracy_policy(
                 observed="The exemption is recorded as allowed, granted or continued.",
                 conclusion="Proof of surrender is not required while the exemption operates.",
             )
-        return _not_determined(
+        return _unsupported_finding_review(
             response,
             "An exemption-from-surrender application is present but its disposition must be reconciled.",
         )
@@ -2969,9 +3019,10 @@ def apply_accuracy_policy(
     if profile == "authority_gated_document_requirement" and not (
         _CURRENT_SUPREME_COURT_AUTHORITY.search(quote_text)
     ):
-        return _not_determined(
+        return _unsupported_finding_review(
             response,
             "No grounded current Supreme Court authority establishes the proposed document requirement.",
+            gap="legal_rule_unverified",
         )
 
     if profile == "office_report_delay":
@@ -3029,7 +3080,7 @@ def apply_accuracy_policy(
                 conclusion="The later-volume cover requirement does not apply.",
             )
         if not any(_LATER_VOLUME.search(ref.quote) for ref in quotes):
-            return _not_determined(
+            return _unsupported_finding_review(
                 response, "No grounded passage establishes a second or later volume."
             )
 
@@ -3041,7 +3092,7 @@ def apply_accuracy_policy(
             re.IGNORECASE,
         )
         if not scope_complete or len({term.casefold() for term in terms}) < 2:
-            return _not_determined(
+            return _unsupported_finding_review(
                 response,
                 "The proposed sequence defect lacks complete Index evidence for two ordered documents.",
             )
@@ -3065,10 +3116,18 @@ def apply_accuracy_policy(
                 conclusion="The missing certified copy is covered by the configured alternative route.",
             )
         if not scope_complete:
-            return _not_determined(
+            return _unsupported_finding_review(
                 response,
                 "The complete certification and exemption scope was not inspected.",
+                gap="part_not_in_excerpts",
             )
+
+    claim = _response_claim_text(response)
+    if _ADMITTED_UNCERTAINTY.search(claim):
+        return _unsupported_finding_review(
+            response,
+            "The proposed finding states that its decisive fact could not be established.",
+        )
 
     return response
 
@@ -3737,28 +3796,6 @@ def apply_retrieval_policy(
     return response
 
 
-def apply_undetermined_policy(
-    defect: Defect,
-    response: DefectResponse,
-    chunks: list[dict[str, Any]],
-    layout: dict[int, dict[str, Any]] | None = None,
-) -> DefectResponse:
-    """Uncertain evidence must never be promoted into a published defect."""
-    if response.status != "not_determined":
-        return response
-    missing = missing_required_parts(defect, chunks)
-    manifest_missing = missing_parts_in_layout(defect, layout)
-    if manifest_missing is not None:
-        missing = [part for part in missing if part not in manifest_missing]
-    if missing:
-        return _move_to_review(
-            response,
-            gap="part_not_in_excerpts",
-            detail=", ".join(missing),
-        )
-    return _move_to_review(response, gap="unreadable")
-
-
 def finalize_public_response(response: DefectResponse) -> DefectResponse:
     """Preserve an unresolved result and its original evidence-gap reason.
 
@@ -3775,7 +3812,9 @@ class ScrutinySummary(BaseModel):
     compliant: int
     needs_review: int
     rule_verification_pending: int = 0
-    not_determined: int
+    # Kept in the response schema for backward compatibility. New runs never
+    # publish this legacy outcome, so the count is always zero.
+    not_determined: int = 0
     not_applicable: int
     overall_confidence: float
 
@@ -3946,9 +3985,11 @@ def failed_finding(
         requirement=defect.requirement,
         main_category=defect.main_category,
         special_category=defect.special_category,
-        status="not_determined",
+        status="needs_review",
         summary=f"This check could not be completed: {error}",
         confidence=0.0,
+        review_reason_code="ambiguous",
+        review_reason=f"This check could not be completed: {error}",
         reasoning=f"This check did not run: {error}",
         evidence=[],
         visual_localizations=visual_localizations,

@@ -52,7 +52,9 @@ _STATUS_ALIASES = {
     "defect": "defect_found",
     "compliant": "compliant",
     "not_applicable": "not_applicable",
-    "not_determined": "not_determined",
+    # Backward-compatible normalization for older vision prompts. Completed
+    # checks must remain visible to the user instead of becoming hidden.
+    "not_determined": "needs_review",
     "needs_review": "needs_review",
 }
 _GAPS = {

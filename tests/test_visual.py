@@ -17,7 +17,6 @@ from extraction_review.scrutiny.schema import (
     EvidenceRef,
     LlmUsage,
     apply_status_policy,
-    apply_undetermined_policy,
     build_finding,
 )
 from extraction_review.visual.attach import (
@@ -501,35 +500,25 @@ def test_build_finding_does_not_change_status_when_attaching_marks(monkeypatch) 
     )
     assert finding.status == "defect_found"
     assert finding.visual_localizations[0].boxes_status == "matched"
-    undetermined = apply_undetermined_policy(
-        defect,
-        DefectResponse(
-            check_id=defect.check_id,
-            status="not_determined",
-            confidence=0.2,
-            summary="Cannot see the signature.",
-            reasoning="The page is visual.",
-            evidence=[],
-        ),
-        [
-            {
-                "page": 20,
-                "document_part": MAIN_PETITION_PART,
-                "text": "DRAWN AND FILED BY",
-            }
-        ],
+    needs_review = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.2,
+        summary="Cannot see the signature.",
+        reasoning="The page is visual.",
+        gap="unreadable",
+        evidence=[],
     )
-    assert undetermined.status == "needs_review"
     finding2 = build_finding(
         defect,
-        undetermined,
+        needs_review,
         evidence_ids=[],
         coverage=Coverage(chunks_reviewed=1, pages_reviewed=[20]),
         visual_index={
             "targets": [{"page": 20, "document_types": [MAIN_PETITION_PART]}],
         },
     )
-    assert finding2.status == undetermined.status
+    assert finding2.status == needs_review.status
     assert finding2.visual_localizations[0].boxes_status == "page_only"
 
 

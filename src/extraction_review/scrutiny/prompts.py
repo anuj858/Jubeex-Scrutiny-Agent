@@ -72,12 +72,11 @@ as paper size, margins, duplex printing, font size, and spacing require \
 actual layout or visual evidence; do not infer them from OCR silence
 - compliant: the excerpts show the required material is present and complete
 - not_applicable: this defect does not apply to this filing
-- not_determined: do not use this because a stamp, seal, signature, paper \
-size, margin, or layout is hard to see. Use it only when the excerpts are \
-blank or unreadable so no search was possible
 - needs_review: the excerpts conflict, the wording is legally ambiguous, an \
 Advocate-on-Record must decide, confidence is low, OR none of the document \
-parts this task is inspecting appear in the excerpts
+parts this task is inspecting appear in the excerpts. Also use needs_review \
+when the decisive evidence is blank, unreadable, incomplete, or cannot be \
+established after inspecting the configured scope
 
 Rules:
 

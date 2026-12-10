@@ -2133,8 +2133,9 @@ def test_accuracy_policy_never_publishes_admitted_uncertainty() -> None:
         visual_complete=False,
     )
 
-    assert decided.status == "not_determined"
-    assert decided.review_reason == ""
+    assert decided.status == "needs_review"
+    assert decided.gap == "ambiguous"
+    assert "decisive fact" in decided.review_reason
 
 
 def test_comparison_policy_requires_two_distinct_filing_sources() -> None:
@@ -2171,7 +2172,8 @@ def test_comparison_policy_requires_two_distinct_filing_sources() -> None:
         visual_complete=False,
     )
 
-    assert decided.status == "not_determined"
+    assert decided.status == "needs_review"
+    assert decided.gap == "ambiguous"
 
 
 def test_comparison_policy_keeps_grounded_cross_document_mismatch() -> None:
@@ -2207,6 +2209,58 @@ def test_comparison_policy_keeps_grounded_cross_document_mismatch() -> None:
         defect,
         response,
         layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "defect_found"
+
+
+def test_comparison_policy_uses_split_document_subtypes_as_sources() -> None:
+    defect = _scrutiny_row(
+        evaluation_config={
+            "version": 1,
+            "modes": ["comparison"],
+            "require_complete_scope": False,
+            "comparison": {
+                "minimum_grounded_values": 2,
+                "require_distinct_sources": True,
+            },
+            "visual": {"require_rendered_pages": True},
+        }
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.95,
+        summary="The annexure dates mismatch.",
+        observed="Two separately filed annexures show different dates.",
+        evidence=[
+            EvidenceRef(chunk_id="c1", page=1, quote="Order dated 12 January 2026"),
+            EvidenceRef(chunk_id="c2", page=1, quote="Order dated 13 January 2026"),
+        ],
+    )
+    chunks = [
+        {
+            "excerpt_id": "c1",
+            "page": 1,
+            "document_part": "Annexure P-1",
+            "document_subtype_id": "annexure_p1",
+        },
+        {
+            "excerpt_id": "c2",
+            "page": 1,
+            "document_part": "Annexure P-2",
+            "document_subtype_id": "annexure_p2",
+        },
+    ]
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {1: {"document_part": "Annexure P-1"}},
+        chunks,
         scope_complete=True,
         visual_required=False,
         visual_complete=False,
@@ -2367,6 +2421,39 @@ def test_official_translation_profile_honours_filed_exemption_application() -> N
     assert decided.status == "compliant"
 
 
+def test_translation_profile_resolves_before_generic_uncertainty_guard() -> None:
+    defect = _scrutiny_row(decision_profile="official_translation_exemption")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.8,
+        summary="The official translation could not be established.",
+        evidence=[
+            EvidenceRef(
+                page=2,
+                quote="exempt the Petitioner from filing official English translations",
+            )
+        ],
+    )
+    layout = {
+        2: {
+            "document_part": "Application",
+            "text": "Application seeking exemption from filing official English translations",
+        }
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "compliant"
+
+
 def test_government_service_address_does_not_invent_street_requirement() -> None:
     defect = _scrutiny_row(decision_profile="government_service_address")
     response = DefectResponse(
@@ -2472,7 +2559,8 @@ def test_authority_gated_profile_withholds_unsupported_document_requirement() ->
         visual_complete=False,
     )
 
-    assert decided.status == "not_determined"
+    assert decided.status == "needs_review"
+    assert decided.gap == "legal_rule_unverified"
 
 
 def test_accuracy_policy_recognises_standalone_not_established_uncertainty() -> None:
@@ -2494,7 +2582,8 @@ def test_accuracy_policy_recognises_standalone_not_established_uncertainty() -> 
         visual_complete=False,
     )
 
-    assert decided.status == "not_determined"
+    assert decided.status == "needs_review"
+    assert decided.gap == "ambiguous"
 
 
 def test_office_report_profile_accepts_within_limitation_branch() -> None:
@@ -2628,7 +2717,8 @@ def test_paper_book_sequence_profile_requires_complete_ordered_evidence() -> Non
         visual_complete=False,
     )
 
-    assert decided.status == "not_determined"
+    assert decided.status == "needs_review"
+    assert decided.gap == "ambiguous"
 
 
 def test_visual_policy_suppresses_defect_when_rendering_is_incomplete() -> None:
@@ -2661,7 +2751,8 @@ def test_visual_policy_suppresses_defect_when_rendering_is_incomplete() -> None:
         visual_complete=False,
     )
 
-    assert decided.status == "not_determined"
+    assert decided.status == "needs_review"
+    assert decided.gap == "unreadable"
 
 
 def test_needs_review_names_the_unshown_paragraph_without_excerpt_ids() -> None:
@@ -3337,7 +3428,7 @@ def test_incomplete_scope_cannot_publish_compliance() -> None:
     "gap",
     ["part_not_in_excerpts", "element_page_not_in_excerpts"],
 )
-def test_exhausted_retrieval_gap_is_not_published_as_manual_review(gap: str) -> None:
+def test_exhausted_retrieval_gap_remains_visible_for_manual_review(gap: str) -> None:
     response = DefectResponse(
         check_id="D-63",
         status="needs_review",
@@ -3352,9 +3443,9 @@ def test_exhausted_retrieval_gap_is_not_published_as_manual_review(gap: str) -> 
 
     decided = apply_final_evidence_contract_policy(response)
 
-    assert decided.status == "not_determined"
-    assert decided.gap is None
-    assert decided.confidence == 0.0
+    assert decided.status == "needs_review"
+    assert decided.gap == gap
+    assert decided.confidence < 0.6
     assert "retrieval contract" in decided.observed
     assert "Main Petition continuation page" in decided.observed
 

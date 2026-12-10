@@ -130,7 +130,6 @@ from .scrutiny.schema import (
     apply_scope_coverage_policy,
     apply_status_policy,
     apply_supported_evidence_policy,
-    apply_undetermined_policy,
     apply_unreviewed_handwriting_policy,
     apply_visual_conflict_policy,
     apply_visual_field_policy,
@@ -724,7 +723,6 @@ def _sanitize_response(
     response = apply_presence_only_policy(defect, response, chunks, layout)
     response = apply_status_policy(response)
     response = apply_review_reason_consistency_policy(response)
-    response = apply_undetermined_policy(defect, response, chunks, layout)
     if enforce_retrieval:
         response = apply_retrieval_policy(defect, response, chunks, layout)
     response = apply_reviewed_document_policy(defect, response, chunks)
@@ -1552,14 +1550,14 @@ async def _finalize_defect_evaluation(
         defect,
         response,
         layout,
+        chunks,
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,
     )
     # A context follow-up is one extra chunk, not the complete-document retry.
-    # The contract turns a leftover retrieval gap into not_determined only
-    # after that retry has called the model. Otherwise the answer stays in
-    # review, including when the first call already saw every saved page.
+    # A leftover retrieval gap stays visible as needs_review after the complete
+    # document retry. No selected check may disappear into a private outcome.
     response = apply_final_evidence_contract_policy(
         response,
         complete_document_retried=complete_document_retried,
@@ -3469,8 +3467,7 @@ class ScrutinyWorkflow(Workflow):
                     level="warning" if failed_checks else "info",
                     message=(
                         f"Scrutiny complete: {report.summary.defects_found} defect(s), "
-                        f"{report.summary.needs_review} needing review, "
-                        f"{report.summary.not_determined} undetermined"
+                        f"{report.summary.needs_review} needing review"
                         f"{failed_note}{cost_note}"
                     ),
                 )

@@ -33,13 +33,10 @@ def test_excluding_every_check_is_a_successful_empty_run() -> None:
     require_successful_checks([], planned=0)
 
 
-@pytest.mark.parametrize("internal_status", ["needs_review", "not_determined"])
-def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant(
-    internal_status: str,
-) -> None:
+def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant() -> None:
     response = DefectResponse(
         check_id="D-1",
-        status=internal_status,
+        status="needs_review",
         confidence=0.5,
         summary="Internal uncertainty",
         observed="The evidence did not settle the check.",
@@ -49,7 +46,7 @@ def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant(
 
     final = finalize_public_response(response)
 
-    assert final.status == internal_status
+    assert final.status == "needs_review"
     assert final.summary == "Internal uncertainty"
 
 

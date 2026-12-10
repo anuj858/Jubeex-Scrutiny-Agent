@@ -75,7 +75,8 @@ def test_d4_finding_copies_stored_cure_buttons(monkeypatch) -> None:
     finding = failed_finding(defect, "not run")
 
     assert finding.check_id == "D-4"
-    assert finding.status == "not_determined"
+    assert finding.status == "needs_review"
+    assert finding.review_reason_code == "ambiguous"
     assert finding.defect == "Arbitration agreement is not on record"
     assert finding.evidence == []
     assert finding.location == "Filing page missing — this check did not run."
