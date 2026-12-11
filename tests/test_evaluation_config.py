@@ -16,10 +16,39 @@ def test_evaluation_config_is_non_restrictive_by_default() -> None:
 
 def test_evaluation_config_accepts_all_hub_modes_without_defect_ids() -> None:
     config = normalize_evaluation_config(
-        {"modes": ["comparison", "visual", "conditional"]}
+        {"modes": ["standard", "comparison", "visual", "conditional"]}
     )
-    assert config["modes"] == ["comparison", "visual", "conditional"]
+    assert config["modes"] == [
+        "standard",
+        "comparison",
+        "visual",
+        "conditional",
+    ]
     assert config["comparison"]["minimum_grounded_values"] == 2
+
+
+def test_evaluation_config_normalizes_conditional_document_prerequisites() -> None:
+    config = normalize_evaluation_config(
+        {
+            "modes": ["comparison", "conditional"],
+            "conditional": {
+                "required_documents": [
+                    "Office Report on Limitation",
+                    "Application for Condonation of Delay",
+                    "Office Report on Limitation",
+                ],
+                "on_missing": "not_applicable",
+            },
+        }
+    )
+
+    assert config["conditional"] == {
+        "required_documents": [
+            "Office Report on Limitation",
+            "Application for Condonation of Delay",
+        ],
+        "on_missing": "not_applicable",
+    }
 
 
 def test_evaluation_config_normalizes_semantic_comparison_contract() -> None:
@@ -104,11 +133,17 @@ def test_high_risk_checks_have_explicit_proof_contracts() -> None:
     catalogue = rules_mod._load_file_catalogue()
     by_id = {defect.check_id: defect for defect in catalogue.defects}
 
-    for check_id in ("D-72", "D-112", "D-181"):
+    for check_id in ("D-72", "D-181"):
         config = by_id[check_id].evaluation_config
         assert "visual" in config["modes"]
         assert "conditional" in config["modes"]
         assert config["require_complete_scope"] is True
+
+    assert by_id["D-112"].evaluation_config["modes"] == [
+        "standard",
+        "conditional",
+    ]
+    assert by_id["D-112"].evaluation_config["require_complete_scope"] is True
 
     for check_id in ("D-361", "D-362", "D-363"):
         config = by_id[check_id].evaluation_config

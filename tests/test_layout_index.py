@@ -9,8 +9,8 @@ from extraction_review.layout_index import (
     grounded_items_url,
     load_layout_index,
     locate_quote,
-    merge_parse_markdown,
     merge_granular_bboxes,
+    merge_parse_markdown,
     merge_pdf_text_words,
     parse_sidecar_jsonl,
     quote_in_text,
@@ -369,7 +369,7 @@ def test_defect_response_schema_has_no_bounding_boxes() -> None:
     dumped = str(schema)
     defs = schema.get("$defs") or schema.get("definitions") or {}
     properties = (defs.get("EvidenceRef") or {}).get("properties") or {}
-    assert set(properties) == {"chunk_id", "page", "quote"}
+    assert set(properties) == {"chunk_id", "page", "quote", "operand_id"}
     assert "bounding_boxes" not in properties
     assert "FindingEvidence" not in dumped
     assert "BoundingBox" not in dumped
@@ -403,6 +403,7 @@ def test_apply_evidence_pages_still_snaps_page_from_chunk() -> None:
         "chunk_id": "c1",
         "page": 2,
         "quote": "ADVOCATE'S CHECK LIST",
+        "operand_id": None,
     }
 
 

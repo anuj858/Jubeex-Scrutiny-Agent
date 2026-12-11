@@ -321,7 +321,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "enum": ["comparison", "visual", "conditional"]
+            "enum": ["standard", "comparison", "visual", "conditional"]
           }
         },
         "require_complete_scope": {
@@ -380,6 +380,21 @@
           "properties": {
             "require_rendered_pages": {
               "type": "boolean"
+            }
+          }
+        },
+        "conditional": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required_documents": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "on_missing": {
+              "type": "string",
+              "enum": ["needs_review", "not_applicable"]
             }
           }
         }

@@ -115,7 +115,9 @@ from .scrutiny.schema import (
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
     apply_comparison_operand_policy,
+    apply_conclusive_decision_profile_policy,
     apply_conditional_manifest_policy,
+    apply_configured_applicability_policy,
     apply_deterministic_postclassification_policy,
     apply_element_status_contract_policy,
     apply_evidence_capability_policy,
@@ -1583,6 +1585,17 @@ async def _finalize_defect_evaluation(
         layout,
         scope_complete=coverage.scope_complete,
     )
+    # Affirmative alternatives and applicability must be resolved before
+    # comparison operands and completeness guards. Otherwise an intentionally
+    # absent optional document is published as a missing-value review instead
+    # of the Hub-configured N/A outcome.
+    response = apply_conclusive_decision_profile_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=coverage.scope_complete,
+    )
+    response = apply_configured_applicability_policy(defect, response, layout)
     response = apply_conditional_manifest_policy(defect, response, layout)
     response = apply_comparison_operand_policy(defect, response, layout, chunks)
     visual_gap_detail = (

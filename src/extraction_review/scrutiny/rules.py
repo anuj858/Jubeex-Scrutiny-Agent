@@ -26,7 +26,7 @@ CASE_TYPES_FILENAME = "sci_case_types.v1.json"
 
 DEFAULT_ENABLED_DEFECTS: tuple[str, ...] = ()
 
-EVALUATION_MODES = frozenset({"comparison", "visual", "conditional"})
+EVALUATION_MODES = frozenset({"standard", "comparison", "visual", "conditional"})
 COMPARISON_NORMALIZATIONS = frozenset(
     {
         "normalized_text",
@@ -90,6 +90,10 @@ def default_evaluation_config() -> dict[str, Any]:
             },
         },
         "visual": {"require_rendered_pages": True},
+        "conditional": {
+            "required_documents": [],
+            "on_missing": "needs_review",
+        },
     }
 
 
@@ -178,14 +182,32 @@ def normalize_evaluation_config(value: object) -> dict[str, Any]:
         mode = str(raw).strip().lower()
         if mode not in EVALUATION_MODES:
             raise ValueError(
-                "evaluation_config supports only comparison, visual and conditional"
+                "evaluation_config supports only standard, comparison, visual and conditional"
             )
         if mode not in modes:
             modes.append(mode)
     comparison = value.get("comparison") or {}
     visual = value.get("visual") or {}
-    if not isinstance(comparison, dict) or not isinstance(visual, dict):
+    conditional = value.get("conditional") or {}
+    if (
+        not isinstance(comparison, dict)
+        or not isinstance(visual, dict)
+        or not isinstance(conditional, dict)
+    ):
         raise TypeError("evaluation_config mode settings must be objects")
+    required_documents_raw = conditional.get("required_documents") or []
+    if not isinstance(required_documents_raw, list):
+        raise TypeError("conditional.required_documents must be a list")
+    required_documents = list(
+        dict.fromkeys(
+            str(item).strip() for item in required_documents_raw if str(item).strip()
+        )
+    )
+    on_missing = str(conditional.get("on_missing") or "needs_review").strip().lower()
+    if on_missing not in {"needs_review", "not_applicable"}:
+        raise ValueError(
+            "conditional.on_missing must be needs_review or not_applicable"
+        )
     try:
         minimum = int(comparison.get("minimum_grounded_values", 2))
     except (TypeError, ValueError) as exc:
@@ -230,6 +252,10 @@ def normalize_evaluation_config(value: object) -> dict[str, Any]:
                 visual.get("require_rendered_pages", True),
                 field="require_rendered_pages",
             )
+        },
+        "conditional": {
+            "required_documents": required_documents,
+            "on_missing": on_missing,
         },
     }
 

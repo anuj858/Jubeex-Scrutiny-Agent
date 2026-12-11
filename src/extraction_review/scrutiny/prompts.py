@@ -1644,6 +1644,25 @@ def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
             "If the prerequisite is absent, return not_applicable; if it cannot be decided, "
             "return needs_review. Do not infer applicability from silence."
         )
+        conditional = config.get("conditional") or {}
+        required_documents = [
+            str(item).strip()
+            for item in conditional.get("required_documents") or []
+            if str(item).strip()
+        ]
+        if required_documents:
+            lines.append(
+                "The complete filing manifest must contain all of these prerequisite "
+                "documents before the rule is evaluated: "
+                + ", ".join(required_documents)
+                + "."
+            )
+    if "standard" in modes:
+        lines.append(
+            "This is a standard grounded-text rule. Do not introduce a rendered-page, "
+            "comparison or conditional proof requirement unless another configured mode "
+            "below explicitly requires it."
+        )
     if "comparison" in modes:
         comparison = config.get("comparison") or {}
         minimum = int(comparison.get("minimum_grounded_values", 2))

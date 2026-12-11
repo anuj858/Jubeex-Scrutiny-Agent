@@ -3713,7 +3713,7 @@
       "evaluation_config": {
         "version": 1,
         "modes": [
-          "visual",
+          "standard",
           "conditional"
         ],
         "require_complete_scope": true
@@ -8562,6 +8562,9 @@
       "inspect_parts": [
         "Impugned Order"
       ],
+      "context_parts": [
+        "Application"
+      ],
       "dependency_parts": [
         "Impugned Order"
       ],
@@ -12444,6 +12447,13 @@
           ],
           "normalization": "integer",
           "operator": "equals"
+        },
+        "conditional": {
+          "required_documents": [
+            "Office Report on Limitation",
+            "Application for Condonation of Delay"
+          ],
+          "on_missing": "not_applicable"
         }
       },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Contempt Petition (Civil), Contempt Petition (Criminal), Arbitration Petition, Civil Appeal, Criminal Appeal",

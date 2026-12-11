@@ -37,7 +37,9 @@ from extraction_review.scrutiny.schema import (
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
     apply_comparison_operand_policy,
+    apply_conclusive_decision_profile_policy,
     apply_conditional_manifest_policy,
+    apply_configured_applicability_policy,
     apply_deterministic_postclassification_policy,
     apply_element_status_contract_policy,
     apply_evidence_capability_policy,
@@ -1245,6 +1247,18 @@ def test_configured_nonvisual_mode_overrides_visual_wording() -> None:
     assert not _defect_requires_visual_evidence(defect)
 
 
+def test_explicit_standard_mode_overrides_visual_wording() -> None:
+    defect = SimpleNamespace(
+        defect="The affidavit is unsigned",
+        requirement="The affidavit must bear the visibly printed deponent name.",
+        requirement_ai=None,
+        ai_note="TEST\nRead the rendered signature wording.",
+        evaluation_config={"modes": ["standard"]},
+    )
+
+    assert not _defect_requires_visual_evidence(defect)
+
+
 def test_empty_legacy_modes_keep_visual_inference_until_rule_is_configured() -> None:
     defect = SimpleNamespace(
         defect="The affidavit is unsigned",
@@ -2183,6 +2197,38 @@ def test_evidence_pages_snap_to_excerpt_not_rulebook() -> None:
     )
     grounded = apply_evidence_pages(response, chunks)
     assert grounded.evidence[0].page == 2
+
+
+def test_evidence_page_grounding_preserves_comparison_operand_id() -> None:
+    chunks = [
+        {
+            "record_id": "petition-title",
+            "excerpt_id": "c1",
+            "chunk_kind": "page",
+            "page": 24,
+            "document_part": "Main Petition",
+            "text": "Kunal Yadav versus State of Madhya Pradesh",
+        }
+    ]
+    response = DefectResponse(
+        check_id="D-94",
+        status="compliant",
+        confidence=0.95,
+        summary="The cause titles correspond.",
+        evidence=[
+            EvidenceRef(
+                chunk_id="c1",
+                page=None,
+                quote="Kunal Yadav versus State of Madhya Pradesh",
+                operand_id="petition_cause_title",
+            )
+        ],
+    )
+
+    grounded = apply_evidence_pages(response, chunks)
+
+    assert grounded.evidence[0].page == 24
+    assert grounded.evidence[0].operand_id == "petition_cause_title"
 
 
 def test_invented_evidence_page_becomes_null() -> None:
@@ -4109,6 +4155,94 @@ def test_complete_manifest_without_conditional_trigger_becomes_not_applicable() 
     decided = apply_conditional_manifest_policy(defect, response, layout)
     assert decided.status == "not_applicable"
     assert decided.confidence == 1.0
+
+
+def test_configured_document_prerequisite_resolves_before_comparison() -> None:
+    defect = SimpleNamespace(
+        evaluation_config={
+            "modes": ["comparison", "conditional"],
+            "conditional": {
+                "required_documents": [
+                    "Office Report on Limitation",
+                    "Application for Condonation of Delay",
+                ],
+                "on_missing": "not_applicable",
+            },
+        }
+    )
+    response = DefectResponse(
+        check_id="D-363",
+        status="needs_review",
+        confidence=0.6,
+        summary="The COD operand was not found.",
+        evidence=[],
+    )
+    layout = {
+        1: {
+            "document_part": ["Office Report on Limitation"],
+            "text": "The petition is within limitation.",
+        },
+        2: {"document_part": ["Main Petition"], "text": "Petition"},
+    }
+
+    decided = apply_configured_applicability_policy(defect, response, layout)
+
+    assert decided.status == "not_applicable"
+    assert "Application for Condonation of Delay" in decided.summary
+    assert "conditional comparison" in decided.observed
+
+
+def test_certified_copy_exemption_resolves_existing_review() -> None:
+    defect = SimpleNamespace(decision_profile="certified_copy_endorsement")
+    response = DefectResponse(
+        check_id="D-266",
+        status="needs_review",
+        confidence=0.6,
+        summary="The certification could not be determined.",
+        evidence=[],
+    )
+    layout = {
+        1: {
+            "document_part": ["Impugned Order"],
+            "text": "HIGH COURT ORDER",
+        },
+        2: {
+            "document_part": ["Application"],
+            "text": (
+                "APPLICATION SEEKING EXEMPTION FROM FILING CERTIFIED COPY "
+                "OF THE IMPUGNED ORDER"
+            ),
+        },
+    }
+
+    decided = apply_conclusive_decision_profile_policy(
+        defect, response, layout, scope_complete=True
+    )
+
+    assert decided.status == "compliant"
+    assert "exemption" in decided.summary.casefold()
+
+
+def test_single_volume_profile_resolves_existing_review() -> None:
+    defect = SimpleNamespace(decision_profile="volume_cover_requirement")
+    response = DefectResponse(
+        check_id="D-366",
+        status="needs_review",
+        confidence=0.6,
+        summary="The volume count could not be determined.",
+        evidence=[],
+    )
+    layout = {
+        1: {"document_part": ["Cover Page"], "text": "COVER PAGE"},
+        2: {"document_part": ["Index"], "text": "PART I - INDEX\nPART II"},
+    }
+
+    decided = apply_conclusive_decision_profile_policy(
+        defect, response, layout, scope_complete=True
+    )
+
+    assert decided.status == "not_applicable"
+    assert "no second or later volume" in decided.summary.casefold()
 
 
 def test_internal_party_side_contradiction_is_defect() -> None:

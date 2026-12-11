@@ -1464,7 +1464,18 @@ def apply_evidence_pages(
             # Keep a retrieved page so layout matching can still box the quote
             # when Pinecone OCR differs from the model quote.
             page = ref.page
-        grounded.append(EvidenceRef(page=page, quote=quote, chunk_id=ref.chunk_id))
+        # Preserve semantic comparison provenance while snapping the model quote
+        # to a physical filing page.  Dropping ``operand_id`` here made the
+        # comparison policy report that both values were missing even though the
+        # model had returned and cited them correctly.
+        grounded.append(
+            EvidenceRef(
+                page=page,
+                quote=quote,
+                chunk_id=ref.chunk_id,
+                operand_id=ref.operand_id,
+            )
+        )
     response.evidence = grounded
     return response
 
@@ -2689,8 +2700,64 @@ def _evaluation_modes(defect: Defect) -> set[str]:
     return {
         str(mode).strip().lower()
         for mode in (_evaluation_config(defect).get("modes") or [])
-        if str(mode).strip().lower() in {"comparison", "visual", "conditional"}
+        if str(mode).strip().lower()
+        in {"standard", "comparison", "visual", "conditional"}
     }
+
+
+def apply_configured_applicability_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+) -> DefectResponse:
+    """Apply Hub-owned document prerequisites before proof enforcement.
+
+    Conditional comparisons often require two optional documents.  When the
+    complete manifest affirmatively shows that a configured prerequisite is
+    absent, the rule is not applicable; it is not an incomplete comparison.
+    The policy is data-driven and deliberately does not contain defect ids.
+    """
+    config = _evaluation_config(defect)
+    if "conditional" not in _evaluation_modes(defect):
+        return response
+    conditional = config.get("conditional") or {}
+    if not isinstance(conditional, dict):
+        return response
+    required = [
+        str(value).strip()
+        for value in conditional.get("required_documents") or []
+        if str(value).strip()
+    ]
+    if not required:
+        return response
+    parts = _manifest_parts(layout)
+    if parts is None:
+        return response
+    manifest_chunks = [{"chunk_kind": "page", "document_part": sorted(parts)}]
+    missing = [
+        document
+        for document in required
+        if not chunks_cover_part(manifest_chunks, document)
+    ]
+    if not missing:
+        return response
+    outcome = str(conditional.get("on_missing") or "needs_review").strip().lower()
+    if outcome != "not_applicable":
+        return response
+    names = ", ".join(missing)
+    return _set_accuracy_outcome(
+        response,
+        status="not_applicable",
+        summary=(
+            "The complete filing manifest does not contain the document"
+            f" prerequisite{'s' if len(missing) != 1 else ''}: {names}."
+        ),
+        observed=(
+            "The configured conditional comparison is activated only when all "
+            "required documents are present."
+        ),
+        conclusion="This conditional requirement is not applicable.",
+    )
 
 
 def _decision_profile(defect: Defect) -> str:
@@ -2997,6 +3064,96 @@ def _set_accuracy_outcome(
     response.summary = summary
     response.observed = observed
     response.conclusion = conclusion
+    return response
+
+
+def apply_conclusive_decision_profile_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    *,
+    scope_complete: bool,
+) -> DefectResponse:
+    """Resolve affirmative alternatives and N/A branches before guardrails.
+
+    These profiles are selected by Hub data, not defect ids.  They represent
+    filing facts that are conclusive regardless of whether the model initially
+    called the row compliant, defective or reviewable.  Running them before the
+    comparison and visual proof guards prevents a valid alternative document
+    from being hidden behind an unrelated evidence-gap message.
+    """
+    profile = _decision_profile(defect)
+    if not profile or not layout:
+        return response
+    corpus = _layout_text(layout)
+    parts = _manifest_parts(layout)
+
+    if profile == "condonation_application" and _CONDONATION_APPLICATION.search(corpus):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application for condonation of delay is attached.",
+            observed="The complete filing contains the configured alternative document.",
+            conclusion="The no-condonation predicate required for this defect is false.",
+        )
+
+    if profile == "official_translation_exemption" and (
+        _OFFICIAL_TRANSLATION_EXEMPTION.search(corpus)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application seeking exemption from official translation is attached.",
+            observed="The filing uses the configured alternative to an official translation.",
+            conclusion="The official-translation requirement is satisfied by the exemption route.",
+        )
+
+    if (
+        profile == "petitioner_in_person_representation"
+        and scope_complete
+        and _PETITIONER_IN_PERSON.search(corpus)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="not_applicable",
+            summary="The filing is expressly made by a petitioner in person.",
+            observed="No appointed advocate activates this representation requirement.",
+            conclusion="The counsel-specific requirement does not apply.",
+        )
+
+    if profile == "certified_copy_endorsement":
+        impugned = _layout_text(layout, part="Impugned Order")
+        if _CERTIFICATION_PRESENT.search(impugned):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The impugned order contains a certified-copy endorsement.",
+                observed="The complete order includes a certification marker.",
+                conclusion="The certified-copy requirement is satisfied.",
+            )
+        if _CERTIFICATION_EXEMPTION.search(corpus):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The filing contains an application seeking certified-copy exemption.",
+                observed="The alternative exemption route is present in the filing.",
+                conclusion="The missing certified copy is covered by the configured alternative route.",
+            )
+
+    if (
+        profile == "volume_cover_requirement"
+        and scope_complete
+        and parts is not None
+        and not _LATER_VOLUME.search(corpus)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="not_applicable",
+            summary="The complete filing contains no second or later volume.",
+            observed="No later-volume marker activates the volume-specific requirement.",
+            conclusion="The multiple-volume requirement does not apply.",
+        )
+
     return response
 
 
