@@ -36,6 +36,7 @@ from extraction_review.scrutiny.schema import (
     apply_affidavit_reference_policy,
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
+    apply_comparison_operand_policy,
     apply_conditional_manifest_policy,
     apply_deterministic_postclassification_policy,
     apply_element_status_contract_policy,
@@ -1232,6 +1233,30 @@ def test_visual_requirement_uses_substantive_signature_instruction() -> None:
     assert _defect_requires_visual_evidence(defect)
 
 
+def test_configured_nonvisual_mode_overrides_visual_wording() -> None:
+    defect = SimpleNamespace(
+        defect="Compare two dates",
+        requirement="Compare the visibly printed dates.",
+        requirement_ai=None,
+        ai_note="TEST\nInspect both visible dates on the rendered pages.",
+        evaluation_config={"modes": ["comparison"]},
+    )
+
+    assert not _defect_requires_visual_evidence(defect)
+
+
+def test_empty_legacy_modes_keep_visual_inference_until_rule_is_configured() -> None:
+    defect = SimpleNamespace(
+        defect="The affidavit is unsigned",
+        requirement="The affidavit must bear the deponent's signature.",
+        requirement_ai=None,
+        ai_note="TEST\nInspect the deponent signature on the rendered page.",
+        evaluation_config={"modes": []},
+    )
+
+    assert _defect_requires_visual_evidence(defect)
+
+
 def test_visual_page_quality_is_kept_without_an_ink_mark() -> None:
     assert _usable_visual_detection(
         {
@@ -1630,6 +1655,182 @@ def test_grounded_blank_field_can_remain_a_defect() -> None:
         evidence=[EvidenceRef(page=12, quote="Filed on: __________")],
     )
     assert apply_grounded_defect_policy(response).status == "defect_found"
+
+
+def test_comparison_operands_require_exact_grounded_sources() -> None:
+    defect = SimpleNamespace(
+        evaluation_config={
+            "modes": ["comparison"],
+            "comparison": {
+                "operands": [
+                    {
+                        "id": "order_date",
+                        "source_document": "Impugned Order",
+                        "field": "order_date",
+                        "required": True,
+                    },
+                    {
+                        "id": "petition_order_date",
+                        "source_document": "Main Petition",
+                        "field": "order_date",
+                        "required": True,
+                    },
+                ]
+            },
+        }
+    )
+    response = DefectResponse(
+        check_id="D-94",
+        status="defect_found",
+        confidence=0.93,
+        summary="The two order dates differ.",
+        observed="The two order dates differ.",
+        conclusion="The particulars do not match.",
+        comparison_result="failed",
+        evidence=[
+            EvidenceRef(
+                chunk_id="c1",
+                page=2,
+                quote="Order dated 01.01.2026",
+                operand_id="order_date",
+            )
+        ],
+    )
+    gated = apply_comparison_operand_policy(
+        defect,
+        response,
+        {
+            2: {"document_part": "Impugned Order"},
+            8: {"document_part": "Main Petition"},
+        },
+        [{"excerpt_id": "c1", "document_part": "Impugned Order"}],
+    )
+
+    assert gated.status == "needs_review"
+    assert gated.observed == "The two order dates differ."
+    assert "order date from Main Petition" in (gated.review_reason or "")
+
+
+def test_comparison_operands_accept_each_configured_source() -> None:
+    defect = SimpleNamespace(
+        evaluation_config={
+            "modes": ["comparison"],
+            "comparison": {
+                "operands": [
+                    {
+                        "id": "order_date",
+                        "source_document": "Impugned Order",
+                        "field": "order_date",
+                        "required": True,
+                    },
+                    {
+                        "id": "petition_order_date",
+                        "source_document": "Main Petition",
+                        "field": "order_date",
+                        "required": True,
+                    },
+                ]
+            },
+        }
+    )
+    response = DefectResponse(
+        check_id="D-94",
+        status="compliant",
+        confidence=0.9,
+        summary="The two order dates match.",
+        comparison_result="passed",
+        evidence=[
+            EvidenceRef(
+                chunk_id="c1",
+                page=2,
+                quote="Order dated 01.01.2026",
+                operand_id="order_date",
+            ),
+            EvidenceRef(
+                chunk_id="c2",
+                page=8,
+                quote="Impugned order dated 01.01.2026",
+                operand_id="petition_order_date",
+            ),
+        ],
+    )
+    gated = apply_comparison_operand_policy(
+        defect,
+        response,
+        {
+            2: {"document_part": "Impugned Order"},
+            8: {"document_part": "Main Petition"},
+        },
+        [
+            {"excerpt_id": "c1", "document_part": "Impugned Order"},
+            {"excerpt_id": "c2", "document_part": "Main Petition"},
+        ],
+    )
+
+    assert gated.status == "compliant"
+
+
+def test_comparison_result_enforces_configured_outcome() -> None:
+    defect = SimpleNamespace(
+        evaluation_config={
+            "modes": ["comparison"],
+            "comparison": {
+                "operands": [
+                    {
+                        "id": "left_value",
+                        "source_document": "Main Petition",
+                        "field": "case_number",
+                    },
+                    {
+                        "id": "right_value",
+                        "source_document": "Affidavit",
+                        "field": "case_number",
+                    },
+                ],
+                "outcomes": {
+                    "on_missing": "needs_review",
+                    "on_pass": "compliant",
+                    "on_fail": "defect_found",
+                },
+            },
+        }
+    )
+    response = DefectResponse(
+        check_id="D-125",
+        status="compliant",
+        confidence=0.9,
+        summary="The case numbers differ.",
+        comparison_result="failed",
+        evidence=[
+            EvidenceRef(
+                chunk_id="c1",
+                page=1,
+                quote="SLP (C) 10/2026",
+                operand_id="left_value",
+            ),
+            EvidenceRef(
+                chunk_id="c2",
+                page=2,
+                quote="SLP (C) 11/2026",
+                operand_id="right_value",
+            ),
+        ],
+    )
+
+    gated = apply_comparison_operand_policy(
+        defect,
+        response,
+        {
+            1: {"document_part": "Main Petition"},
+            2: {"document_part": "Affidavit"},
+        },
+        [
+            {"excerpt_id": "c1", "document_part": "Main Petition"},
+            {"excerpt_id": "c2", "document_part": "Affidavit"},
+        ],
+    )
+
+    assert gated.status == "defect_found"
 
 
 def test_positive_visual_mark_routes_ocr_absence_to_review() -> None:
@@ -3995,6 +4196,30 @@ def test_legal_rule_gap_keeps_the_filing_observation() -> None:
     )
     assert "July 2025" in reasoning
     assert "not published as a dispositive result" not in reasoning
+
+
+def test_reasoning_uses_published_specific_blocker_not_generic_model_text() -> None:
+    response = DefectResponse(
+        check_id="D-109",
+        status="needs_review",
+        confidence=0.75,
+        summary="The comparison could not be completed.",
+        observed="The Index identifies Annexure P-2.",
+        review_reason="Manual verification is required.",
+        gap="ambiguous",
+        gap_detail="No grounded value was found for annexure reference from List of Dates & Events.",
+        evidence=[EvidenceRef(page=2, quote="Annexure P-2")],
+    )
+    published = review_reason_for_response(response)
+    reasoning = compose_reasoning(
+        _scrutiny_row(check_id="D-109", inspect_parts=["Index"]),
+        response,
+        review_reason=published,
+    )
+
+    assert "Index identifies Annexure P-2" in reasoning
+    assert "annexure reference from List of Dates & Events" in reasoning
+    assert "Manual verification is required" not in reasoning
 
 
 def _followup_response(**overrides: object) -> DefectResponse:

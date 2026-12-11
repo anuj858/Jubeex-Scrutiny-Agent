@@ -93,6 +93,13 @@ class EvidenceRef(BaseModel):
         ),
     )
     quote: str = Field(description="Verbatim excerpt supporting the finding")
+    operand_id: str | None = Field(
+        default=None,
+        description=(
+            "For a configured comparison only, copy the matching operand id "
+            "from the evaluation policy. Null for non-comparison evidence."
+        ),
+    )
 
 
 class BoundingBox(BaseModel):
@@ -323,12 +330,11 @@ class DefectResponse(BaseModel):
         default="",
         max_length=800,
         description=(
-            "Only for needs_review. One short sentence of no more than 20 words "
-            "stating only the core reason a Defect or Compliant decision cannot "
-            "be made. Do not restate what the document contains, explain the "
-            "rule, or say what to check. Do not mention OCR, chunks, excerpts, "
-            "retrieval, prompts, confidence gates, or internal system behaviour. "
-            "Empty for every other status."
+            "Only for needs_review. State the exact unresolved field, its expected "
+            "document, and why the inspected evidence cannot decide it. Name the "
+            "page when known. Do not use generic phrases such as 'decisive fact' "
+            "or mention prompts, confidence gates, retrieval, or internal system "
+            "behaviour. Empty for every other status."
         ),
     )
     conclusion: str = Field(
@@ -336,6 +342,14 @@ class DefectResponse(BaseModel):
         description=(
             "One sentence. Cite a rule only when that citation is written "
             "in the Requirement."
+        ),
+    )
+    comparison_result: Literal["passed", "failed", "not_evaluated"] | None = Field(
+        default=None,
+        description=(
+            "For a configured semantic comparison only: passed when the operator "
+            "is satisfied, failed when it is not, and not_evaluated when a required "
+            "operand is missing or unreadable. Null for non-comparison rules."
         ),
     )
     evidence: list[EvidenceRef]
@@ -1644,6 +1658,7 @@ def apply_element_status_contract_policy(
     scope_complete: bool,
     visual_required: bool = False,
     visual_complete: bool = False,
+    visual_gap_detail: str = "",
 ) -> DefectResponse:
     """Reconcile the published status with the model's element findings.
 
@@ -1714,7 +1729,9 @@ def apply_element_status_contract_policy(
             response,
             gap="unreadable" if visual_gap else "ambiguous",
             detail=(
-                "A required visual element was not completely inspected."
+                visual_gap_detail
+                if visual_gap and visual_gap_detail
+                else "A required visual element was not completely inspected."
                 if visual_gap
                 else "At least one required element was not completely inspected."
             ),
@@ -2741,6 +2758,130 @@ def _grounded_refs(response: DefectResponse) -> list[EvidenceRef]:
     ]
 
 
+def _comparison_operands(defect: Defect) -> list[dict[str, Any]]:
+    comparison = _evaluation_config(defect).get("comparison") or {}
+    raw = comparison.get("operands") or []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _chunk_for_ref(
+    ref: EvidenceRef, chunks: list[dict[str, Any]] | None
+) -> dict[str, Any] | None:
+    excerpt_id = (
+        re.sub(r"[\[\]]", "", str(ref.chunk_id or "")).split("|")[0].strip().casefold()
+    )
+    if not excerpt_id:
+        return None
+    return next(
+        (
+            chunk
+            for chunk in chunks or []
+            if str(chunk.get("excerpt_id") or "").strip().casefold() == excerpt_id
+        ),
+        None,
+    )
+
+
+def _ref_matches_document(
+    ref: EvidenceRef,
+    document: str,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None,
+) -> bool:
+    chunk = _chunk_for_ref(ref, chunks)
+    if chunk is not None and chunks_cover_part([chunk], document):
+        return True
+    page = (layout or {}).get(ref.page or -1)
+    if not isinstance(page, dict):
+        return False
+    return chunks_cover_part(
+        [{"document_part": page.get("document_part"), "chunk_kind": "page"}],
+        document,
+    )
+
+
+def apply_comparison_operand_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None = None,
+) -> DefectResponse:
+    """Require each semantic operand to be grounded in its configured source."""
+    operands = _comparison_operands(defect)
+    if not operands or response.status not in {
+        "defect_found",
+        "compliant",
+        "needs_review",
+    }:
+        return response
+    refs_by_operand: dict[str, list[EvidenceRef]] = {}
+    for ref in _grounded_refs(response):
+        operand_id = str(ref.operand_id or "").strip().lower()
+        if operand_id:
+            refs_by_operand.setdefault(operand_id, []).append(ref)
+
+    missing: list[str] = []
+    wrong_source: list[str] = []
+    for operand in operands:
+        if not bool(operand.get("required", True)):
+            continue
+        operand_id = str(operand.get("id") or "").strip().lower()
+        source = str(operand.get("source_document") or "").strip()
+        field_name = str(operand.get("field") or operand_id).replace("_", " ")
+        refs = refs_by_operand.get(operand_id) or []
+        if not refs:
+            missing.append(f"{field_name} from {source}")
+            continue
+        if not any(_ref_matches_document(ref, source, layout, chunks) for ref in refs):
+            wrong_source.append(f"{field_name} from {source}")
+
+    if not missing and not wrong_source:
+        result = response.comparison_result
+        if result in {None, "not_evaluated"}:
+            detail = (
+                "The configured comparison outcome was not returned after all required "
+                "values were grounded."
+            )
+            response = _move_to_review(response, gap="ambiguous", detail=detail)
+            response.review_reason = detail
+            response.evidence_request = None
+            return response
+        outcomes = (_evaluation_config(defect).get("comparison") or {}).get(
+            "outcomes"
+        ) or {}
+        expected = str(
+            outcomes.get("on_pass" if result == "passed" else "on_fail")
+            or ("compliant" if result == "passed" else "defect_found")
+        ).strip()
+        if expected not in {
+            "defect_found",
+            "compliant",
+            "not_applicable",
+            "needs_review",
+        }:
+            expected = "compliant" if result == "passed" else "defect_found"
+        response.status = expected
+        if expected != "needs_review":
+            response.gap = None
+            response.gap_detail = ""
+            response.review_reason = ""
+            response.evidence_request = None
+        return response
+    details: list[str] = []
+    if missing:
+        details.append("No grounded value was found for " + ", ".join(missing))
+    if wrong_source:
+        details.append(
+            "The cited value did not come from the configured source for "
+            + ", ".join(wrong_source)
+        )
+    detail = ". ".join(details) + "."
+    response = _move_to_review(response, gap="ambiguous", detail=detail)
+    response.review_reason = detail
+    response.evidence_request = None
+    return response
+
+
 def _comparison_value_count(response: DefectResponse) -> int:
     refs = _grounded_refs(response)
     count = len({(ref.page, " ".join(ref.quote.casefold().split())) for ref in refs})
@@ -2833,11 +2974,9 @@ def _unsupported_finding_review(
     response = _move_to_review(response, gap=gap, detail=detail)
     response.review_reason = detail
     response.evidence_request = None
-    response.observed = detail
-    response.conclusion = (
-        "Manual review is required because the filing evidence does not safely "
-        "prove either compliance or this defect."
-    )
+    # Preserve the facts actually observed in the filing. The policy blocker
+    # belongs in review_reason/gap_detail; overwriting observed produced vague,
+    # self-contradictory public reasoning.
     return response
 
 
@@ -2870,6 +3009,7 @@ def apply_accuracy_policy(
     scope_complete: bool,
     visual_required: bool,
     visual_complete: bool,
+    visual_gap_detail: str = "",
 ) -> DefectResponse:
     """Enforce Hub-owned proof contracts without hard-coded defect-id lists.
 
@@ -2894,7 +3034,8 @@ def apply_accuracy_policy(
     ):
         return _unsupported_finding_review(
             response,
-            "The required rendered-page evidence was not completely inspected.",
+            visual_gap_detail
+            or "The required rendered-page evidence was not completely inspected.",
             gap="unreadable",
         )
     if "comparison" in modes:
@@ -3369,6 +3510,23 @@ def apply_visual_conflict_policy(
     evidence_pages = {
         int(ref.page) for ref in response.evidence if ref.page is not None
     }
+    date_context = f"{wording} {missing_claim}"
+    expected_date_terms = {
+        term
+        for term in (
+            "execution",
+            "executed",
+            "attestation",
+            "attested",
+            "verification",
+            "verified",
+            "sworn",
+            "order",
+            "judgment",
+            "filing",
+        )
+        if term in date_context
+    }
     detected_signature_roles: set[str] = set()
     conflicts: list[str] = []
     for mark in visual_index.get("marks") or []:
@@ -3421,6 +3579,26 @@ def apply_visual_conflict_policy(
         visible = str(mark.get("visible_text") or "").strip()
         label = str(mark.get("associated_label") or "").strip()
         if marking_type in {"handwritten_field_value", "date_field_value"}:
+            # A date elsewhere on the same form (commonly date of birth or a
+            # notarial registration date) is not evidence about the field this
+            # defect checks. Require the same cited page and a semantically
+            # matching field label before treating it as a conflict.
+            if (
+                evidence_pages
+                and mark_page is not None
+                and mark_page not in evidence_pages
+            ):
+                continue
+            label_folded = label.casefold()
+            if not label_folded or re.search(
+                r"\b(?:date of birth|birth date|dob|registration)\b",
+                label_folded,
+            ):
+                continue
+            if expected_date_terms and not any(
+                term in label_folded for term in expected_date_terms
+            ):
+                continue
             # A party side or a closing is not a date written on the Dated line.
             if not re.search(
                 r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|"
@@ -3919,6 +4097,7 @@ def build_finding(
         page_parts=page_parts,
         record=record,
     )
+    published_review_reason = review_reason_for_response(response, coverage)
     return DefectFinding(
         check_id=defect.check_id,
         defect=defect.defect,
@@ -3939,13 +4118,14 @@ def build_finding(
             if response.status in {"needs_review", "rule_verification_pending"}
             else None
         ),
-        review_reason=review_reason_for_response(response, coverage),
+        review_reason=published_review_reason,
         reasoning=compose_reasoning(
             defect,
             response,
             chunks=chunks,
             layout=layout,
             evidence=evidence,
+            review_reason=published_review_reason,
         ),
         evidence=evidence,
         how_to_cure=cure_from_defect(defect),

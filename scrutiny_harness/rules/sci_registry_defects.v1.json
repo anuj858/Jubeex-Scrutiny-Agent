@@ -2244,7 +2244,7 @@
     },
     {
       "check_id": "D-58",
-      "evaluation_config": {"version": 1, "modes": ["comparison", "visual"]},
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The page numbers written in the Index of the case file/paper book are not in running pagination order; they restart, skip, overlap or go out of sequence.",
@@ -3077,7 +3077,20 @@
     },
     {
       "check_id": "D-94",
-      "evaluation_config": {"version": 1, "modes": ["comparison"]},
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison"],
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "petition_cause_title", "source_document": "Main Petition", "field": "cause_title", "required": true},
+            {"id": "impugned_order_cause_title", "source_document": "Impugned Order", "field": "cause_title", "required": true}
+          ],
+          "normalization": "party_name",
+          "operator": "equals"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Cause title does not correspond to impugned judgment and names of the parties therein",
@@ -3406,7 +3419,7 @@
     },
     {
       "check_id": "D-104",
-      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Columns Nos.6 and 7 of Listing Proforma/Proforma for First Listing not duly filled in",
@@ -3438,7 +3451,7 @@
     },
     {
       "check_id": "D-105",
-      "evaluation_config": {"version": 1, "modes": ["comparison"]},
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Despite the petition being time-barred, an application seeking condonation of delay has not been filed aling with an affidavit.",
@@ -3580,7 +3593,21 @@
     },
     {
       "check_id": "D-109",
-      "evaluation_config": {"version": 1, "modes": ["comparison", "visual"]},
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison", "visual"],
+        "comparison": {
+          "minimum_grounded_values": 3,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "indexed_annexure_reference", "source_document": "Index", "field": "annexure_reference", "required": true},
+            {"id": "listed_annexure_reference", "source_document": "List of Dates & Events", "field": "annexure_reference", "required": true},
+            {"id": "filed_annexure_reference", "source_document": "Annexures", "field": "annexure_reference", "required": true}
+          ],
+          "normalization": "normalized_text",
+          "operator": "matches_filing"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Annexures referred in Index / List of Dates do not match actual annexures",
@@ -4109,7 +4136,20 @@
     },
     {
       "check_id": "D-125",
-      "evaluation_config": {"version": 1, "modes": ["comparison"]},
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison"],
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "petition_matter_identity", "source_document": "Main Petition", "field": "matter_identity", "required": true},
+            {"id": "affidavit_matter_identity", "source_document": "Affidavit", "field": "matter_identity", "required": true}
+          ],
+          "normalization": "normalized_text",
+          "operator": "equals"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Affidavit not filed in the respective cause, appeal or matter for which it is sworn.",
@@ -4175,7 +4215,21 @@
     },
     {
       "check_id": "D-127",
-      "evaluation_config": {"version": 1, "modes": ["comparison"]},
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison"],
+        "comparison": {
+          "minimum_grounded_values": 3,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "listed_annexure_chronology", "source_document": "List of Dates & Events", "field": "annexure_chronology", "required": true},
+            {"id": "indexed_annexure_chronology", "source_document": "Index", "field": "annexure_chronology", "required": true},
+            {"id": "filed_annexure_chronology", "source_document": "Annexures", "field": "annexure_chronology", "required": true}
+          ],
+          "normalization": "legal_date",
+          "operator": "chronological_order"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -5633,7 +5687,7 @@
     },
     {
       "check_id": "D-173",
-      "evaluation_config": {"version": 1, "modes": ["comparison"]},
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "Page numbers of Annexures not indicated",
@@ -8625,7 +8679,20 @@
     },
     {
       "check_id": "D-270",
-      "evaluation_config": {"version": 1, "modes": ["comparison", "visual"]},
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison", "visual"],
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": false,
+          "operands": [
+            {"id": "accused_execution_date", "source_document": "Vakalatnama", "field": "accused_execution_date", "required": true},
+            {"id": "jail_attestation_date", "source_document": "Vakalatnama", "field": "jail_superintendent_attestation_date", "required": true}
+          ],
+          "normalization": "legal_date",
+          "operator": "same_or_after"
+        }
+      },
       "main_category": "SLP (Criminal)/Criminal Appeal/Writ Petition (Criminal)/Transfer Petition (Criminal)/Review Petition (Criminal)/Contempt Petition (Criminal)/Curative Petition (Criminal)",
       "special_category": null,
       "defect": "The date of attestation on the vakalatnama by the Jail Superintendent is not of the same or subsequent to the date on which it was executed by the accused person.",
@@ -12191,12 +12258,22 @@
     {
       "check_id": "D-361",
       "evaluation_config": {
-        "version": 1,
+        "version": 2,
         "modes": [
           "comparison",
           "conditional"
         ],
-        "require_complete_scope": true
+        "require_complete_scope": true,
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "independently_calculated_delay", "source_document": "Impugned Order", "field": "calculated_delay_days", "required": true},
+            {"id": "cod_stated_delay", "source_document": "Application for Condonation of Delay", "field": "stated_delay_days", "required": true}
+          ],
+          "normalization": "integer",
+          "operator": "equals"
+        }
       },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Civil Appeal, Criminal Appeal, Review Petition (Civil), Review Petition (Criminal), Arbitration Petition, Contempt Petition (Civil), Contempt Petition (Criminal)",
       "special_category": null,
@@ -12268,9 +12345,19 @@
     {
       "check_id": "D-362",
       "evaluation_config": {
-        "version": 1,
+        "version": 2,
         "modes": ["comparison", "conditional"],
-        "require_complete_scope": true
+        "require_complete_scope": true,
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "independently_calculated_delay", "source_document": "Impugned Order", "field": "calculated_delay_days", "required": true},
+            {"id": "office_report_delay", "source_document": "Office Report on Limitation", "field": "recorded_delay_days", "required": true}
+          ],
+          "normalization": "integer",
+          "operator": "equals"
+        }
       },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Civil Appeal, Criminal Appeal, Review Petition (Civil), Review Petition (Criminal), Arbitration Petition, Contempt Petition (Civil), Contempt Petition (Criminal)",
       "special_category": null,
@@ -12342,12 +12429,22 @@
     {
       "check_id": "D-363",
       "evaluation_config": {
-        "version": 1,
+        "version": 2,
         "modes": [
           "comparison",
           "conditional"
         ],
-        "require_complete_scope": true
+        "require_complete_scope": true,
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "office_report_delay", "source_document": "Office Report on Limitation", "field": "recorded_delay_days", "required": true},
+            {"id": "cod_stated_delay", "source_document": "Application for Condonation of Delay", "field": "stated_delay_days", "required": true}
+          ],
+          "normalization": "integer",
+          "operator": "equals"
+        }
       },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Contempt Petition (Civil), Contempt Petition (Criminal), Arbitration Petition, Civil Appeal, Criminal Appeal",
       "special_category": null,

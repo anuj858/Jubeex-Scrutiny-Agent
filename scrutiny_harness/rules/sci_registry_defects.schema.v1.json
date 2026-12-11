@@ -271,6 +271,10 @@
             "petitioner_in_person_representation",
             "condonation_application",
             "surrender_exemption",
+            "official_translation_exemption",
+            "government_service_address",
+            "vakalatnama_execution",
+            "authority_gated_document_requirement",
             null
           ],
           "description": "Optional deterministic decision profile selected in Scrutiny Hub."
@@ -310,7 +314,7 @@
       "additionalProperties": false,
       "properties": {
         "version": {
-          "const": 1
+          "enum": [1, 2]
         },
         "modes": {
           "type": "array",
@@ -334,6 +338,39 @@
             },
             "require_distinct_sources": {
               "type": "boolean"
+            },
+            "operands": {
+              "type": "array",
+              "minItems": 0,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "source_document", "field"],
+                "properties": {
+                  "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$"},
+                  "source_document": {"type": "string", "minLength": 1},
+                  "field": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,79}$"},
+                  "required": {"type": "boolean"}
+                }
+              }
+            },
+            "normalization": {
+              "type": "string",
+              "enum": ["normalized_text", "legal_date", "integer", "case_number", "party_name", "page_number", "document_sequence"]
+            },
+            "operator": {
+              "type": "string",
+              "enum": ["equals", "all_equal", "same_or_after", "same_or_before", "running_sequence", "chronological_order", "matches_filing"]
+            },
+            "outcomes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "on_missing": {"const": "needs_review"},
+                "on_pass": {"type": "string", "enum": ["defect_found", "compliant", "not_applicable", "needs_review"]},
+                "on_fail": {"type": "string", "enum": ["defect_found", "compliant", "not_applicable", "needs_review"]}
+              }
             }
           }
         },

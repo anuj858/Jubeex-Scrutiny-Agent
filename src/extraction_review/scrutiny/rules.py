@@ -27,6 +27,31 @@ CASE_TYPES_FILENAME = "sci_case_types.v1.json"
 DEFAULT_ENABLED_DEFECTS: tuple[str, ...] = ()
 
 EVALUATION_MODES = frozenset({"comparison", "visual", "conditional"})
+COMPARISON_NORMALIZATIONS = frozenset(
+    {
+        "normalized_text",
+        "legal_date",
+        "integer",
+        "case_number",
+        "party_name",
+        "page_number",
+        "document_sequence",
+    }
+)
+COMPARISON_OPERATORS = frozenset(
+    {
+        "equals",
+        "all_equal",
+        "same_or_after",
+        "same_or_before",
+        "running_sequence",
+        "chronological_order",
+        "matches_filing",
+    }
+)
+COMPARISON_OUTCOMES = frozenset(
+    {"defect_found", "compliant", "not_applicable", "needs_review"}
+)
 DECISION_PROFILES = frozenset(
     {
         "office_report_delay",
@@ -55,6 +80,14 @@ def default_evaluation_config() -> dict[str, Any]:
         "comparison": {
             "minimum_grounded_values": 2,
             "require_distinct_sources": True,
+            "operands": [],
+            "normalization": "normalized_text",
+            "operator": "equals",
+            "outcomes": {
+                "on_missing": "needs_review",
+                "on_pass": "compliant",
+                "on_fail": "defect_found",
+            },
         },
         "visual": {"require_rendered_pages": True},
     }
@@ -66,6 +99,69 @@ def _strict_bool(value: object, *, field: str) -> bool:
     if value in (0, 1):
         return bool(value)
     raise ValueError(f"{field} must be a boolean")
+
+
+def _comparison_operands(value: object) -> list[dict[str, Any]]:
+    if value in (None, []):
+        return []
+    if not isinstance(value, list):
+        raise TypeError("evaluation_config.comparison.operands must be a list")
+    normalized: list[dict[str, Any]] = []
+    ids: set[str] = set()
+    for index, raw in enumerate(value):
+        if not isinstance(raw, dict):
+            raise TypeError(f"comparison operand {index + 1} must be an object")
+        operand_id = str(raw.get("id") or "").strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", operand_id):
+            raise ValueError(f"comparison operand {index + 1} id must be snake_case")
+        if operand_id in ids:
+            raise ValueError(f"duplicate comparison operand id: {operand_id}")
+        ids.add(operand_id)
+        source_document = str(raw.get("source_document") or "").strip()
+        field_name = str(raw.get("field") or "").strip().lower()
+        if not source_document:
+            raise ValueError(
+                f"comparison operand {operand_id} requires source_document"
+            )
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,79}", field_name):
+            raise ValueError(
+                f"comparison operand {operand_id} field must be snake_case"
+            )
+        normalized.append(
+            {
+                "id": operand_id,
+                "source_document": source_document,
+                "field": field_name,
+                "required": _strict_bool(
+                    raw.get("required", True),
+                    field=f"comparison operand {operand_id}.required",
+                ),
+            }
+        )
+    if normalized and len(normalized) < 2:
+        raise ValueError("comparison operands must contain at least two entries")
+    return normalized
+
+
+def _comparison_outcomes(value: object) -> dict[str, str]:
+    defaults = {
+        "on_missing": "needs_review",
+        "on_pass": "compliant",
+        "on_fail": "defect_found",
+    }
+    if value in (None, {}):
+        return defaults
+    if not isinstance(value, dict):
+        raise TypeError("evaluation_config.comparison.outcomes must be an object")
+    result: dict[str, str] = {}
+    for key, default in defaults.items():
+        outcome = str(value.get(key) or default).strip().lower()
+        if outcome not in COMPARISON_OUTCOMES:
+            raise ValueError(f"comparison.outcomes.{key} is not a valid status")
+        result[key] = outcome
+    if result["on_missing"] != "needs_review":
+        raise ValueError("comparison.outcomes.on_missing must be needs_review")
+    return result
 
 
 def normalize_evaluation_config(value: object) -> dict[str, Any]:
@@ -96,19 +192,38 @@ def normalize_evaluation_config(value: object) -> dict[str, Any]:
         raise ValueError("minimum_grounded_values must be an integer") from exc
     if not 2 <= minimum <= 6:
         raise ValueError("minimum_grounded_values must be between 2 and 6")
+    operands = _comparison_operands(comparison.get("operands"))
+    normalization = (
+        str(comparison.get("normalization") or "normalized_text").strip().lower()
+    )
+    if normalization not in COMPARISON_NORMALIZATIONS:
+        raise ValueError(
+            "comparison.normalization must be one of: "
+            + ", ".join(sorted(COMPARISON_NORMALIZATIONS))
+        )
+    operator = str(comparison.get("operator") or "equals").strip().lower()
+    if operator not in COMPARISON_OPERATORS:
+        raise ValueError(
+            "comparison.operator must be one of: "
+            + ", ".join(sorted(COMPARISON_OPERATORS))
+        )
     return {
-        "version": 1,
+        "version": 2 if operands else 1,
         "modes": modes,
         "require_complete_scope": _strict_bool(
             value.get("require_complete_scope", False),
             field="require_complete_scope",
         ),
         "comparison": {
-            "minimum_grounded_values": minimum,
+            "minimum_grounded_values": max(minimum, len(operands)),
             "require_distinct_sources": _strict_bool(
                 comparison.get("require_distinct_sources", True),
                 field="require_distinct_sources",
             ),
+            "operands": operands,
+            "normalization": normalization,
+            "operator": operator,
+            "outcomes": _comparison_outcomes(comparison.get("outcomes")),
         },
         "visual": {
             "require_rendered_pages": _strict_bool(

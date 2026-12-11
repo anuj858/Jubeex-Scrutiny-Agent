@@ -114,6 +114,7 @@ from .scrutiny.schema import (
     apply_affidavit_reference_policy,
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
+    apply_comparison_operand_policy,
     apply_conditional_manifest_policy,
     apply_deterministic_postclassification_policy,
     apply_element_status_contract_policy,
@@ -206,10 +207,12 @@ def _defect_requires_visual_evidence(defect: Defect) -> bool:
     TEST, EVIDENCE and GUARDRAILS sections participate here.
     """
     evaluation_config = getattr(defect, "evaluation_config", None)
-    if isinstance(evaluation_config, dict) and "visual" in {
-        str(mode).strip().lower() for mode in evaluation_config.get("modes") or []
-    }:
-        return True
+    if isinstance(evaluation_config, dict):
+        configured_modes = {
+            str(mode).strip().lower() for mode in evaluation_config.get("modes") or []
+        }
+        if configured_modes:
+            return "visual" in configured_modes
     sections = {
         name: body for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
     }
@@ -257,6 +260,47 @@ def _visual_evidence_complete(
         and target_pages.issubset(reviewed_pages)
         and not visual_index.get("failures")
     )
+
+
+def _visual_evidence_gap_detail(visual_index: dict[str, Any] | None) -> str:
+    """Name the exact uninspected visual target instead of a generic blocker."""
+    if not isinstance(visual_index, dict):
+        return (
+            "No rendered-page evidence was available for the configured visual check."
+        )
+    reviewed = {
+        int(page) for page in visual_index.get("pages") or [] if page is not None
+    }
+    missing: list[str] = []
+    for target in visual_index.get("targets") or []:
+        if not isinstance(target, dict) or target.get("page") is None:
+            continue
+        page = int(target["page"])
+        if page in reviewed:
+            continue
+        names = target.get("document_types") or target.get("document_parts") or []
+        document = ", ".join(str(name) for name in names if str(name).strip())
+        missing.append(f"{document or 'configured document'} page {page}")
+    failures = [
+        str(item.get("error") or item.get("reason") or "").strip()
+        for item in visual_index.get("failures") or []
+        if isinstance(item, dict)
+    ]
+    if missing:
+        suffix = ""
+        failure = next((item for item in failures if item), "")
+        if failure:
+            suffix = f" ({failure})"
+        return (
+            "Rendered-page inspection is missing for "
+            + ", ".join(missing[:5])
+            + suffix
+            + "."
+        )
+    if failures:
+        reason = next((item for item in failures if item), "rendering failed")
+        return f"Rendered-page inspection failed: {reason}."
+    return "The configured rendered-page targets were not completely inspected."
 
 
 @dataclass
@@ -1540,11 +1584,18 @@ async def _finalize_defect_evaluation(
         scope_complete=coverage.scope_complete,
     )
     response = apply_conditional_manifest_policy(defect, response, layout)
+    response = apply_comparison_operand_policy(defect, response, layout, chunks)
+    visual_gap_detail = (
+        _visual_evidence_gap_detail(check_visual_index)
+        if coverage.visual_required and not coverage.visual_complete
+        else ""
+    )
     response = apply_element_status_contract_policy(
         response,
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,
+        visual_gap_detail=visual_gap_detail,
     )
     response = apply_accuracy_policy(
         defect,
@@ -1554,6 +1605,7 @@ async def _finalize_defect_evaluation(
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,
+        visual_gap_detail=visual_gap_detail,
     )
     # A context follow-up is one extra chunk, not the complete-document retry.
     # A leftover retrieval gap stays visible as needs_review after the complete

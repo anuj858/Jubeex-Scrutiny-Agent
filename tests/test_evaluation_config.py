@@ -22,6 +22,70 @@ def test_evaluation_config_accepts_all_hub_modes_without_defect_ids() -> None:
     assert config["comparison"]["minimum_grounded_values"] == 2
 
 
+def test_evaluation_config_normalizes_semantic_comparison_contract() -> None:
+    config = normalize_evaluation_config(
+        {
+            "modes": ["comparison"],
+            "comparison": {
+                "operands": [
+                    {
+                        "id": "order_date",
+                        "source_document": "Impugned Order",
+                        "field": "order_date",
+                    },
+                    {
+                        "id": "petition_order_date",
+                        "source_document": "Main Petition",
+                        "field": "order_date",
+                    },
+                ],
+                "normalization": "legal_date",
+                "operator": "equals",
+            },
+        }
+    )
+
+    assert config["version"] == 2
+    assert config["comparison"]["minimum_grounded_values"] == 2
+    assert config["comparison"]["operands"][0]["required"] is True
+    assert config["comparison"]["outcomes"] == {
+        "on_missing": "needs_review",
+        "on_pass": "compliant",
+        "on_fail": "defect_found",
+    }
+
+
+def test_evaluation_config_rejects_incomplete_or_duplicate_operands() -> None:
+    with pytest.raises(ValueError, match="at least two"):
+        normalize_evaluation_config(
+            {
+                "modes": ["comparison"],
+                "comparison": {
+                    "operands": [
+                        {
+                            "id": "order_date",
+                            "source_document": "Impugned Order",
+                            "field": "order_date",
+                        }
+                    ]
+                },
+            }
+        )
+
+    duplicate = {
+        "id": "order_date",
+        "source_document": "Impugned Order",
+        "field": "order_date",
+    }
+    with pytest.raises(ValueError, match="duplicate"):
+        normalize_evaluation_config(
+            {
+                "modes": ["comparison"],
+                "comparison": {"operands": [duplicate, duplicate]},
+            }
+        )
+
+
 def test_evaluation_config_rejects_unknown_mode() -> None:
     with pytest.raises(ValueError, match="supports only"):
         normalize_evaluation_config({"modes": ["D-76"]})

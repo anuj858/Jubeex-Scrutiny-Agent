@@ -1361,6 +1361,7 @@ def compose_reasoning(
     chunks: list[dict[str, Any]] | None = None,
     layout: dict[int, dict[str, Any]] | None = None,
     evidence: list[Any] | None = None,
+    review_reason: str | None = None,
 ) -> str:
     """Lawyer-style paragraph. Page numbers are the document's own pages."""
     observed = _clean_model_text(str(getattr(response, "observed", "") or ""), defect)
@@ -1379,6 +1380,17 @@ def compose_reasoning(
         part, sent_pages = _primary_part(defect, cited)
     pages = sent_pages
     full = _fully_reviewed(layout, part, chunks)
+
+    precise_review_reason = _clean_model_text(
+        str(review_reason or getattr(response, "review_reason", "") or ""), defect
+    )
+    if status == "needs_review" and precise_review_reason:
+        place = _inspected(part, pages, full=full)
+        facts = observed.rstrip(".")
+        blocker = precise_review_reason.rstrip(".")
+        if facts and blocker.casefold() not in facts.casefold():
+            return _finish(f"{place}. {facts}. However, {blocker}")
+        return _finish(f"{place}. {blocker}")
 
     if gap == "part_not_in_excerpts":
         names = [name.strip() for name in gap_detail.split(",") if name.strip()] or [
@@ -1633,13 +1645,37 @@ def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
             "return needs_review. Do not infer applicability from silence."
         )
     if "comparison" in modes:
-        minimum = int(
-            (config.get("comparison") or {}).get("minimum_grounded_values", 2)
-        )
+        comparison = config.get("comparison") or {}
+        minimum = int(comparison.get("minimum_grounded_values", 2))
         lines.append(
             f"This is a comparison rule. Cite both compared values (at least {minimum}) and "
             "identify their respective filing documents. One missing value is not a mismatch."
         )
+        operands = [
+            item for item in comparison.get("operands") or [] if isinstance(item, dict)
+        ]
+        if operands:
+            lines.append("Use these exact comparison operands:")
+            for operand in operands:
+                lines.append(
+                    "- "
+                    f"{operand.get('id')}: {operand.get('field')} from "
+                    f"{operand.get('source_document')}"
+                )
+            lines.append(
+                "For every comparison quotation, set evidence.operand_id to the exact "
+                "operand id above. Never bind an unrelated date, number or mark. "
+                f"Normalize as {comparison.get('normalization', 'normalized_text')} and "
+                f"apply {comparison.get('operator', 'equals')}."
+            )
+            outcomes = comparison.get("outcomes") or {}
+            lines.append(
+                "If a required operand is missing or unreadable, return needs_review and "
+                "name that operand and source, with comparison_result=not_evaluated. "
+                "When the operator is satisfied set comparison_result=passed and return "
+                f"{outcomes.get('on_pass', 'compliant')}; when it fails return "
+                f"{outcomes.get('on_fail', 'defect_found')} with comparison_result=failed."
+            )
     if "visual" in modes:
         lines.append(
             "This is a visual rule. Base physical appearance, handwriting, blank-field and "
