@@ -65,6 +65,7 @@ DECISION_PROFILES = frozenset(
         "surrender_exemption",
         "official_translation_exemption",
         "government_service_address",
+        "memo_side_representation",
         "vakalatnama_execution",
         "authority_gated_document_requirement",
     }

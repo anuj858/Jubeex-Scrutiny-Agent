@@ -124,6 +124,7 @@ def test_accuracy_decision_profiles_are_hub_configurable() -> None:
     assert {
         "official_translation_exemption",
         "government_service_address",
+        "memo_side_representation",
         "vakalatnama_execution",
         "authority_gated_document_requirement",
     } <= DECISION_PROFILES
@@ -153,3 +154,5 @@ def test_high_risk_checks_have_explicit_proof_contracts() -> None:
         assert config["comparison"]["require_distinct_sources"] is True
 
     assert by_id["D-112"].decision_profile == "petitioner_in_person_representation"
+    assert by_id["D-63"].decision_profile == "government_service_address"
+    assert by_id["D-117"].decision_profile == "memo_side_representation"

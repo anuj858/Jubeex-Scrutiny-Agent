@@ -2413,6 +2413,7 @@
     },
     {
       "check_id": "D-63",
+      "decision_profile": "government_service_address",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The Petition, etc., does not contain the complete residential/ office addresses of the parties.",
@@ -3882,6 +3883,7 @@
     },
     {
       "check_id": "D-117",
+      "decision_profile": "memo_side_representation",
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "needs_verification",

@@ -671,10 +671,123 @@ _CONFLICT_STATED = re.compile(
 
 def _plain_review_text(text: str) -> str:
     value = " ".join((text or "").split()).strip()
-    value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.I)
-    value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.I)
-    value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.I)
-    value = re.sub(r"\bchunks?\b", "page sections", value, flags=re.I)
+    value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bchunks?\b", "page sections", value, flags=re.IGNORECASE)
+    value = re.sub(
+        r"\bevidence[- ]retrieval contract\b",
+        "required evidence",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\bevidence[- ]contract\b", "required evidence", value, flags=re.IGNORECASE
+    )
+    value = re.sub(
+        r"\bconfigured rendered-page targets?\b",
+        "required PDF pages",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\bconfigured source\b", "required document", value, flags=re.IGNORECASE
+    )
+    value = re.sub(r"\bTechnical detail:\s*", "", value, flags=re.IGNORECASE)
+    return value
+
+
+def _humanize_internal_review_reason(text: str, response: DefectResponse) -> str:
+    """Translate policy diagnostics into language suitable for filing users.
+
+    The detailed policy message remains on ``gap_detail`` for logs and tests.  AORs
+    and clerks should see the missing document/value, not implementation terms such
+    as a grounded operand, evidence contract, configured target or retry.
+    """
+    value = _plain_review_text(text)
+    if not value:
+        return ""
+
+    missing_value = re.search(
+        r"No grounded value was found for\s+(.+?)(?:\.|$)", value, flags=re.IGNORECASE
+    )
+    if missing_value:
+        subject = missing_value.group(1).strip(" ,;.")
+        return f"The required {subject} could not be verified on the reviewed pages."
+
+    wrong_source = re.search(
+        r"(?:The )?cited value did not come from (?:the )?(?:configured|required) "
+        r"(?:source|document) for\s+(.+?)(?:\.|$)",
+        value,
+        flags=re.IGNORECASE,
+    )
+    if wrong_source:
+        subject = wrong_source.group(1).strip(" ,;.")
+        return f"The required {subject} was not verified in its specified document."
+
+    if re.search(
+        r"(?:required PDF pages|rendered-page inspection|required visual evidence).+"
+        r"(?:not completely inspected|incomplete|missing|failed)",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return "Not every PDF page required for this visual check was available for inspection."
+
+    if re.search(
+        r"(?:required evidence|complete relevant document scope).+"
+        r"(?:incomplete|not inspected|not processed)",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return "Some document pages required for this check were not available for inspection."
+
+    if re.search(
+        r"configured comparison outcome.+not returned", value, flags=re.IGNORECASE
+    ):
+        return "The required values were found, but their comparison could not be completed."
+
+    if re.search(
+        r"mismatch.+not supported by\s+\d+\s+grounded comparison values",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return (
+            "The document values required for this comparison were not both verified."
+        )
+
+    if re.search(
+        r"mismatch.+not supported by two distinct filing sources",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return (
+            "The compared values were not both verified in separate source documents."
+        )
+
+    if re.search(
+        r"complete configured evidence scope.+not inspected",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return "Some document pages required for this check were not available for inspection."
+
+    if re.search(
+        r"proposed finding.+decisive fact could not be established",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        unresolved = next(
+            (
+                item.name.strip()
+                for item in response.elements
+                if item.state == "not_visible" and item.name.strip()
+            ),
+            "",
+        )
+        if unresolved:
+            return f"The {unresolved} could not be verified on the reviewed pages."
+        return "The fact needed to decide this check could not be verified on the reviewed pages."
+
     return value
 
 
@@ -739,7 +852,7 @@ def _compact_review_reason(reason: str) -> str:
         (item for item in candidates if _REVIEW_BLOCKER.search(item)),
         candidates[0],
     )
-    contrast = re.split(r"\s+\bbut\b\s+", chosen, maxsplit=1, flags=re.I)
+    contrast = re.split(r"\s+\bbut\b\s+", chosen, maxsplit=1, flags=re.IGNORECASE)
     if len(contrast) == 2 and len(contrast[1].split()) >= 4:
         head, tail = contrast
         if _REVIEW_BLOCKER.search(tail) and not _REVIEW_BLOCKER.search(head):
@@ -774,13 +887,15 @@ def review_reason_for_response(
     if response.status not in {"needs_review", "rule_verification_pending"}:
         return None
 
-    model_reason = _plain_review_text(response.review_reason or "")
+    model_reason = _humanize_internal_review_reason(
+        response.review_reason or "", response
+    )
     generic_reason = re.fullmatch(
         r"(?:manual verification (?:is )?required|needs? review|"
         r"the available evidence is (?:insufficient|inconclusive)|"
         r"compliance cannot be determined)[.! ]*",
         model_reason,
-        flags=re.I,
+        flags=re.IGNORECASE,
     )
     if generic_reason is None:
         published = _publishable_review_reason(model_reason)
@@ -793,7 +908,9 @@ def review_reason_for_response(
             return _with_visible_conflict(fact)
         return "The extracted text and a visible mark do not agree."
 
-    detail = _publishable_review_reason(response.gap_detail or "")
+    detail = _publishable_review_reason(
+        _humanize_internal_review_reason(response.gap_detail or "", response)
+    )
     if detail and response.gap != "low_confidence":
         return detail
 
@@ -2673,6 +2790,13 @@ _POSTAL_DESTINATION = re.compile(
     r"\b(?:pin(?:\s*code)?|pincode)\s*[:.-]?\s*\d{6}\b",
     re.IGNORECASE,
 )
+_MEMO_SIDE_REPRESENTATION = re.compile(
+    r"\b(?:advocate|counsel)\s+for\s+(?:the\s+)?"
+    r"(?:petitioner|appellant|respondent|intervenor)s?\b|"
+    r"\bappearance\s+(?:is\s+)?(?:entered\s+)?(?:on\s+behalf\s+of|for)\s+"
+    r"(?:the\s+)?(?:petitioner|appellant|respondent|intervenor)s?\b",
+    re.IGNORECASE,
+)
 _VAKALATNAMA_IDENTIFICATION_ENDORSEMENT = re.compile(
     r"\baccepted\s*,?\s*(?:certified\s+and\s+satisfied|"
     r"satisfied\s+and\s+identified|identified(?:\s+and\s+executed)?)\b|"
@@ -3279,8 +3403,12 @@ def apply_accuracy_policy(
 
     if (
         profile == "government_service_address"
-        and _GOVERNMENT_SERVICE_OFFICE.search(quote_text)
-        and _POSTAL_DESTINATION.search(quote_text)
+        and quotes
+        and all(
+            _GOVERNMENT_SERVICE_OFFICE.search(ref.quote)
+            and _POSTAL_DESTINATION.search(ref.quote)
+            for ref in quotes
+        )
     ):
         return _set_accuracy_outcome(
             response,
@@ -3289,6 +3417,30 @@ def apply_accuracy_policy(
             observed="The cited entry contains a named office, location and six-digit PIN code.",
             conclusion="No additional unstated street or building field is required by this check.",
         )
+
+    if profile == "memo_side_representation" and scope_complete:
+        memo_text = "\n".join(
+            value
+            for value in (
+                _layout_text(layout, part="Memo of Appearance"),
+                _layout_text(layout, part="Vakalatnama"),
+            )
+            if value
+        )
+        if _MEMO_SIDE_REPRESENTATION.search(memo_text):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The Memo identifies the side represented by the Advocate.",
+                observed=(
+                    "The complete combined Memo and Vakalatnama contains an "
+                    "Advocate designation naming the represented side."
+                ),
+                conclusion=(
+                    "A generic printed list elsewhere on the Memo does not create "
+                    "a defect when the closing designation identifies the side."
+                ),
+            )
 
     if profile == "vakalatnama_execution":
         failures = [
@@ -4268,6 +4420,7 @@ def build_finding(
             response.status,
             pages=pages,
             evidence_pages=evidence_pages,
+            review_reason=published_review_reason,
         ),
         confidence=response.confidence,
         review_reason_code=(
