@@ -1576,7 +1576,8 @@ def test_conflict_review_reason_states_the_fact_not_the_mark_label() -> None:
     )
 
     assert review_reason_for_response(response) == (
-        'The "Dated" line is blank, but a visible mark conflicts with that reading.'
+        'The "Dated" line is blank. The conflicting readings have not been '
+        'identified precisely; confirm the disputed field on the original page.'
     )
 
 

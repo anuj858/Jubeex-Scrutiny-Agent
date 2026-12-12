@@ -14,7 +14,14 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from ..document_parts import (
     _part_match,
@@ -280,6 +287,9 @@ class DefectResponse(BaseModel):
     """Exactly what the model returns for one defect."""
 
     model_config = ConfigDict(extra="forbid")
+
+    # Server-owned proof, never exposed in the model's response schema.
+    _conclusive_profile: bool = PrivateAttr(default=False)
 
     check_id: str
     # Governance-only states are assigned after model validation and must not
@@ -708,6 +718,17 @@ def _humanize_internal_review_reason(text: str, response: DefectResponse) -> str
     if not value:
         return ""
 
+    missing_visual = re.match(
+        r"Rendered-page inspection is missing for (.+?)(?:\s+\(|\.$|$)",
+        value,
+        flags=re.IGNORECASE,
+    )
+    if missing_visual:
+        return (
+            f"The PDF image could not be inspected for {missing_visual.group(1)}. "
+            "The visual feature required by this check remains unverified."
+        )
+
     missing_value = re.search(
         r"No grounded value was found for\s+(.+?)(?:\.|$)", value, flags=re.IGNORECASE
     )
@@ -874,7 +895,10 @@ def _with_visible_conflict(fact: str) -> str:
     fact = fact.strip().rstrip(".")
     if _CONFLICT_STATED.search(fact):
         return _finish_review_sentence(fact)
-    sentence = f"{fact}, but a visible mark conflicts with that reading"
+    sentence = (
+        f"{fact}. The conflicting readings have not been identified precisely; "
+        "confirm the disputed field on the original page"
+    )
     return _finish_review_sentence(sentence)
 
 
@@ -1796,6 +1820,11 @@ def apply_element_status_contract_policy(
     compliance requires complete scope; unreadable/conflicting evidence stays
     reviewable; and an internally contradictory defect is withheld.
     """
+    if response._conclusive_profile and response.status in {
+        "compliant",
+        "not_applicable",
+    }:
+        return response
     failed = [
         element
         for element in response.elements
@@ -2998,6 +3027,11 @@ def apply_comparison_operand_policy(
     chunks: list[dict[str, Any]] | None = None,
 ) -> DefectResponse:
     """Require each semantic operand to be grounded in its configured source."""
+    if response._conclusive_profile and response.status in {
+        "compliant",
+        "not_applicable",
+    }:
+        return response
     operands = _comparison_operands(defect)
     if not operands or response.status not in {
         "defect_found",
@@ -3178,6 +3212,7 @@ def _set_accuracy_outcome(
     summary: str,
     observed: str,
     conclusion: str,
+    conclusive: bool = False,
 ) -> DefectResponse:
     response.status = status
     response.confidence = max(response.confidence, 0.95)
@@ -3188,7 +3223,35 @@ def _set_accuracy_outcome(
     response.summary = summary
     response.observed = observed
     response.conclusion = conclusion
+    if conclusive:
+        response._conclusive_profile = True
+        # The evidenced alternative resolves this row as a whole. Retaining
+        # the model's failed/unresolved branch would contradict that decision.
+        response.elements = [
+            ElementFinding(name=summary, state="present", detail=observed)
+        ]
     return response
+
+
+def _application_proof(
+    layout: dict[int, dict[str, Any]] | None, pattern: re.Pattern[str]
+) -> list[EvidenceRef]:
+    """An index entry or petition recital cannot prove an application is filed."""
+    for number, page in (layout or {}).items():
+        if not isinstance(page, dict):
+            continue
+        names = parts_on_page(page.get("document_part"))
+        if not any(
+            re.search(r"\bapplication\b", name, re.IGNORECASE) for name in names
+        ):
+            continue
+        text = _layout_text({number: page})
+        if not re.search(r"(?im)^[ \t#*>_]*APPLICATION\b", text):
+            continue
+        match = pattern.search(text)
+        if match:
+            return [EvidenceRef(page=number, quote=match.group(0))]
+    return []
 
 
 def apply_conclusive_decision_profile_policy(
@@ -3211,25 +3274,37 @@ def apply_conclusive_decision_profile_policy(
         return response
     corpus = _layout_text(layout)
     parts = _manifest_parts(layout)
+    application_patterns = {
+        "condonation_application": _CONDONATION_APPLICATION,
+        "official_translation_exemption": _OFFICIAL_TRANSLATION_EXEMPTION,
+        "certified_copy_endorsement": _CERTIFICATION_EXEMPTION,
+    }
+    application_proof = (
+        _application_proof(layout, application_patterns[profile])
+        if profile in application_patterns
+        else []
+    )
 
-    if profile == "condonation_application" and _CONDONATION_APPLICATION.search(corpus):
+    if profile == "condonation_application" and application_proof:
+        response.evidence = application_proof
         return _set_accuracy_outcome(
             response,
             status="compliant",
             summary="An application for condonation of delay is attached.",
-            observed="The complete filing contains the configured alternative document.",
+            observed="An application for condonation of delay is attached to the filing.",
             conclusion="The no-condonation predicate required for this defect is false.",
+            conclusive=True,
         )
 
-    if profile == "official_translation_exemption" and (
-        _OFFICIAL_TRANSLATION_EXEMPTION.search(corpus)
-    ):
+    if profile == "official_translation_exemption" and application_proof:
+        response.evidence = application_proof
         return _set_accuracy_outcome(
             response,
             status="compliant",
             summary="An application seeking exemption from official translation is attached.",
-            observed="The filing uses the configured alternative to an official translation.",
-            conclusion="The official-translation requirement is satisfied by the exemption route.",
+            observed="An application seeking exemption from filing official translations is attached.",
+            conclusion="The attached exemption application satisfies this check's alternative requirement.",
+            conclusive=True,
         )
 
     if (
@@ -3243,6 +3318,7 @@ def apply_conclusive_decision_profile_policy(
             summary="The filing is expressly made by a petitioner in person.",
             observed="No appointed advocate activates this representation requirement.",
             conclusion="The counsel-specific requirement does not apply.",
+            conclusive=True,
         )
 
     if profile == "certified_copy_endorsement":
@@ -3254,14 +3330,17 @@ def apply_conclusive_decision_profile_policy(
                 summary="The impugned order contains a certified-copy endorsement.",
                 observed="The complete order includes a certification marker.",
                 conclusion="The certified-copy requirement is satisfied.",
+                conclusive=True,
             )
-        if _CERTIFICATION_EXEMPTION.search(corpus):
+        if application_proof:
+            response.evidence = application_proof
             return _set_accuracy_outcome(
                 response,
                 status="compliant",
                 summary="The filing contains an application seeking certified-copy exemption.",
                 observed="The alternative exemption route is present in the filing.",
                 conclusion="The missing certified copy is covered by the configured alternative route.",
+                conclusive=True,
             )
 
     if (
@@ -3276,6 +3355,7 @@ def apply_conclusive_decision_profile_policy(
             summary="The complete filing contains no second or later volume.",
             observed="No later-volume marker activates the volume-specific requirement.",
             conclusion="The multiple-volume requirement does not apply.",
+            conclusive=True,
         )
 
     return response
@@ -3367,7 +3447,9 @@ def apply_accuracy_policy(
                 conclusion="The counsel-specific requirement does not apply.",
             )
 
-    if profile == "condonation_application" and _CONDONATION_APPLICATION.search(corpus):
+    if profile == "condonation_application" and _application_proof(
+        layout, _CONDONATION_APPLICATION
+    ):
         return _set_accuracy_outcome(
             response,
             status="compliant",
@@ -3390,8 +3472,8 @@ def apply_accuracy_policy(
             "An exemption-from-surrender application is present but its disposition must be reconciled.",
         )
 
-    if profile == "official_translation_exemption" and (
-        _OFFICIAL_TRANSLATION_EXEMPTION.search(corpus)
+    if profile == "official_translation_exemption" and _application_proof(
+        layout, _OFFICIAL_TRANSLATION_EXEMPTION
     ):
         return _set_accuracy_outcome(
             response,
@@ -3557,7 +3639,7 @@ def apply_accuracy_policy(
                 observed="The complete order includes a certification marker.",
                 conclusion="The certified-copy requirement is satisfied.",
             )
-        if _CERTIFICATION_EXEMPTION.search(corpus):
+        if _application_proof(layout, _CERTIFICATION_EXEMPTION):
             return _set_accuracy_outcome(
                 response,
                 status="compliant",

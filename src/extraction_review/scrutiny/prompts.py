@@ -75,8 +75,8 @@ actual layout or visual evidence; do not infer them from OCR silence
 - needs_review: the excerpts conflict, the wording is legally ambiguous, an \
 Advocate-on-Record must decide, confidence is low, OR none of the document \
 parts this task is inspecting appear in the excerpts. Also use needs_review \
-when the decisive evidence is blank, unreadable, incomplete, or cannot be \
-established after inspecting the configured scope
+when the decisive evidence is unreadable or unavailable after inspecting the \
+configured scope. A visibly blank mandatory field is a defect, not uncertainty
 
 Rules:
 
@@ -99,7 +99,16 @@ filing observation and your reasoning identify the exact failed element.
 and seals as words such as STAMP, SEAL, NOTARY, WELFARE FUND, COURT FEE, \
 Sd/-, or digitally signed. Do not treat absence of the word A4, a margin \
 measurement, or a font name in OCR as proof of a physical-layout defect.
-5. Do not add requirements that are not in this task.
+5. Do not add requirements that are not in this task. Every failed element \
+must name an obligation explicitly stated in this row's Requirement, Note for \
+AI, or configured comparison. A document-presence check does not authorize \
+additional comparisons of document numbers, names, or dates. Keep other \
+checks' omissions out of this row's elements and conclusion.
+When comparison is required, compare the same semantic field on both sides. \
+Quote each field label with its value. A serial number, FIR number, case \
+number, and Charge Sheet number are different fields; unequal numbers alone \
+do not establish a mismatch. If the identity of one field remains unreadable \
+after inspecting its document, identify that field explicitly for review.
 6. confidence is 0.0 to 1.0. Confidence describes the evidence, not willingness \
 to decide. A complete page that visibly shows a blank, missing, inconsistent, \
 or incomplete required element is defect_found even if the model is cautious. \
@@ -132,6 +141,11 @@ or a special case category), return not_applicable when the filing evidence \
 shows that condition does not exist. Do not return needs_review merely because \
 an inapplicable conditional document is absent. A form field marked N.A. is \
 not a defect when the field does not apply to this filing.
+For a conditional subfield (such as the date or Bench of an earlier bail \
+application), establish the parent fact first. If whether an application was \
+made is undisclosed, report that disclosure omission only; do not assert that \
+every dependent particular is independently missing. An "if any" qualification \
+does not prove that its activating fact exists.
 11. When the standard says each, every, or all Annexures, one compliant \
 Annexure is not proof that the entire set complies. Inspect the distinct \
 numbered Annexure excerpts supplied. If any inspected Annexure lacks the \
@@ -1172,13 +1186,17 @@ def _sent_local_by_part(
         if global_page is None:
             continue
         meta = page_entry(layout, global_page) if layout else None
-        names = parts_on_page((meta or {}).get("document_part")) or parts_on_page(
-            chunk.get("document_part")
+        # The selected excerpt carries its document identity. A local split
+        # page number must not re-label it using an unrelated global page.
+        names = parts_on_page(chunk.get("document_part")) or parts_on_page(
+            (meta or {}).get("document_part")
         )
         label = " / ".join(names)
         if not label:
             continue
-        local = _safe_int((meta or {}).get("local_page")) if meta else None
+        local = _safe_int(chunk.get("local_page"))
+        if local is None and meta and parts_on_page(meta.get("document_part")) == names:
+            local = _safe_int(meta.get("local_page"))
         bucket = groups.setdefault(label, [])
         if local is not None and local not in bucket:
             bucket.append(local)
@@ -1397,6 +1415,11 @@ def _review_next_step(response: Any, blocker: str, part: str) -> str:
         )
     ).casefold()
     document = _with_definite_article(part) if part else "The relevant document"
+    if "pdf image could not be inspected" in combined:
+        return (
+            "Next step: retry inspection of the document pages identified above; "
+            "if they remain unavailable, verify those pages in the original PDF."
+        )
     if any(
         word in combined
         for word in ("visual", "pdf page", "visible mark", "unreadable", "illegible")
@@ -1447,6 +1470,18 @@ def _defect_next_step(response: Any, part: str) -> str:
     ]
     target = _english_list(names[:3]) if names else "the identified defect"
     document = _with_definite_article(part) if part else "the relevant document"
+    if re.search(r"\b(?:COD|condonation)\b", target, re.IGNORECASE):
+        action = (
+            "Next step: attach an application for condonation of the calculated delay."
+        )
+        if "office report" in target.casefold():
+            action += " Complete the separately identified Office Report on Limitation fields."
+        return action
+    if "impugned order" in part.casefold():
+        return (
+            "Next step: address the missing requirement in the accompanying filing "
+            "documents or application. Do not alter the judicial order."
+        )
     return (
         f"Next step: correct {target} in {document}, then review and upload the "
         "completed document."
@@ -1524,17 +1559,23 @@ def compose_reasoning(
     status = str(getattr(response, "status", "") or "")
     sent = _sent_local_by_part(chunks, layout)
     cited = _evidence_by_part(evidence)
-    part, sent_pages = _primary_part(defect, sent)
+    part, sent_pages = _primary_part(defect, cited or sent)
+    if cited and part in sent:
+        sent_pages = sent[part]
     if not sent_pages and cited:
         part, sent_pages = _primary_part(defect, cited)
     pages = sent_pages
     full = _fully_reviewed(layout, part, chunks)
+    inspected = "; ".join(
+        _inspected(label, numbers, full=_fully_reviewed(layout, label, chunks))
+        for label, numbers in sent.items()
+    ) or _inspected(part, pages, full=full)
 
     precise_review_reason = _clean_model_text(
         str(review_reason or getattr(response, "review_reason", "") or ""), defect
     )
     if status == "needs_review" and precise_review_reason:
-        place = _inspected(part, pages, full=full)
+        place = inspected
         facts = observed.rstrip(".")
         blocker = precise_review_reason.rstrip(".")
         blocks = [f"What was checked: {place}"]
@@ -1583,10 +1624,9 @@ def compose_reasoning(
     if gap == "conflict":
         place = _inspected(part, pages, full=False)
         mark = f" ({gap_detail})" if gap_detail else ""
-        body = observed or "The text and a visible mark do not agree"
+        body = observed or "The disputed field could not be resolved"
         return _finish(
-            f"{place}. {body}. A visible mark conflicts with that reading{mark}. "
-            "A reviewer must reconcile the visible mark with the requirement"
+            f"{place}. {body}. Confirm the disputed field on the original page{mark}"
         )
 
     if gap == "unreadable":
@@ -1617,7 +1657,7 @@ def compose_reasoning(
         )
 
     if status == "defect_found":
-        place = _inspected(part, pages, full=False)
+        place = inspected
         element_lines = _element_list_lines(response)
         comparison_lines = _comparison_value_lines(defect, response)
         if element_lines:
