@@ -160,6 +160,7 @@ def _map_repeatable_segments(
     segments: Sequence[Mapping[str, Any]],
     *,
     allowed_shared_pages: set[int] | None = None,
+    merge_segment_application_continuations: bool = False,
 ) -> dict[str, list[int]]:
     """Preserve remote document boundaries within the final page assignments.
 
@@ -195,13 +196,18 @@ def _map_repeatable_segments(
             slot_id = f"{prefix}_{counters[family]}"
         mapped[slot_id] = pages
 
-    def matching_numbered_application_slot(segment_pages: set[int]) -> str | None:
+    def matching_numbered_application_slot(generic_segment_pages: set[int]) -> str | None:
         matches = [
             slot_id
             for slot_id, slot_pages in mapped.items()
             if slot_id.startswith("application_")
             and slot_id != "applications"
-            and segment_pages.intersection(slot_pages)
+            # A remote generic segment may span a locally established
+            # Application 1 boundary and a later generic Application. Only a
+            # page shared by the final map can join the numbered slot; mere
+            # overlap with the coarse remote segment must not absorb the next
+            # application into Application 1.
+            and generic_segment_pages.intersection(slot_pages)
         ]
         return matches[0] if len(matches) == 1 else None
 
@@ -226,7 +232,11 @@ def _map_repeatable_segments(
         if not pages:
             continue
         if family == APPLICATION_FAMILY:
-            numbered_slot = matching_numbered_application_slot(complete_segment_pages)
+            numbered_slot = matching_numbered_application_slot(
+                complete_segment_pages
+                if merge_segment_application_continuations
+                else set(pages)
+            )
             if numbered_slot:
                 mapped[numbered_slot] = sorted(set(mapped[numbered_slot]) | set(pages))
                 assigned[family].update(pages)
@@ -621,12 +631,44 @@ def slice_bundle_pdf(
         map_slot_pages(catalog, normalized, promote_repeatable=split_segments is None)
     )
     if split_segments is not None:
+        application_segment_pages = {
+            int(page)
+            for segment in segments
+            if family_split_name(str(segment.get("category") or ""))
+            == APPLICATION_FAMILY
+            for page in segment.get("pages") or []
+        }
+        original_numbered_application_pages = {
+            page
+            for slot_id, pages in pages_by_slot.items()
+            if re.fullmatch(r"application_\d+", slot_id)
+            for page in pages
+        }
+        segment_numbering_authoritative = (
+            original_numbered_application_pages <= application_segment_pages
+        )
         pages_by_slot = _map_repeatable_segments(
             pages_by_slot,
             segments,
             allowed_shared_pages=authorized_pages,
+            merge_segment_application_continuations=segment_numbering_authoritative,
         )
-    pages_by_slot = _renumber_application_slots_by_source_order(pages_by_slot)
+        numbered_application_pages = {
+            page
+            for slot_id, pages in pages_by_slot.items()
+            if re.fullmatch(r"application_\d+", slot_id)
+            for page in pages
+        }
+        # Physical-order numbering is safe when every numbered identity came
+        # from the same remote Application segmentation. A locally recovered
+        # Application outside those coarse segments is authoritative and must
+        # retain its explicit ordinal.
+        if segment_numbering_authoritative and (
+            numbered_application_pages <= application_segment_pages
+        ):
+            pages_by_slot = _renumber_application_slots_by_source_order(
+                pages_by_slot
+            )
     if reader is not None:
         invalid_pages = {
             page
