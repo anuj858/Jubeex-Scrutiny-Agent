@@ -1,4 +1,12 @@
-"""Request tiers, block schema, and the model ids for legal PDF translation."""
+"""Request tiers, block schema, and the model ids for legal PDF translation.
+
+Model matrix:
+- read: PDF text layer, else Google Cloud Vision; Mistral OCR (low) or
+  Sarvam Parse (high) when Vision is unavailable.
+- layout: Gemini Flash for both tiers.
+- translate: DeepSeek Flash (low) or Gemini Flash (high), same style guide.
+- visual review: Gemini Flash, high tier only.
+"""
 
 from __future__ import annotations
 
@@ -15,8 +23,14 @@ PYMUPDF_READER = "pymupdf"
 MISTRAL_OCR_ENGINE = "mistral-ocr"
 # Carries the file-parser plugin. It is not the translator.
 MISTRAL_OCR_FORMAT_MODEL = "upstage/solar-mini4"
+# OpenRouter moves to this carrier when the first one is rate-limited upstream.
+MISTRAL_OCR_FALLBACK_MODEL = DEEPSEEK_TRANSLATOR
 SARVAM_PARSE_READER = "sarvam-document-ai-parse"
 SARVAM_PARSE_MODEL = "sarvam-vision-v1"
+
+# Rebuilds each page as source-language elements from the image plus OCR words.
+# It never translates; the translator never sees the image.
+LAYOUT_MODEL = GEMINI_TRANSLATOR
 
 MISTRAL_PAGE_GROUP = 1
 SARVAM_PAGE_GROUP = 20
@@ -73,7 +87,7 @@ class Block(BaseModel):
 class FlaggedBlock(BaseModel):
     id: str
     page: int
-    type: BlockType
+    type: str
     reason: str
     source: str
     english: str | None = None
@@ -150,16 +164,6 @@ def rows_text(rows: list[list[str]] | None) -> str:
     if not rows:
         return ""
     return "\n".join(" | ".join(cell.strip() for cell in row) for row in rows)
-
-
-class TranslatedBlock(BaseModel):
-    id: str
-    english: str = ""
-    rows: list[list[str]] | None = None
-
-
-class TranslatedBatch(BaseModel):
-    blocks: list[TranslatedBlock] = Field(default_factory=list)
 
 
 class SourceBlockIn(BaseModel):

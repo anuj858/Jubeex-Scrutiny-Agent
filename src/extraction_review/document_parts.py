@@ -156,7 +156,7 @@ _LANDMARK_STOP = re.compile(
     re.IGNORECASE,
 )
 _PLACEMENT_PAREN = re.compile(
-    r"\((?:placed|found|located|situated)\b[^)]{0,240}\)", re.I
+    r"\((?:placed|found|located|situated)\b[^)]{0,240}\)", re.IGNORECASE
 )
 
 # Keep a page chunk only if ln(best_score / this_score) is below this.
@@ -840,7 +840,7 @@ def _looks_like_bank_transfer_form(text: str) -> bool:
     """Return true when a bare P08-like token is a bank field, not a stamp."""
     window = (text or "")[:5000]
     return (
-        sum(bool(re.search(cue, window, re.I)) for cue in _BANK_TRANSFER_FORM_CUES) >= 2
+        sum(bool(re.search(cue, window, re.IGNORECASE)) for cue in _BANK_TRANSFER_FORM_CUES) >= 2
     )
 
 
@@ -1059,7 +1059,7 @@ def _annexure_mark_from_title_or_stamp(
             r"\bfloor\b|\bnagar\b|\bdelhi\b|\bmumbai\b|\broad\b|\bstreet\b|"
             r"\bph\.?:|\bemail\b|@",
             line,
-            re.I,
+            re.IGNORECASE,
         ):
             return None
         match = _ANNEXURE_TITLE_LINE_RE.match(line)
@@ -1252,7 +1252,7 @@ def annexure_ref_in_heading(text: str) -> AnnexureMark | None:
     if re.search(
         r"(?m)^\s*\d{1,2}\.\s+that\s+the\b",
         _heading_window(text, lines=8),
-        re.I,
+        re.IGNORECASE,
     ):
         return None
     # Judgment evidence tables use local exhibit rows such as ``3 P-3`` and
@@ -1324,9 +1324,9 @@ def page_starts_application(text: str) -> bool:
         head,
     ):
         return True
-    if re.search(r"\bcrl\.?\s*m\.?p\.?\b", head, re.I):
+    if re.search(r"\bcrl\.?\s*m\.?p\.?\b", head, re.IGNORECASE):
         return True
-    if re.search(r"application seeking exemption", head, re.I):
+    if re.search(r"application seeking exemption", head, re.IGNORECASE):
         return True
     return bool(
         _APPLICATION_CAUSE_RE.search(head) and re.search(r"(?m)^APPLICATION\b", head)
@@ -1375,8 +1375,8 @@ def _is_strong_document_start(text: str) -> bool:
         _is_sci_application_start(text)
         or _AFFIDAVIT_HEADING_RE.search(head)
         or _CERTIFICATE_HEADING_RE.search(head)
-        or re.search(r"(?m)^VAKALAT\s*NAMA\b", head, re.I)
-        or re.search(r"(?m)^MEMO OF PART", head, re.I)
+        or re.search(r"(?m)^VAKALAT\s*NAMA\b", head, re.IGNORECASE)
+        or re.search(r"(?m)^MEMO OF PART", head, re.IGNORECASE)
     )
 
 
@@ -1541,7 +1541,7 @@ def _memo_of_parties_heading(text: str) -> bool:
         and re.search(
             r"(?:^|[_\s])memo[_\s]+of[_\s]+part(?:y|ies)\b",
             first_lines,
-            re.I,
+            re.IGNORECASE,
         )
     )
 
@@ -1555,13 +1555,13 @@ def _vakalatnama_heading(text: str) -> bool:
     # Accept common spelling and OCR variants: Vakalatnama, Vakalat Name,
     # Vakaltnama (missing the second "a"), and punctuated letter spacing.
     title = r"v\W*a\W*k\W*a\W*l\W*a?\W*t\W*n\W*a\W*m\W*a"
-    if re.search(rf"(?m)^\s*{title}\b", head, re.I):
+    if re.search(rf"(?m)^\s*{title}\b", head, re.IGNORECASE):
         return True
     # Spaced OCR title on its own line.
     if re.search(
         r"(?m)^\s*v\s*a\s*k\s*a\s*l\s*a?\s*t\s*n\s*a\s*m\s*a\s*$",
         head,
-        re.I,
+        re.IGNORECASE,
     ):
         return True
     return False

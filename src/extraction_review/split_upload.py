@@ -694,7 +694,7 @@ def opening_window_limit(page_count: int) -> int:
     """First 30 pages, or every page when the file is shorter."""
     if page_count <= 0:
         return 0
-    return page_count if page_count <= OPENING_PAGE_LIMIT else OPENING_PAGE_LIMIT
+    return min(page_count, OPENING_PAGE_LIMIT)
 
 
 def page_is_extract_source(names: Iterable[str], source_parts: set[str]) -> bool:
@@ -1571,9 +1571,7 @@ def build_extract_pack_markdown(
                 continue
             if not names:
                 continue
-        elif not page_is_extract_source(names, source_parts):
-            continue
-        elif not _keep_extract_page(page, names, source_parts, window_keep):
+        elif not page_is_extract_source(names, source_parts) or not _keep_extract_page(page, names, source_parts, window_keep):
             continue
         if page_window and page <= opening_window_limit(page_count):
             label = OPENING_PAGES_SOURCE

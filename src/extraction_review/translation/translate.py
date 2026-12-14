@@ -6,6 +6,7 @@ call_structured follows LLM_PROVIDER and cannot be used here.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -26,7 +27,9 @@ from extraction_review.llm import (
     strict_json_schema,
 )
 
-from .models import Block, FlaggedBlock, TranslatedBatch, rows_text
+from .glossary import glossary_note
+from .models import FlaggedBlock, rows_text
+from .page_model import ROW_KINDS, Element, PageModel
 
 _INDIC_DIGIT_BASES = (
     0x0660,
@@ -40,6 +43,8 @@ _INDIC_DIGIT_BASES = (
     0x0C66,
     0x0CE6,
     0x0D66,
+    0x1C50,
+    0xABF0,
 )
 _DIGIT_MAP = {
     base + offset: str(offset) for base in _INDIC_DIGIT_BASES for offset in range(10)
@@ -50,6 +55,10 @@ _INDIAN_GROUP = re.compile(r"(?<!\d)\d{1,3}(?:,\d{2})+,\d{3}(?!\d|,)")
 _FENCE = re.compile(r"^```[a-zA-Z]*\n?|\n?```$")
 _IMAGE_PLACEHOLDER = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MARKDOWN = re.compile(r"\*\*|__|`+")
+
+
+def indic_to_western(text: str) -> str:
+    return (text or "").translate(_DIGIT_MAP)
 
 
 def clean_english(text: str) -> str:
@@ -77,130 +86,268 @@ def number_tokens(text: str) -> set[str]:
     return tokens
 
 
-def review_block(block: Block) -> str | None:
-    """Return why this block must stay out of the PDF, or None when it can ship."""
-    if block.type == "table":
-        source_rows = block.rows or []
-        english_rows = block.english_rows or []
-        if not english_rows or len(source_rows) != len(english_rows):
-            return "table shape changed"
-        for source_row, english_row in zip(source_rows, english_rows, strict=True):
-            if len(source_row) != len(english_row):
-                return "table shape changed"
-        english_text = rows_text(english_rows)
-        source_text = block.source or rows_text(source_rows)
-    else:
-        english_text = (block.english or "").strip()
-        source_text = block.source or ""
-        if not english_text:
-            return "missing English"
-        if block.type == "list_item" and block.ordered is None:
-            return "list shape changed"
-    extra = number_tokens(english_text) - number_tokens(source_text)
-    if extra:
-        sample = ", ".join(sorted(extra)[:6])
-        return f"English introduces numbers that are not in the source: {sample}"
-    return None
+LEGAL_ENGLISH_PROMPT = """You translate legal and official documents of any kind and from any language into English, for filing before the Supreme Court of India and the Indian High Courts: judgments, orders, petitions, affidavits, FIRs, police and court notices, certificates, deeds, agreements, government letters, forms, registers, receipts, and foreign notarial or official papers. Write in the formal register of certified court translations in India.
+
+Languages
+- The source can be in any Indian language, in its own script or in another: Hindi, Marathi, Bengali, Tamil, Telugu, Kannada, Malayalam, Gujarati, Punjabi (Gurmukhi or Shahmukhi), Odia, Assamese, Urdu, Sanskrit, Nepali, Konkani, Maithili, Dogri, Kashmiri, Sindhi, Manipuri (Meitei Mayek or Bengali script), Bodo, Santali (Ol Chiki or Devanagari), and dialects such as Bhojpuri, Awadhi, Rajasthani, or Tulu. It can also be a foreign language.
+- One element can mix languages and scripts. Translate every non-English part; keep text that is already in English exactly as written, including English legal terms inside a Hindi or Tamil sentence.
+- Read each language with its own legal vocabulary: the same word can differ in meaning between languages that share a script (Hindi and Marathi in Devanagari, Bengali and Assamese).
+
+Fidelity
+- Translate faithfully and completely, sentence by sentence and element by element, in the same order. Never summarise, explain, add, or drop words. Do not correct the source.
+- Write every numeral with Western digits 0-9 with the same value. Keep dates, times, amounts, and units in the form printed (12.11.2025, 11/10/2023, 11.00 a.m., Rs. 5,000/-). A date or number spelled out in words stays in words.
+- Copy identifiers exactly: case, registration, survey, account, and document numbers, emails, URLs, and codes. Transliterate the letters of an identifier written in another script letter by letter (एचएसजी/५७८/२००९ = HSG/578/2009).
+- Names of persons, places, organisations, and societies are transliterated in their usual English spelling, never translated word by word, and spelled the same way every time.
+- A word that is unclear stays literal; never guess a meaning. Keep [EMBLEM] and [illegible] as they are.
+- Keep the <b>, <i>, and <u> tags around the matching English words, and keep each line break where the source has one.
+- For a label_value or table element, return rows with the same number of rows and cells, translated cell by cell. For any other element, rows is [].
+
+Conventions
+- Use the standard English term an Indian advocate would use for each court, office, statute, and procedure, and the official English name of an Act, rule, court, ministry, or office when one exists (the Maharashtra Co-operative Societies Act, 1960; the Code of Criminal Procedure). A foreign term with no English equivalent is transliterated.
+- Usual Indian court phrasing: "Heard Shri X, learned counsel for the petitioner", "learned A.G.A. for the State", "Hon'ble", "R/o" for resident of, "the said", "the aforesaid", "vide", "u/s", "respondent No. 4", "Sd/-" for a signature mark.
+- Printed wording of certificates and forms takes the standard English wording of such instruments ("This is to certify that ...", "Given under my hand and seal ...").
+- Write the title of the document, the type of a case, and the name of the issuing court or government in a heading in capital letters: SUMMONS, HABEAS CORPUS WRIT PETITION, GOVERNMENT OF MAHARASHTRA.
+- Keep a label's punctuation: "Petitioner :- Kanya Devi", "Date : 12.11.2025". In a case-title line ("Case :- ..."), write 266/2021 as "No. - 266 of 2021"; everywhere else keep a number as printed.
+- Honorifics: श्री = Shri, श्रीमती = Smt., कुमारी = Km., माननीय न्यायमूर्ति X = Hon'ble X, J.
+- When the request has a glossary or examples for the page, use those English terms and that wording.
+
+Examples
+- प्रकरण:- बंदी प्रत्यक्षीकरण रिट याचिका संख्या- 266/2021 = Case :- HABEAS CORPUS WRIT PETITION No. - 266 of 2021
+- याचिकाकर्ता के विद्वान अधिवक्ता श्री उल्झान सिंह बिंद को सुना गया। = Heard Shri Uljhan Singh Bind, learned counsel for the petitioner.
+- सदर गुन्हयाचा तपास आम्ही स्वतः करीत आहोत. = we are personally investigating the said crime.
+
+Return JSON only."""
 
 
-def review_blocks(blocks: list[Block]) -> list[FlaggedBlock]:
-    flagged: list[FlaggedBlock] = []
-    for block in blocks:
-        reason = review_block(block)
-        if not reason:
-            continue
-        flagged.append(
-            FlaggedBlock(
-                id=block.id,
-                page=block.page,
-                type=block.type,
-                reason=reason,
-                source=block.source,
-                english=block.english,
-            )
-        )
-    return flagged
+class TranslatedElement(BaseModel):
+    id: str
+    english: str
+    rows: list[list[str]]
 
 
-def apply_translation(blocks: list[Block], batch: TranslatedBatch) -> None:
-    by_id = {item.id: item for item in batch.blocks}
-    for block in blocks:
-        item = by_id.get(block.id)
-        if item is None:
-            block.english = None
-            block.english_rows = None
-            continue
-        block.english = clean_english(item.english or "")
-        if block.type == "table":
-            block.english_rows = [
-                [clean_english(cell) for cell in row] for row in (item.rows or [])
-            ] or None
-            if block.english_rows:
-                block.english = rows_text(block.english_rows)
+class TranslatedPage(BaseModel):
+    elements: list[TranslatedElement]
 
 
-def _public_blocks(blocks: list[Block]) -> list[dict[str, Any]]:
+def element_payload(elements: list[Element]) -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
-    for block in blocks:
-        item: dict[str, Any] = {
-            "id": block.id,
-            "type": block.type,
-            "source": block.source,
-        }
-        if block.type == "table":
-            item["rows"] = block.rows or []
+    for element in elements:
+        item: dict[str, Any] = {"id": element.id, "kind": element.kind}
+        if element.kind in ROW_KINDS:
+            item["rows"] = element.rows or []
+        else:
+            item["text"] = element.text
         payload.append(item)
     return payload
 
 
-def translation_user_prompt(blocks: list[Block]) -> str:
+def page_user_prompt(
+    elements: list[Element], *, feedback: dict[str, str] | None = None
+) -> str:
+    note = ""
+    if feedback:
+        note = (
+            "Your last answer for these ids failed a check. Fix it:\n"
+            + "\n".join(
+                f"- {element_id}: {reason}" for element_id, reason in feedback.items()
+            )
+            + "\n"
+        )
+    glossary = glossary_note([element.source_text() for element in elements])
     return (
-        "Translate every block into English. Return the same ids. "
-        "Write every numeral with Western digits 0-9, keeping the same value, "
-        "including Hindi and Marathi digits. "
-        "Do not add case numbers, dates, or amounts. Do not describe the page. "
-        "Keep a line break that is already in the block. "
-        "Do not copy markdown or image placeholders. "
-        "For a table, return rows with the same number of rows and cells.\n"
-        + json.dumps({"blocks": _public_blocks(blocks)}, ensure_ascii=False)
+        "Translate every element into English. Return the same ids.\n"
+        + (glossary + "\n" if glossary else "")
+        + note
+        + json.dumps({"elements": element_payload(elements)}, ensure_ascii=False)
     )
 
 
-_SYSTEM_PROMPT = (
-    "You translate Indian legal text into English. "
-    "Write every numeral as Western digits 0-9 with the same value. "
-    "Hindi, Marathi, and other Indian digits are numbers: "
-    "a phone number, date, pin code, case number, time, or amount "
-    "must appear in English digits, not in the source digits. "
-    "Keep party names and the numeric value of case numbers, dates, and amounts. "
-    "Use the usual English name of a statute: भादवि is the Indian Penal Code, "
-    "and a समजपत्र under the Criminal Procedure Code is a summons. "
-    "Do not leave markdown image placeholders in the English. Return JSON only."
-)
+def apply_page_translation(elements: list[Element], out: TranslatedPage) -> None:
+    by_id = {item.id: item for item in out.elements}
+    for element in elements:
+        item = by_id.get(element.id)
+        if item is None:
+            element.english = None
+            element.english_rows = None
+            continue
+        if element.kind in ROW_KINDS:
+            element.english_rows = [
+                [clean_english(cell) for cell in row] for row in item.rows
+            ] or None
+            element.english = (
+                rows_text(element.english_rows) if element.english_rows else None
+            )
+        else:
+            element.english = clean_english(item.english) or None
 
 
-async def translate_blocks(
-    blocks: list[Block],
+_LATIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._:/\-]*[A-Za-z0-9]")
+_TAG = re.compile(r"<[^>]*>")
+_IMAGE_FILES = (".jpeg", ".jpg", ".png")
+
+
+def _plain(text: str) -> str:
+    return _TAG.sub("", text or "")
+
+
+def latin_identifiers(text: str) -> set[str]:
+    """Emails, URLs, and letter-digit ids that must survive translation."""
+    found: set[str] = set()
+    for token in _LATIN_ID.findall(_plain(text)):
+        lowered = token.lower()
+        if len(token) < 5 or lowered.endswith(_IMAGE_FILES):
+            continue
+        web = "@" in token or lowered.startswith(("www.", "http"))
+        mixed = any(char.isdigit() for char in token) and any(
+            char.isalpha() for char in token
+        )
+        if web or mixed:
+            found.add(lowered)
+    return found
+
+
+def review_element(element: Element) -> str | None:
+    """Why this element must not ship as translated, or None."""
+    source_text = _plain(element.source_text())
+    if element.kind in ROW_KINDS:
+        source_rows = element.rows or []
+        english_rows = element.english_rows or []
+        if len(source_rows) != len(english_rows) or any(
+            len(source_row) != len(english_row)
+            for source_row, english_row in zip(source_rows, english_rows, strict=False)
+        ):
+            return "rows or cells changed; return the same number of rows and cells"
+        english_text = rows_text(english_rows)
+    else:
+        english_text = element.english or ""
+        if element.kind != "rule" and not english_text.strip():
+            return "missing English"
+    english_plain = _plain(english_text)
+    extra = number_tokens(english_plain) - number_tokens(source_text)
+    if extra:
+        return "numbers not in the source: " + ", ".join(sorted(extra)[:6])
+    english_squashed = re.sub(r"\s+", "", english_plain).lower()
+    lost = [
+        token
+        for token in latin_identifiers(source_text)
+        if token.rstrip(".") not in english_squashed
+    ]
+    if lost:
+        return "identifiers changed; copy exactly: " + ", ".join(sorted(lost)[:6])
+    return None
+
+
+# Several pages share one translation call. The check and the single retry
+# stay per element, so a missed identifier is still sent back on its own.
+_TRANSLATE_BATCH_CHARS = 7000
+
+
+def translation_batches(pages: list[PageModel]) -> list[list[Element]]:
+    """Group whole pages until the next page would pass the character budget."""
+    batches: list[list[Element]] = []
+    current: list[Element] = []
+    size = 0
+    for page in pages:
+        elements = [element for element in page.elements if element.kind != "rule"]
+        page_size = sum(len(element.source_text()) for element in elements)
+        if current and size + page_size > _TRANSLATE_BATCH_CHARS:
+            batches.append(current)
+            current = []
+            size = 0
+        current.extend(elements)
+        size += page_size
+    if current:
+        batches.append(current)
+    return batches
+
+
+async def translate_elements(
+    elements: list[Element],
+    *,
+    model: str,
+    page_of: dict[str, int],
+    client: httpx.AsyncClient | None = None,
+) -> tuple[list[FlaggedBlock], LlmUsage]:
+    """Translate these elements, check each one, and retry the failures once."""
+    usage = LlmUsage(model=model)
+    pending = list(elements)
+    feedback: dict[str, str] = {}
+    for _attempt in range(2):
+        if not pending:
+            break
+        out, call_usage, _payload = await call_openrouter_structured(
+            model=model,
+            system_prompt=LEGAL_ENGLISH_PROMPT,
+            user_content=page_user_prompt(pending, feedback=feedback),
+            response_model=TranslatedPage,
+            client=client,
+            max_tokens=16000,
+        )
+        usage = usage.plus(call_usage)
+        apply_page_translation(pending, out)  # type: ignore[arg-type]
+        feedback = {}
+        for element in pending:
+            reason = review_element(element)
+            if reason:
+                feedback[element.id] = reason
+        pending = [element for element in pending if element.id in feedback]
+    flagged: list[FlaggedBlock] = []
+    for element in pending:
+        flagged.append(
+            FlaggedBlock(
+                id=element.id,
+                page=page_of.get(element.id, 0),
+                type=element.kind,
+                reason=feedback.get(element.id, "missing English"),
+                source=_plain(element.source_text()),
+                english=element.english,
+            )
+        )
+        element.english = None
+        element.english_rows = None
+    return flagged, usage
+
+
+async def translate_page(
+    page: PageModel,
     *,
     model: str,
     client: httpx.AsyncClient | None = None,
-) -> tuple[list[Block], list[FlaggedBlock], dict[str, Any]]:
+) -> tuple[list[FlaggedBlock], LlmUsage]:
+    """Translate one page, check it, and retry the failed elements once."""
+    elements = [element for element in page.elements if element.kind != "rule"]
+    return await translate_elements(
+        elements,
+        model=model,
+        page_of={element.id: page.page for element in elements},
+        client=client,
+    )
+
+
+async def translate_pages(
+    pages: list[PageModel],
+    *,
+    model: str,
+    client: httpx.AsyncClient | None = None,
+) -> tuple[list[PageModel], list[FlaggedBlock], dict[str, Any]]:
+    gate = asyncio.Semaphore(4)
+    page_of = {element.id: page.page for page in pages for element in page.elements}
+
+    async def one(elements: list[Element]) -> tuple[list[FlaggedBlock], LlmUsage]:
+        async with gate:
+            return await translate_elements(
+                elements, model=model, page_of=page_of, client=client
+            )
+
+    results = await asyncio.gather(
+        *(one(elements) for elements in translation_batches(pages))
+    )
     usage = LlmUsage(model=model)
-    if not blocks:
-        return blocks, [], _usage_payload(usage)
-    for start in range(0, len(blocks), 12):
-        chunk = blocks[start : start + 12]
-        batch, call_usage, _payload = await call_openrouter_structured(
-            model=model,
-            system_prompt=_SYSTEM_PROMPT,
-            user_content=translation_user_prompt(chunk),
-            response_model=TranslatedBatch,
-            client=client,
-        )
-        usage = usage.plus(call_usage)
-        apply_translation(chunk, batch)
-    flagged = review_blocks(blocks)
-    return blocks, flagged, _usage_payload(usage)
+    flagged: list[FlaggedBlock] = []
+    for page_flags, page_usage in results:
+        usage = usage.plus(page_usage)
+        flagged.extend(page_flags)
+    return pages, flagged, _usage_payload(usage)
 
 
 def _usage_payload(usage: LlmUsage, *, reader_pages: int = 0) -> dict[str, Any]:
@@ -258,6 +405,7 @@ async def post_openrouter(
                     status_code=status_code,
                 )
                 if attempt < openrouter_max_attempts():
+                    await asyncio.sleep(min(2.0 * attempt, 10.0))
                     continue
                 raise last_error
             if status_code in {401, 402, 403}:
@@ -276,6 +424,12 @@ async def post_openrouter(
     finally:
         if owns_client:
             await http.aclose()
+
+
+def _reasoning_effort(model: str) -> str:
+    # Gemini endpoints refuse a request with reasoning off. Other reasoning
+    # models spend the whole budget thinking and return an empty message.
+    return "low" if model.startswith("google/gemini") else "none"
 
 
 async def call_openrouter_structured(
@@ -297,9 +451,7 @@ async def call_openrouter_structured(
             "model": model,
             "temperature": 0,
             "max_tokens": max_tokens,
-            # Reasoning models otherwise spend the whole budget and return
-            # an empty message, which drops the JSON.
-            "reasoning": {"effort": "none"},
+            "reasoning": {"effort": _reasoning_effort(model)},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},

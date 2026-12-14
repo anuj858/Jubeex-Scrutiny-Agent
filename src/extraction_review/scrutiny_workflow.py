@@ -77,11 +77,6 @@ from .process_file import FILE_DOWNLOAD_TIMEOUT_S, _require_pdf_bytes
 from .remote_download import download_remote_pdf
 from .reranking import rerank_chunks_for_defect
 from .s3_artifacts import STEP_DEFECTS, download_json_object, upload_step_json
-from .split_upload import (
-    PARSE_ARTIFACT_KEY_KEY,
-    PARSE_ARTIFACT_URL_KEY,
-    load_parse_artifact,
-)
 from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
@@ -147,6 +142,11 @@ from .scrutiny.schema import (
     missing_parts_in_layout,
     summarize,
     summarize_usage,
+)
+from .split_upload import (
+    PARSE_ARTIFACT_KEY_KEY,
+    PARSE_ARTIFACT_URL_KEY,
+    load_parse_artifact,
 )
 from .vector_store import (
     VECTOR_SCHEMA_VERSION,

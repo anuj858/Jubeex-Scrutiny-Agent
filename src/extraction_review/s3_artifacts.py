@@ -30,6 +30,7 @@ STEP_VISUAL = "visual"
 STEP_TRANSLATION_BLOCKS = "translation_blocks"
 STEP_TRANSLATION_REVIEW = "translation_review"
 STEP_TRANSLATION_PDF = "translation_pdf"
+STEP_TRANSLATION_DOCX = "translation_docx"
 STEP_FOLDERS = {
     STEP_SPLIT: "splitfiles",
     STEP_EXTRACT: "extractedfiles",
@@ -40,6 +41,7 @@ STEP_FOLDERS = {
     STEP_TRANSLATION_BLOCKS: "translationblocks",
     STEP_TRANSLATION_REVIEW: "translationreview",
     STEP_TRANSLATION_PDF: "translationpdf",
+    STEP_TRANSLATION_DOCX: "translationdocx",
 }
 STEP_LABELS = {
     STEP_SPLIT: "agent-split",
@@ -51,6 +53,7 @@ STEP_LABELS = {
     STEP_TRANSLATION_BLOCKS: "agent-translation-blocks",
     STEP_TRANSLATION_REVIEW: "agent-translation-review",
     STEP_TRANSLATION_PDF: "agent-translation-pdf",
+    STEP_TRANSLATION_DOCX: "agent-translation-docx",
 }
 
 _job_id: ContextVar[str | None] = ContextVar("artifact_job_id", default=None)

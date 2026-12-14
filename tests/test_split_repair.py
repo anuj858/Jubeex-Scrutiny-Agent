@@ -4059,7 +4059,7 @@ def test_defect_007_index_reconciliation_keeps_listed_performa_heading(
     monkeypatch,
 ) -> None:
     """A misread Index folio must not delete the directly headed first page."""
-    import extraction_review.split_repair as split_repair
+    from extraction_review import split_repair
     from extraction_review.split_audit import IndexPrintedRow
 
     monkeypatch.setattr(

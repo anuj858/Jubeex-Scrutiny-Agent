@@ -63,7 +63,8 @@ _ANNEXURE_INDEX_RULES: list[tuple[int, str, tuple[str, ...]]] = [
 
 _TRANSLATION_RULES: list[tuple[int, str, tuple[str, ...]]] = [
     (20, "read", ("reading",)),
-    (55, "translate", ("translat",)),
+    (40, "layout", ("layout",)),
+    (60, "translate", ("translat",)),
     (85, "reflow", ("reflow",)),
 ]
 

@@ -46,11 +46,11 @@ from .split_repair import (
     _apply_indexed_outer_document_ranges,
     _apply_outer_anchors,
     _apply_strong_index_content_spans,
+    _explicit_unmapped_document_heading,
     _force_annexure_nesting,
     _has_explicit_record_of_proceedings_identity,
     _has_leading_high_court_caption,
     _heading_window,
-    _explicit_unmapped_document_heading,
     _is_lower_court_caption,
     _is_near_blank_page,
     _is_sci_caption,
@@ -101,7 +101,7 @@ _SUSPICIOUS_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _ANNEXURE_HEADING_RE = re.compile(
     r"(?m)^\s*(?:annexure|exhibit)\s*[-–—:]?\s*[a-z]?\s*-?\s*p?-?\s*\d+\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 _INDEX_ANNEXURE_ROW_RE = re.compile(
@@ -145,7 +145,7 @@ def _has_explicit_annexure_heading(text: str) -> bool:
 _CENTERED_TITLE_RE = re.compile(
     r"(?m)^\s{0,40}(ANNEXURE|EXHIBIT|VAKALATNAMA|AFFIDAVIT|SYNOPSIS|"
     r"LIST OF DATES|MEMO OF PARTIES|FILING MEMO|IMPUGNED)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 _EVIDENCE_TYPE_BY_SIGNAL: dict[str, str] = {
@@ -1180,9 +1180,7 @@ def detect_boundaries(
         if curr.page in llama_pages and prev is not None:
             score = min(1.0, score + 0.15)
             signals.append("llama_segment_transition")
-        if prev is None:
-            action = "auto"
-        elif score >= _AUTO_SPLIT_THRESHOLD:
+        if prev is None or score >= _AUTO_SPLIT_THRESHOLD:
             action = "auto"
         elif score >= _VERIFY_THRESHOLD:
             action = "verify"

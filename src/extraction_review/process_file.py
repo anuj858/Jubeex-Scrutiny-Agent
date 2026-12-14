@@ -3114,7 +3114,7 @@ async def ingest_remote_file(
 
 async def _download_file_bytes(client: AsyncLlamaCloud, file_id: str) -> bytes:
     """Download original PDF bytes via the files content presigned URL."""
-    fid = file_id[4:] if file_id.startswith("dfl-") else file_id
+    fid = file_id.removeprefix("dfl-")
     presigned = await client.files.content(fid, project_id=project_id)
     url = getattr(presigned, "url", None)
     if not url:

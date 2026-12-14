@@ -1054,7 +1054,7 @@ async def create_translation(
     body: TranslationIn,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
-    """Translate one PDF into an English PDF. Poll GET /v1/jobs/{job_id}."""
+    """Translate one PDF into an English PDF and DOCX. Poll GET /v1/jobs/{job_id}."""
     event = TranslationEvent(
         model_tier=body.model_tier,
         handwritten_or_scanned=body.handwritten_or_scanned,

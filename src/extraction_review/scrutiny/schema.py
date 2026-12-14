@@ -659,10 +659,10 @@ _CONFLICT_STATED = re.compile(
 
 def _plain_review_text(text: str) -> str:
     value = " ".join((text or "").split()).strip()
-    value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.I)
-    value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.I)
-    value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.I)
-    value = re.sub(r"\bchunks?\b", "page sections", value, flags=re.I)
+    value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bchunks?\b", "page sections", value, flags=re.IGNORECASE)
     return value
 
 
@@ -731,7 +731,7 @@ def _compact_review_reason(reason: str) -> str:
         (item for item in candidates if _REVIEW_BLOCKER.search(item)),
         candidates[0],
     )
-    contrast = re.split(r"\s+\bbut\b\s+", chosen, maxsplit=1, flags=re.I)
+    contrast = re.split(r"\s+\bbut\b\s+", chosen, maxsplit=1, flags=re.IGNORECASE)
     if len(contrast) == 2 and len(contrast[1].split()) >= 4:
         head, tail = contrast
         if _REVIEW_BLOCKER.search(tail) and not _REVIEW_BLOCKER.search(head):
@@ -776,7 +776,7 @@ def review_reason_for_response(
         r"the available evidence is (?:insufficient|inconclusive)|"
         r"compliance cannot be determined)[.! ]*",
         model_reason,
-        flags=re.I,
+        flags=re.IGNORECASE,
     )
     if generic_reason is None:
         published = _publishable_review_reason(model_reason)

@@ -26,6 +26,7 @@ from extraction_review.llm import LlmUsage
 from .blocks import open_pdf, placed_block
 from .models import (
     MISTRAL_OCR_ENGINE,
+    MISTRAL_OCR_FALLBACK_MODEL,
     MISTRAL_OCR_FORMAT_MODEL,
     MISTRAL_PAGE_GROUP,
     SARVAM_PAGE_GROUP,
@@ -57,16 +58,37 @@ _SARVAM_LANGUAGES = {
     "telugu": "te-IN",
     "ml": "ml-IN",
     "malayalam": "ml-IN",
-    "or": "or-IN",
-    "od": "or-IN",
-    "odia": "or-IN",
-    "oriya": "or-IN",
+    "or": "od-IN",
+    "od": "od-IN",
+    "odia": "od-IN",
+    "oriya": "od-IN",
     "bn": "bn-IN",
     "bengali": "bn-IN",
+    "as": "as-IN",
+    "assamese": "as-IN",
     "ne": "ne-IN",
     "nepali": "ne-IN",
     "ur": "ur-IN",
     "urdu": "ur-IN",
+    "sa": "sa-IN",
+    "sanskrit": "sa-IN",
+    "kok": "kok-IN",
+    "konkani": "kok-IN",
+    "mai": "mai-IN",
+    "maithili": "mai-IN",
+    "sd": "sd-IN",
+    "sindhi": "sd-IN",
+    "brx": "brx-IN",
+    "bodo": "brx-IN",
+    "doi": "doi-IN",
+    "dogri": "doi-IN",
+    "ks": "ks-IN",
+    "kashmiri": "ks-IN",
+    "mni": "mni-IN",
+    "manipuri": "mni-IN",
+    "meitei": "mni-IN",
+    "sat": "sat-IN",
+    "santali": "sat-IN",
     "en": "en-IN",
     "english": "en-IN",
 }
@@ -153,6 +175,7 @@ def mistral_ocr_body(
     )
     return {
         "model": MISTRAL_OCR_FORMAT_MODEL,
+        "models": [MISTRAL_OCR_FORMAT_MODEL, MISTRAL_OCR_FALLBACK_MODEL],
         "temperature": 0,
         "max_tokens": 8000,
         "messages": [
@@ -605,6 +628,27 @@ _OCR_LANGS = (
     "mal",
     "ori",
 )
+# Tesseract OSD script name -> the language models for that script.
+_SCRIPT_LANGS: dict[str, tuple[str, ...]] = {
+    "Devanagari": ("hin", "mar"),
+    "Bengali": ("ben", "asm"),
+    "Gurmukhi": ("pan",),
+    "Gujarati": ("guj",),
+    "Oriya": ("ori",),
+    "Tamil": ("tam",),
+    "Telugu": ("tel",),
+    "Kannada": ("kan",),
+    "Malayalam": ("mal",),
+    "Arabic": ("urd", "snd"),
+    "Georgian": ("kat",),
+    "Latin": (),
+}
+_OSD_SCRIPT = re.compile(
+    r"^Script:\s*(\S+)\s+Script confidence:\s*([\d.]+)", re.MULTILINE
+)
+# Clean printed pages score 7 and up; handwriting and stamps score under 2.5
+# and are often given the wrong script.
+_MIN_SCRIPT_CONFIDENCE = 3.0
 _COLUMN_SPLIT = 12.0
 _SHORT_LATIN = {"no", "id", "of", "mr", "vs", "afr"}
 _ocr_language_cache: str | None = None
@@ -618,7 +662,9 @@ def read_positioned_blocks(
         return []
     # One script family per pass. Mixing every Indic model in one pass
     # invents letters on the logo and the stamp.
-    passes = [_joined_langs(("eng", "hin", "mar"))]
+    passes = [
+        _joined_langs(("eng", *_SCRIPT_LANGS.get(_pdf_script(pdf), ("hin", "mar"))))
+    ]
     if extra_langs:
         passes.append(_joined_langs(("eng", *extra_langs)))
     best: list[Block] = []
@@ -702,7 +748,9 @@ def _flow_blocks(blocks: list[Block], page_width: float) -> list[Block]:
 
 
 def _flow_page(blocks: list[Block], page_width: float) -> list[Block]:
-    kept = [block for block in blocks if not _edge_noise(block) and not _mark(block.source)]
+    kept = [
+        block for block in blocks if not _edge_noise(block) and not _mark(block.source)
+    ]
     kept = _absorb_fragments(kept)
     kept = _join_baseline(kept)
     kept = _join_paragraphs(kept)
@@ -765,7 +813,9 @@ def _host_for(fragment: Block, hosts: list[Block]) -> Block | None:
             continue
         if float(box[0]) < float(other[0]) - 4 or float(box[2]) > float(other[2]) + 8:
             continue
-        overlap = min(float(box[3]), float(other[3])) - max(float(box[1]), float(other[1]))
+        overlap = min(float(box[3]), float(other[3])) - max(
+            float(box[1]), float(other[1])
+        )
         height = max(float(box[3]) - float(box[1]), 1)
         if overlap > height * 0.2:
             score = overlap
@@ -793,7 +843,9 @@ def _join_baseline(blocks: list[Block]) -> list[Block]:
         current = band[0]
         for nxt in band[1:]:
             if _adjacent(current, nxt):
-                current.source = f"{current.source.rstrip()} {nxt.source.strip()}".strip()
+                current.source = (
+                    f"{current.source.rstrip()} {nxt.source.strip()}".strip()
+                )
                 current.bbox = _union(current.bbox, nxt.bbox)
                 continue
             merged.append(current)
@@ -868,7 +920,9 @@ def _mark_signoff(block: Block, page_width: float) -> None:
 
 
 def _horizontal_overlap(left: list[float], right: list[float]) -> float:
-    overlap = min(float(left[2]), float(right[2])) - max(float(left[0]), float(right[0]))
+    overlap = min(float(left[2]), float(right[2])) - max(
+        float(left[0]), float(right[0])
+    )
     if overlap <= 0:
         return 0.0
     width = min(float(left[2]) - float(left[0]), float(right[2]) - float(right[0]))
@@ -898,9 +952,7 @@ def _top_left(block: Block) -> tuple[float, float]:
 def _without_duplicates(blocks: list[Block]) -> list[Block]:
     kept: list[Block] = []
     for block in blocks:
-        if block.bbox and (
-            _inside_larger(block, blocks) or _digit_speck(block)
-        ):
+        if block.bbox and (_inside_larger(block, blocks) or _digit_speck(block)):
             continue
         kept.append(block)
     return kept
@@ -966,7 +1018,9 @@ def _same_column(before: tuple[float, ...], after: tuple[float, ...]) -> bool:
 
 
 def _overlap_ratio(left: tuple[float, ...], right: tuple[float, ...]) -> float:
-    overlap = min(float(left[2]), float(right[2])) - max(float(left[0]), float(right[0]))
+    overlap = min(float(left[2]), float(right[2])) - max(
+        float(left[0]), float(right[0])
+    )
     if overlap <= 0:
         return 0.0
     width = min(float(left[2]) - float(left[0]), float(right[2]) - float(right[0]))
@@ -985,7 +1039,9 @@ def _segments_from_tsv(tsv: str, *, scale: float) -> list[dict[str, Any]]:
         if len(parts) < 12 or parts[0] != "5" or not parts[11].strip():
             continue
         try:
-            left, top, width, height = (int(float(parts[index])) for index in range(6, 10))
+            left, top, width, height = (
+                int(float(parts[index])) for index in range(6, 10)
+            )
             confidence = float(parts[10])
         except ValueError:
             continue
@@ -1013,7 +1069,9 @@ def _segments_from_tsv(tsv: str, *, scale: float) -> list[dict[str, Any]]:
                 current.append(word)
         segments.append(_segment(current))
     kept = [segment for segment in segments if _keep_segment(str(segment["text"]))]
-    kept.sort(key=lambda segment: (float(segment["bbox"][1]), float(segment["bbox"][0])))
+    kept.sort(
+        key=lambda segment: (float(segment["bbox"][1]), float(segment["bbox"][0]))
+    )
     return kept
 
 
@@ -1051,7 +1109,9 @@ def _keep_word(text: str, confidence: float) -> bool:
 
 def _unstack(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Give overlapping line boxes their own vertical band."""
-    ordered = sorted(segments, key=lambda segment: (segment["bbox"][1], segment["bbox"][0]))
+    ordered = sorted(
+        segments, key=lambda segment: (segment["bbox"][1], segment["bbox"][0])
+    )
     boxes = [list(segment["bbox"]) for segment in ordered]
     for index, box in enumerate(boxes):
         for other in boxes[index + 1 :]:
@@ -1089,16 +1149,29 @@ def _keep_segment(text: str) -> bool:
     # Two Latin letters are usually a stamp or a logo, not a line.
     # Vowel signs count, so a short Marathi word still stays.
     ascii_only = all(char.isascii() for char in readable)
-    short_latin = ascii_only and len(readable) < 4 and not any(char.isdigit() for char in text)
+    short_latin = (
+        ascii_only and len(readable) < 4 and not any(char.isdigit() for char in text)
+    )
     return not short_latin
+
+
+# Devanagari through Malayalam, Arabic (Urdu, Sindhi, Kashmiri), Georgian,
+# Ol Chiki, Meetei Mayek, and the zero-width joiners Indic words use.
+_READABLE_RANGES = (
+    ("\u0600", "\u06ff"),
+    ("\u0750", "\u077f"),
+    ("\u0900", "\u0dff"),
+    ("\u10a0", "\u10ff"),
+    ("\u1c50", "\u1c7f"),
+    ("\u200c", "\u200d"),
+    ("\uabc0", "\uabff"),
+)
 
 
 def _readable(char: str) -> bool:
     if char.isascii() and (char.isalnum() or char in "@./:+-_"):
         return True
-    if "\u0900" <= char <= "\u097f":
-        return True
-    return "\u10a0" <= char <= "\u10ff"
+    return any(low <= char <= high for low, high in _READABLE_RANGES)
 
 
 def _read_with_languages(pdf: bytes, languages: str) -> list[Block]:
@@ -1126,7 +1199,31 @@ def _read_with_languages(pdf: bytes, languages: str) -> list[Block]:
     return assign_block_ids(blocks)
 
 
-def _ocr_page(page: pymupdf.Page, languages: str) -> str:
+def _pdf_script(pdf: bytes) -> str:
+    """The most confident script on the first pages, from Tesseract OSD, or ""."""
+    if "osd" not in _installed_langs():
+        return ""
+    found: list[tuple[float, str]] = []
+    document = open_pdf(pdf)
+    try:
+        for page in list(document)[:2]:
+            for script, confidence in _OSD_SCRIPT.findall(
+                _ocr_page(page, "osd", psm="0", output=())
+            ):
+                found.append((float(confidence), script))
+    finally:
+        document.close()
+    best = max(found, default=(0.0, ""))
+    return best[1] if best[0] >= _MIN_SCRIPT_CONFIDENCE else ""
+
+
+def _ocr_page(
+    page: pymupdf.Page,
+    languages: str,
+    *,
+    psm: str = "6",
+    output: tuple[str, ...] = ("tsv",),
+) -> str:
     binary = _tesseract_bin()
     if not binary or not languages:
         return ""
@@ -1136,7 +1233,7 @@ def _ocr_page(page: pymupdf.Page, languages: str) -> str:
         pixmap.save(str(image))
         try:
             completed = subprocess.run(
-                [binary, str(image), "stdout", "-l", languages, "--psm", "6", "tsv"],
+                [binary, str(image), "stdout", "-l", languages, "--psm", psm, *output],
                 check=False,
                 capture_output=True,
                 env=_tesseract_env(),
@@ -1163,7 +1260,9 @@ def _tesseract_env() -> dict[str, str]:
     env = os.environ.copy()
     if env.get("TESSDATA_PREFIX"):
         return env
-    candidate = Path.home() / ".local" / "share" / "tesseract-env" / "share" / "tessdata"
+    candidate = (
+        Path.home() / ".local" / "share" / "tesseract-env" / "share" / "tessdata"
+    )
     if candidate.is_dir():
         env["TESSDATA_PREFIX"] = str(candidate)
     return env
