@@ -41,11 +41,13 @@ from ..layout_index import (
     quote_body,
     quote_in_text,
 )
+from .comparison_values import compare_values, value_is_quoted
 from .prompts import (
     compose_reasoning,
     location_for_finding,
     validated_summary,
 )
+from .reasoning_quality import no_prior_petition_proof
 from .rules import (
     Catalogue,
     CatalogueSource,
@@ -106,6 +108,10 @@ class EvidenceRef(BaseModel):
             "For a configured comparison only, copy the matching operand id "
             "from the evaluation policy. Null for non-comparison evidence."
         ),
+    )
+    value: str | None = Field(
+        default=None,
+        description="For a comparison operand, its complete literal value copied from the quote, without headings. Null if no single literal value can be extracted. Never calculate or invent a value.",
     )
 
 
@@ -399,6 +405,10 @@ class Coverage(BaseModel):
 
     chunks_reviewed: int = 0
     pages_reviewed: list[int] = Field(default_factory=list)
+    # Physical/global page identities; unlike the legacy display list these
+    # must not collapse page 1 of different split documents into one entry.
+    pages_retrieved: list[int] = Field(default_factory=list)
+    text_pages_evaluated: list[int] = Field(default_factory=list)
     structured_record_available: bool = False
     document_found: bool = False
     required_scope_found: bool = False
@@ -917,6 +927,8 @@ def review_reason_for_response(
     generic_reason = re.fullmatch(
         r"(?:manual verification (?:is )?required|needs? review|"
         r"the available evidence is (?:insufficient|inconclusive)|"
+        r"the fact needed to decide this check could not be verified on the reviewed pages|"
+        r"at least one required element was not completely inspected|"
         r"compliance cannot be determined)[.! ]*",
         model_reason,
         flags=re.IGNORECASE,
@@ -925,6 +937,21 @@ def review_reason_for_response(
         published = _publishable_review_reason(model_reason)
         if published:
             return published
+
+    if generic_reason is not None:
+        unresolved = [
+            element for element in response.elements if element.state == "not_visible"
+        ]
+        if unresolved:
+            fields = "; ".join(
+                f"{element.name}: {element.detail}"
+                if element.detail.strip()
+                else element.name
+                for element in unresolved
+            )
+            return _finish_review_sentence(
+                f"The following required fields remain unverified: {fields}"
+            )
 
     if response.gap == "conflict":
         fact = _publishable_review_reason(response.observed or "")
@@ -1615,6 +1642,7 @@ def apply_evidence_pages(
                 quote=quote,
                 chunk_id=ref.chunk_id,
                 operand_id=ref.operand_id,
+                value=ref.value,
             )
         )
     response.evidence = grounded
@@ -1890,7 +1918,13 @@ def apply_element_status_contract_policy(
                 if visual_gap and visual_gap_detail
                 else "A required visual element was not completely inspected."
                 if visual_gap
-                else "At least one required element was not completely inspected."
+                else (
+                    "The following required fields remain unverified: "
+                    + ", ".join(element.name for element in unresolved)
+                    + "."
+                    if unresolved
+                    else "The required document text was not fully evaluated."
+                )
             ),
         )
 
@@ -3062,6 +3096,70 @@ def apply_comparison_operand_policy(
 
     if not missing and not wrong_source:
         result = response.comparison_result
+        comparison = _evaluation_config(defect).get("comparison") or {}
+        values: list[str] = []
+        for operand in operands:
+            if not bool(operand.get("required", True)):
+                continue
+            refs = refs_by_operand.get(str(operand.get("id") or "").lower()) or []
+            grounded_values = {
+                ref.value
+                for ref in refs
+                if ref.value is not None
+                and value_is_quoted(ref.value, ref.quote)
+                and _ref_matches_document(
+                    ref, str(operand.get("source_document") or ""), layout, chunks
+                )
+            }
+            if len(grounded_values) != 1:
+                values = []
+                break
+            values.append(next(iter(grounded_values)))
+        deterministic = compare_values(
+            values,
+            str(comparison.get("normalization") or "normalized_text"),
+            str(comparison.get("operator") or "equals"),
+        )
+        # Whole cause titles/matter identities include roles and jurisdictions;
+        # raw string inequality cannot settle their semantic correspondence.
+        simple_fields = all(
+            str(operand.get("field") or "")
+            in {
+                "party_name",
+                "petitioner_name",
+                "respondent_name",
+                "order_date",
+                "impugned_order_date",
+                "execution_date",
+                "attestation_date",
+                "page_number",
+            }
+            for operand in operands
+        )
+        if deterministic is not None and simple_fields:
+            result = "passed" if deterministic else "failed"
+            response.comparison_result = result
+            response.observed = "; ".join(
+                f"{operand['field'].replace('_', ' ')} from {operand['source_document']}: {value}"
+                for operand, value in zip(
+                    [item for item in operands if item.get("required", True)],
+                    values,
+                    strict=True,
+                )
+            )
+            response.summary = (
+                "The compared values match."
+                if deterministic
+                else "The compared values differ."
+            )
+            response.conclusion = response.summary
+            response.elements = [
+                ElementFinding(
+                    name="Configured comparison",
+                    state="present" if deterministic else "incomplete",
+                    detail=response.observed,
+                )
+            ]
         if result in {None, "not_evaluated"}:
             detail = (
                 "The configured comparison outcome was not returned after all required "
@@ -3086,6 +3184,10 @@ def apply_comparison_operand_policy(
         }:
             expected = "compliant" if result == "passed" else "defect_found"
         response.status = expected
+        if deterministic is not None and simple_fields:
+            response.elements[0].state = (
+                "incomplete" if expected == "defect_found" else "present"
+            )
         if expected != "needs_review":
             response.gap = None
             response.gap_detail = ""
@@ -3269,6 +3371,18 @@ def apply_conclusive_decision_profile_policy(
     comparison and visual proof guards prevents a valid alternative document
     from being hidden behind an unrelated evidence-gap message.
     """
+    declaration = no_prior_petition_proof(defect, layout)
+    if declaration:
+        page, quote = declaration
+        response.evidence = [EvidenceRef(page=page, quote=quote)]
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            conclusive=True,
+            summary="The petition contains the required no-prior-petition declaration.",
+            observed="The Rule 3(2) declaration states that the petitioner has not filed any petition in this Court against the impugned decision.",
+            conclusion="The declaration covers the required no-other-petition statement.",
+        )
     profile = _decision_profile(defect)
     if not profile or not layout:
         return response
@@ -4398,7 +4512,7 @@ class ScrutinyReport(BaseModel):
     model: str | None = None
     index_generation: str | None = None
     vector_schema_version: str | None = None
-    prompt_version: str = "scrutiny-v2-multi-evidence"
+    prompt_version: str = "scrutiny-v3-evidence-coverage"
     generated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     disclaimer: str | None = None
     findings: list[DefectFinding] = Field(default_factory=list)
@@ -4518,6 +4632,7 @@ def build_finding(
             layout=layout,
             evidence=evidence,
             review_reason=published_review_reason,
+            coverage=coverage,
         ),
         evidence=evidence,
         how_to_cure=cure_from_defect(defect),

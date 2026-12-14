@@ -369,7 +369,7 @@ def test_defect_response_schema_has_no_bounding_boxes() -> None:
     dumped = str(schema)
     defs = schema.get("$defs") or schema.get("definitions") or {}
     properties = (defs.get("EvidenceRef") or {}).get("properties") or {}
-    assert set(properties) == {"chunk_id", "page", "quote", "operand_id"}
+    assert set(properties) == {"chunk_id", "page", "quote", "operand_id", "value"}
     assert "bounding_boxes" not in properties
     assert "FindingEvidence" not in dumped
     assert "BoundingBox" not in dumped
@@ -404,6 +404,7 @@ def test_apply_evidence_pages_still_snaps_page_from_chunk() -> None:
         "page": 2,
         "quote": "ADVOCATE'S CHECK LIST",
         "operand_id": None,
+        "value": None,
     }
 
 
@@ -1108,7 +1109,9 @@ def test_unmatched_party_row_does_not_box_a_later_versus() -> None:
     assert status == "page_only"
 
 
-def _reading_order(lines: list[tuple[float, list[tuple[str, float, float]]]]) -> list[dict]:
+def _reading_order(
+    lines: list[tuple[float, list[tuple[str, float, float]]]],
+) -> list[dict]:
     words: list[dict] = []
     for y, items in lines:
         for text, x, width in items:
@@ -1116,9 +1119,7 @@ def _reading_order(lines: list[tuple[float, list[tuple[str, float, float]]]]) ->
     return words
 
 
-_PAWAN_LINES = (
-    "1.Col. Pawan Kumar\nGopinath Sharma, s/o\nGopinath Sharma,\nIndian Jew"
-)
+_PAWAN_LINES = "1.Col. Pawan Kumar\nGopinath Sharma, s/o\nGopinath Sharma,\nIndian Jew"
 
 
 def _interrupted_party_layout() -> dict:
@@ -1155,7 +1156,10 @@ def _interrupted_party_layout() -> dict:
                         ("role", 0.50, 0.06),
                     ],
                 ),
-                (0.39, [("Indian", 0.06, 0.07), ("Jew", 0.14, 0.05), ("role", 0.50, 0.06)]),
+                (
+                    0.39,
+                    [("Indian", 0.06, 0.07), ("Jew", 0.14, 0.05), ("role", 0.50, 0.06)],
+                ),
             ]
         )
     )
@@ -1324,16 +1328,70 @@ def test_a_long_quote_stays_on_its_paragraph_not_a_later_echo() -> None:
         "instructions."
     )
     paragraph = [
-        "That", "I", "further", "contents", "and", "List", "from", "Page", "B", "H",
-        "Petition", "from", "13-23", "Payer", "on", "21", "other", "has", "been",
-        "thoroughly", "read", "by", "me", "and", "understood", "by", "me", "and",
-        "I", "declare", "that", "this", "SLP", "being", "filed", "on", "my",
+        "That",
+        "I",
+        "further",
+        "contents",
+        "and",
+        "List",
+        "from",
+        "Page",
+        "B",
+        "H",
+        "Petition",
+        "from",
+        "13-23",
+        "Payer",
+        "on",
+        "21",
+        "other",
+        "has",
+        "been",
+        "thoroughly",
+        "read",
+        "by",
+        "me",
+        "and",
+        "understood",
+        "by",
+        "me",
+        "and",
+        "I",
+        "declare",
+        "that",
+        "this",
+        "SLP",
+        "being",
+        "filed",
+        "on",
+        "my",
         "instructions.",
     ]
     verification = [
-        "Verified", "at", "New", "Delhi", "that", "the", "contents", "of", "my",
-        "above", "affidavit", "are", "true", "and", "correct", "to", "my",
-        "knowledge", "and", "nothing", "material", "has", "been", "concealed",
+        "Verified",
+        "at",
+        "New",
+        "Delhi",
+        "that",
+        "the",
+        "contents",
+        "of",
+        "my",
+        "above",
+        "affidavit",
+        "are",
+        "true",
+        "and",
+        "correct",
+        "to",
+        "my",
+        "knowledge",
+        "and",
+        "nothing",
+        "material",
+        "has",
+        "been",
+        "concealed",
         "therein.",
     ]
     words = [
@@ -1463,9 +1521,7 @@ def test_a_scan_page_does_not_receive_pdf_words() -> None:
     assert merged[1]["words"] == []
 
 
-_FILING_PDF = (
-    "/Users/laptopbazaar/Documents/Petition_Folder/Defect File _001.pdf"
-)
+_FILING_PDF = "/Users/laptopbazaar/Documents/Petition_Folder/Defect File _001.pdf"
 
 _NOTE_SHEET_QUOTE = (
     "S.No.: 7.\n"
@@ -1533,4 +1589,3 @@ def test_petition_name_boxes_come_from_the_pdf_text_layer() -> None:
     assert jew
     assert first[0]["x"] < 0.15
     assert all(box["x"] < 0.40 for box in boxes)
-

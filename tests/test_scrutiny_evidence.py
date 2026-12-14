@@ -1577,7 +1577,7 @@ def test_conflict_review_reason_states_the_fact_not_the_mark_label() -> None:
 
     assert review_reason_for_response(response) == (
         'The "Dated" line is blank. The conflicting readings have not been '
-        'identified precisely; confirm the disputed field on the original page.'
+        "identified precisely; confirm the disputed field on the original page."
     )
 
 
@@ -4486,7 +4486,7 @@ def test_reasoning_uses_published_specific_blocker_not_generic_model_text() -> N
     assert "What was checked:" in reasoning
     assert "What was found:" in reasoning
     assert "Why review is required:" in reasoning
-    assert "Next step:" in reasoning
+    assert "Next step:" not in reasoning
 
 
 def test_review_reason_translates_internal_visual_target_language() -> None:
@@ -4615,7 +4615,7 @@ def test_defect_reasoning_includes_plain_correction_step() -> None:
 
     reasoning = compose_reasoning(defect, response, evidence=response.evidence)
 
-    assert "Next step:" in reasoning
+    assert "Next step:" not in reasoning
     assert "date of execution or signing" in reasoning
     assert "Option for Jubeex" not in reasoning
 

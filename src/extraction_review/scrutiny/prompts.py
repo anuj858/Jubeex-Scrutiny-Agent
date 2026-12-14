@@ -69,7 +69,10 @@ Decide exactly one defect. Return one status:
 incorrect, inconsistent, or incomplete value. OCR silence or a failed semantic \
 search is not proof of absence. Physical layout properties such \
 as paper size, margins, duplex printing, font size, and spacing require \
-actual layout or visual evidence; do not infer them from OCR silence
+actual layout or visual evidence; do not infer them from OCR silence. A PDF \
+page image cannot establish whether the eventual physical filing is printed \
+on one side. Keep an unverified printing property separate from legibility; \
+never describe a page as illegible without an observed readability problem
 - compliant: the excerpts show the required material is present and complete
 - not_applicable: this defect does not apply to this filing
 - needs_review: the excerpts conflict, the wording is legally ambiguous, an \
@@ -104,6 +107,11 @@ must name an obligation explicitly stated in this row's Requirement, Note for \
 AI, or configured comparison. A document-presence check does not authorize \
 additional comparisons of document numbers, names, or dates. Keep other \
 checks' omissions out of this row's elements and conclusion.
+Do not reject semantically equivalent declarations merely because their wording \
+differs. For party names, first normalise case, punctuation, honorifics and \
+word spacing; spacing alone (for example Pawan Kumar versus Pawankumar) does \
+not prove a different party. Compare the complete names and descriptions, \
+not a truncated heading or an excerpt boundary.
 When comparison is required, compare the same semantic field on both sides. \
 Quote each field label with its value. A serial number, FIR number, case \
 number, and Charge Sheet number are different fields; unequal numbers alone \
@@ -1404,90 +1412,6 @@ def _finish(text: str) -> str:
     return cleaned
 
 
-def _review_next_step(response: Any, blocker: str, part: str) -> str:
-    """Return one practical instruction for an AOR or filing clerk."""
-    combined = " ".join(
-        str(value or "")
-        for value in (
-            blocker,
-            getattr(response, "gap_detail", ""),
-            getattr(response, "gap", ""),
-        )
-    ).casefold()
-    document = _with_definite_article(part) if part else "The relevant document"
-    if "pdf image could not be inspected" in combined:
-        return (
-            "Next step: retry inspection of the document pages identified above; "
-            "if they remain unavailable, verify those pages in the original PDF."
-        )
-    if any(
-        word in combined
-        for word in ("visual", "pdf page", "visible mark", "unreadable", "illegible")
-    ):
-        return (
-            "Next step: inspect the original PDF page and confirm the relevant "
-            "text, signature, seal, date or formatting."
-        )
-    if any(
-        word in combined
-        for word in ("compare", "comparison", "match", "specified document")
-    ):
-        return (
-            "Next step: compare the cited values in their original documents and "
-            "confirm whether they match."
-        )
-    if any(word in combined for word in ("rule", "authority", "legal source")):
-        return (
-            "Next step: verify the applicable current rule or Registry direction "
-            "before treating this as a filing defect."
-        )
-    if any(
-        word in combined
-        for word in (
-            "not available",
-            "missing",
-            "could not be verified",
-            "not verified",
-        )
-    ):
-        return (
-            f"Next step: check {document} and supply or confirm the missing page, "
-            "field or value."
-        )
-    return (
-        f"Next step: check {document} and confirm the unresolved point before "
-        "finalising the filing."
-    )
-
-
-def _defect_next_step(response: Any, part: str) -> str:
-    """Describe the correction without exposing product workflow language."""
-    names = [
-        _unlabel_element_name(_element_name(item))
-        for item in _element_bits(response)
-        if _element_state(item) in {"missing", "incomplete"}
-        and _unlabel_element_name(_element_name(item))
-    ]
-    target = _english_list(names[:3]) if names else "the identified defect"
-    document = _with_definite_article(part) if part else "the relevant document"
-    if re.search(r"\b(?:COD|condonation)\b", target, re.IGNORECASE):
-        action = (
-            "Next step: attach an application for condonation of the calculated delay."
-        )
-        if "office report" in target.casefold():
-            action += " Complete the separately identified Office Report on Limitation fields."
-        return action
-    if "impugned order" in part.casefold():
-        return (
-            "Next step: address the missing requirement in the accompanying filing "
-            "documents or application. Do not alter the judicial order."
-        )
-    return (
-        f"Next step: correct {target} in {document}, then review and upload the "
-        "completed document."
-    )
-
-
 def _comparison_value_lines(defect: Any, response: Any) -> list[str]:
     """Render grounded configured operands with their filing provenance."""
     config = getattr(defect, "evaluation_config", None)
@@ -1514,7 +1438,9 @@ def _comparison_value_lines(defect: Any, response: Any) -> list[str]:
         operand = operands[operand_id]
         field = str(operand.get("field") or operand_id).replace("_", " ").strip()
         source = str(operand.get("source_document") or "filing").strip()
-        lines.append(f"{field} from {source}: “{quote[:180]}”")
+        # Truncating the first 180 characters often displayed only the court
+        # heading, hiding the actual party name/date which was compared.
+        lines.append(f"{field} from {source}: “{quote}”")
     return lines
 
 
@@ -1542,6 +1468,7 @@ def compose_reasoning(
     layout: dict[int, dict[str, Any]] | None = None,
     evidence: list[Any] | None = None,
     review_reason: str | None = None,
+    coverage: Any = None,
 ) -> str:
     """Lawyer-style paragraph. Page numbers are the document's own pages."""
     raw_observed = str(getattr(response, "observed", "") or "")
@@ -1566,10 +1493,20 @@ def compose_reasoning(
         part, sent_pages = _primary_part(defect, cited)
     pages = sent_pages
     full = _fully_reviewed(layout, part, chunks)
+    # Public reasoning identifies decisive sources; the complete page inventory
+    # stays in coverage diagnostics. Retrieved page ids are not proof that their
+    # text survived the prompt budget or that their images were inspected.
+    groups = cited if cited and "the document" not in cited else sent
+    inspection_complete = coverage is None or (
+        bool(getattr(coverage, "scope_complete", False))
+        and not bool(getattr(coverage, "prompt_truncated", False))
+    )
     inspected = "; ".join(
-        _inspected(label, numbers, full=_fully_reviewed(layout, label, chunks))
-        for label, numbers in sent.items()
-    ) or _inspected(part, pages, full=full)
+        _inspected(label, numbers[:3], full=False)
+        for label, numbers in list(groups.items())[:3]
+    ) or _inspected(part, pages[:3], full=False)
+    if not inspection_complete:
+        inspected += "; the complete required text has not yet been evaluated"
 
     precise_review_reason = _clean_model_text(
         str(review_reason or getattr(response, "review_reason", "") or ""), defect
@@ -1582,7 +1519,6 @@ def compose_reasoning(
         if facts and blocker.casefold() not in facts.casefold():
             blocks.append(f"What was found: {facts}")
         blocks.append(f"Why review is required: {blocker}")
-        blocks.append(_review_next_step(response, blocker, part))
         return _finish_reasoning_blocks(blocks)
 
     if gap == "part_not_in_excerpts":
@@ -1672,6 +1608,7 @@ def compose_reasoning(
         return _finish_reasoning_blocks(
             [
                 place,
+                observed if element_lines else "",
                 middle,
                 "\n".join(element_lines),
                 (
@@ -1684,7 +1621,6 @@ def compose_reasoning(
                     else ""
                 ),
                 f"Accordingly, {closing}",
-                _defect_next_step(response, part),
             ]
         )
 
@@ -1891,7 +1827,10 @@ def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
                 )
             lines.append(
                 "For every comparison quotation, set evidence.operand_id to the exact "
-                "operand id above. Never bind an unrelated date, number or mark. "
+                "operand id above. Also set evidence.value to the complete literal field "
+                "value copied from that quotation; do not use only the first part of a name "
+                "or a heading. Use null for computed or composite values that are not a "
+                "single literal span. Never bind an unrelated date, number or mark. "
                 f"Normalize as {comparison.get('normalization', 'normalized_text')} and "
                 f"apply {comparison.get('operator', 'equals')}."
             )
@@ -2289,7 +2228,7 @@ def build_defect_prompt(
             (
                 f'Return JSON with check_id "{defect.check_id}", status, '
                 "confidence, summary, observed, elements, gap, gap_detail, review_reason, "
-                "conclusion, evidence, and evidence_request. "
+                "conclusion, comparison_result, evidence, and evidence_request. "
                 "summary is one plain sentence naming the exact failed or satisfied "
                 "element in this filing and this defect only — do not copy the Standard "
                 "paragraph. observed is one or two sentences on what this filing "
@@ -2304,14 +2243,15 @@ def build_defect_prompt(
                 "obscures the value, or the available material genuinely cannot show "
                 "which reading is correct. "
                 "review_reason is empty unless status is needs_review. For needs_review, "
-                "write one short sentence of no more than 20 words stating only the "
+                "write one short sentence of no more than 50 words stating only the "
                 "core reason a Defect or Compliant decision cannot be made. Name the "
-                "uncertain fact itself, such as a blank date or a missing rule. Do "
+                "uncertain field, its document and any known page. A visibly blank "
+                "mandatory date is a defect; distinguish it from an unreadable date. Do "
                 "not return only a document name, party role, or mark label. Do not "
                 "restate what the document contains, do not explain the decision "
                 "rule, and do not say what to check; reasoning already carries that "
-                "detail. Example: 'The current applicable Rule or Registry direction "
-                "is not provided to establish which details are required.' Do not use "
+                "detail. Example: 'The execution date in the Vakalatnama on page 2 is "
+                "obscured by the seal and cannot be read.' Do not use "
                 "generic wording such as 'insufficient evidence' or mention OCR, "
                 "chunks, excerpts, retrieval, prompts, confidence gates, or other "
                 "internal system terms. "
@@ -2320,7 +2260,8 @@ def build_defect_prompt(
                 "page numbers, location_source, SCI_CHECKLIST, handbook PDF pages, "
                 "or check_id in observed or conclusion. "
                 "evidence is a list of one or more non-overlapping items (maximum six), "
-                "{chunk_id, quote}. chunk_id MUST be copied exactly from "
+                "{chunk_id, quote, operand_id, value}. Use null operand_id and value "
+                "for non-comparison evidence. chunk_id MUST be copied exactly from "
                 "the excerpt label (“[c1 | Main Petition, page 1]” → c1) and is "
                 "not shown to the user. "
                 "Quote each decisive passage in the document parts this task inspects. "

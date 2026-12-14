@@ -111,7 +111,10 @@ def _needs_page_date(text: str) -> bool:
             window = words[max(0, index - 8) : index + 9]
             if any(item in _DATE_ROLE_WORDS for item in window):
                 return True
-            if any(item in {"state", "states", "stated"} for item in words[max(0, index - 3) : index]):
+            if any(
+                item in {"state", "states", "stated"}
+                for item in words[max(0, index - 3) : index]
+            ):
                 return True
     return False
 
@@ -124,7 +127,24 @@ def defect_needs_ink(defect: Defect) -> bool:
     Generic Need Review boilerplate is intentionally excluded because only the
     defect title and requirement are examined here.
     """
-    text = _LANDMARK_RE.sub(" ", f"{defect.defect or ''}\n{defect.requirement or ''}")
+    config = getattr(defect, "evaluation_config", None)
+    modes = (
+        {str(mode).strip().lower() for mode in (config or {}).get("modes") or []}
+        if isinstance(config, dict)
+        else set()
+    )
+    if "visual" in modes:
+        return True
+    if "standard" in modes:
+        return False
+    sections = re.findall(
+        r"(?ms)^(TEST|EVIDENCE|GUARDRAILS)\s*$\n(.*?)(?=^[A-Z][A-Z ]+\s*$\n|\Z)",
+        str(defect.ai_note or ""),
+    )
+    substantive = " ".join(body for _name, body in sections)
+    text = _LANDMARK_RE.sub(
+        " ", f"{defect.defect or ''}\n{defect.requirement or ''}\n{substantive}"
+    )
     return bool(
         _INK_RE.search(text) or _RENDERED_PAGE_RE.search(text) or _needs_page_date(text)
     )
@@ -195,6 +215,7 @@ def _with_file(
         document_type=page.document_type,
         file_id=file_id or page.file_id,
         file_url=file_url or page.file_url,
+        text=page.text,
     )
 
 
@@ -204,7 +225,9 @@ def visual_targets_for_plans(plans: Sequence[DefectImagePlan]) -> list[Any]:
 
     by_page: dict[int, VisualPageTarget] = {}
     for plan in plans:
-        for page in plan.pages:
+        # Four images is a request size, not a limit on total evidence.
+        # The detector already batches and bounds concurrent render requests.
+        for page in (*plan.pages, *plan.leftover_pages):
             current = by_page.get(page.page)
             if current is None:
                 by_page[page.page] = VisualPageTarget(
@@ -250,16 +273,24 @@ def _plan_one(
             continue
         selector = selector_for_document(label)
         for group in _groups_for_part(label, sources):
-            picked = _selected_for_document(
-                group, selector=selector, markdown=markdown
+            wording = f"{defect.defect} {defect.requirement}"
+            exhaustive_visual = bool(
+                re.search(
+                    r"\b(?:legib\w*|readab\w*|pagination|paginated|page numbers?|margins?|paper size|font size|spacing)\b",
+                    wording,
+                    re.IGNORECASE,
+                )
+            )
+            picked = (
+                [(source, 100) for source in group]
+                if exhaustive_visual
+                else _selected_for_document(group, selector=selector, markdown=markdown)
             )
             for source, priority in picked:
                 if source.page in seen:
                     continue
                 seen.add(source.page)
-                chosen.append(
-                    (priority, _image_page(source, label, markdown))
-                )
+                chosen.append((priority, _image_page(source, label, markdown)))
             # A signature, seal, or execution date is on the closing page.
             # Keep that page even when the selector prefers the first page.
             closing = max(group, key=lambda source: (source.local_page, source.page))
@@ -347,7 +378,9 @@ def _markdown_from_layout(
                 token = str(word.get("t") or word.get("text") or "").strip()
                 if token:
                     pieces.append(token)
-        text[global_page] = " ".join(pieces)
+        text[global_page] = str(
+            page.get("markdown") or page.get("text") or " ".join(pieces)
+        )
     return text
 
 
