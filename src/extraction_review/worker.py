@@ -33,6 +33,8 @@ from .queue import (
 from .s3_artifacts import set_job_context
 from .scrutiny_workflow import ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
+from .split_weave import SplitWeaveEvent
+from .split_weave import workflow as split_weave_workflow
 from .translation.workflow import TranslationEvent
 from .translation.workflow import workflow as translation_workflow
 
@@ -133,6 +135,8 @@ def _job_from_message(message: dict[str, Any]) -> JobState:
         job_kind = "annexure_index"
     elif kind == "translation":
         job_kind = "translation"
+    elif kind == "split_weave":
+        job_kind = "split_weave"
     else:
         job_kind = "process_file"
     job = JobState(
@@ -145,7 +149,13 @@ def _job_from_message(message: dict[str, Any]) -> JobState:
     job.callback_url = message.get("callback_url")
     job.event_id = str(message.get("event_id") or uuid.uuid4())
     callback_kind = str(message.get("callback_kind") or "").strip()
-    if callback_kind in {"scrutiny", "process_file", "annexure_index", "translation"}:
+    if callback_kind in {
+        "scrutiny",
+        "process_file",
+        "annexure_index",
+        "translation",
+        "split_weave",
+    }:
         job.callback_kind = callback_kind  # type: ignore[assignment]
     prior = load_job_status(job_id)
     if prior:
@@ -202,6 +212,7 @@ async def process_message(message: dict[str, Any]) -> None:
         "scrutiny",
         "annexure_index",
         "translation",
+        "split_weave",
     }:
         raise ValueError(f"Unsupported SQS job kind: {message.get('kind')!r}")
     # Terminal replays need the lease too. Otherwise two redeliveries can send
@@ -276,6 +287,8 @@ async def _process_claimed_message(message: dict[str, Any], lease: JobLease) -> 
         handler = annexure_index_workflow.run(start_event=AnnexureIndexEvent(**event))
     elif job.kind == "translation":
         handler = translation_workflow.run(start_event=TranslationEvent(**event))
+    elif job.kind == "split_weave":
+        handler = split_weave_workflow.run(start_event=SplitWeaveEvent(**event))
     else:
         handler = process_file_workflow.run(start_event=FileEvent(**event))
     stop_heartbeat = asyncio.Event()

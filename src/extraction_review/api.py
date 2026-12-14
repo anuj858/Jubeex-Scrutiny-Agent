@@ -58,6 +58,8 @@ from .scrutiny.rules import normalize_completed_checks, special_categories_for_c
 from .scrutiny_workflow import ScrutinyAfterIndexError, ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
 from .split_upload import ui_catalog
+from .split_weave import SplitWeaveEvent
+from .split_weave import workflow as split_weave_workflow
 from .translation.models import TranslationIn
 from .translation.workflow import TranslationEvent
 from .translation.workflow import workflow as translation_workflow
@@ -68,7 +70,9 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 silence_http_client_request_logs()
 
-JobKind = Literal["process_file", "scrutiny", "annexure_index", "translation"]
+JobKind = Literal[
+    "process_file", "scrutiny", "annexure_index", "translation", "split_weave"
+]
 JobStatus = Literal["running", "completed", "failed"]
 ReviewStatus = Literal["pending_review", "approved", "rejected"]
 
@@ -904,6 +908,45 @@ def _accept_process_file(
     return JobAccepted(job_id=job_id, poll_url=f"/v1/jobs/{job_id}")
 
 
+async def _start_split_weave(job: JobState, event: SplitWeaveEvent) -> None:
+    set_job_context(job.job_id, job.organization_id, job.workspace_id)
+    handler = split_weave_workflow.run(start_event=event)
+    await _run_workflow(job, handler)
+
+
+def _accept_split_weave(
+    event: SplitWeaveEvent,
+    *,
+    callback_url: str | None,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    job_id = str(uuid.uuid4())
+    job = JobState(
+        job_id=job_id,
+        kind="split_weave",
+        organization_id=event.organization_id,
+        workspace_id=event.workspace_id,
+        user_id=event.user_id,
+    )
+    job.callback_url = callback_url
+    JOBS[job_id] = job
+    _persist_accepted_job(job)
+    if sqs_enabled():
+        enqueue_job(
+            {
+                "job_id": job_id,
+                "kind": "split_weave",
+                "callback_kind": job.callback_kind,
+                "event_id": job.event_id,
+                "callback_url": job.callback_url,
+                "event": event.model_dump(exclude_none=True),
+            }
+        )
+    else:
+        background_tasks.add_task(_start_split_weave, job, event)
+    return JobAccepted(job_id=job_id, poll_url=f"/v1/jobs/{job_id}")
+
+
 async def _start_translation(job: JobState, event: TranslationEvent) -> None:
     set_job_context(job.job_id, job.organization_id, job.workspace_id)
     handler = translation_workflow.run(start_event=event)
@@ -1111,6 +1154,28 @@ async def split_petition_v2(
     event = _file_event_http(payload)
     return _accept_process_file(
         event,
+        callback_url=body.callback_url,
+        background_tasks=background_tasks,
+    )
+
+
+@app.post(
+    "/v1/filings/split-weave",
+    response_model=JobAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["filings"],
+    dependencies=[Depends(require_api_key)],
+)
+async def split_weave(
+    body: SplitWeaveEvent,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    """Split each PDF into old, new, or uncategorized page ranges.
+
+    Every part repeats the request ``name`` and the pages of that PDF.
+    """
+    return _accept_split_weave(
+        body,
         callback_url=body.callback_url,
         background_tasks=background_tasks,
     )

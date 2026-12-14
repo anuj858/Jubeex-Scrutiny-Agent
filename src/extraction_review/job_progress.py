@@ -68,6 +68,12 @@ _TRANSLATION_RULES: list[tuple[int, str, tuple[str, ...]]] = [
     (85, "reflow", ("reflow",)),
 ]
 
+_WEAVE_RULES: list[tuple[int, str, tuple[str, ...]]] = [
+    (20, "read", ("reading the batch",)),
+    (60, "split", ("splitting the batch",)),
+    (96, "finalize", ("split weave ready",)),
+]
+
 _last_write_at: dict[str, float] = {}
 _WRITE_MIN_INTERVAL_S = 2.0
 
@@ -81,6 +87,8 @@ def progress_for_status(message: str, *, kind: str = "process_file") -> tuple[in
         rules = _ANNEXURE_INDEX_RULES
     elif kind == "translation":
         rules = _TRANSLATION_RULES
+    elif kind == "split_weave":
+        rules = _WEAVE_RULES
     else:
         rules = _PROCESS_RULES
     best_pct = 5
