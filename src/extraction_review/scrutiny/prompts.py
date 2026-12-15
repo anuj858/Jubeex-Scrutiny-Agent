@@ -27,6 +27,7 @@ from ..document_parts import (
 )
 from ..layout_index import page_entry
 from ..parsed_document import attach_side_cells
+from .citations import citation_id
 from .rules import (
     Catalogue,
     Defect,
@@ -34,6 +35,7 @@ from .rules import (
     normalize_filing_type,
     split_main_categories,
 )
+from .source_inventories import format_index_inventory
 
 MAX_EVIDENCE_CHARS = 60_000
 
@@ -169,6 +171,11 @@ exact missing or satisfied element (for example endorsement wording versus the \
 Advocate-on-Record's accepting signature). Do not claim a visible phrase, \
 signature, date, paragraph, or document is missing when the quoted excerpt \
 shows it; explain what remains deficient instead.
+For Filing Memo/Index presence, classify the actual document by its purpose and \
+contents, not an exact heading. A page headed INDEX can be a filing index when \
+it identifies this matter, inventories the papers/copies/court fees being filed, \
+and carries filing details or a Filed by endorsement. The master paper-book \
+index or a reference to a filing memo alone does not establish its presence.
 14. Treat visible stamps, handwritten dates, signatures, seals, folios and \
 equivalent wording as evidence. A completed page-image assessment outranks OCR \
 silence or garbling. Use needs_review only when the rendered region itself is \
@@ -287,15 +294,17 @@ def _format_evidence(
     blocks: list[str] = []
     budget = MAX_EVIDENCE_CHARS
     truncated = 0
-    excerpt_n = start_index
+    del start_index  # Labels are source-bound, not request-relative counters.
 
     for chunk in chunks:
         kind = chunk.get("chunk_kind")
         page = chunk.get("page")
+        text = attach_side_cells(str(chunk.get("text") or ""))
+        chunk["text"] = text
         label = ""
         if kind != "summary" and page is not None:
-            excerpt_n += 1
-            label = f"c{excerpt_n}"
+            label = citation_id(chunk)
+            chunk["source_excerpt_id"] = label
         if kind == "summary":
             header = "[Filing summary — derived from the extracted record]"
         elif page is not None:
@@ -335,13 +344,8 @@ def _format_evidence(
         else:
             header = "[Document excerpt]"
 
-        text = attach_side_cells(str(chunk.get("text") or ""))
-        if text != (chunk.get("text") or ""):
-            chunk["text"] = text
         block = f"{header}\n{text}"
         if len(block) > budget:
-            if label:
-                excerpt_n -= 1
             truncated += 1
             continue
         if label:
@@ -354,6 +358,9 @@ def _format_evidence(
             f"[{truncated} further excerpt(s) omitted because the evidence budget "
             f"was reached. Treat coverage as incomplete.]"
         )
+    inventory = format_index_inventory([c for c in chunks if c.get("excerpt_id")], max_chars=budget)
+    if inventory:
+        blocks.append(inventory)
     return "\n\n".join(blocks)
 
 
@@ -383,6 +390,68 @@ def _format_visual_observations(
         return "No stored visual observations are available."
     targets = catalogue_inspect_parts(defect)
     lines: list[str] = []
+    quality = [item for item in visual_index.get("quality_assessments") or [] if isinstance(item, dict) and (not targets or _visual_part_matches(str(item.get("document_type") or ""), targets))]
+    if quality:
+        readable = sum(item.get("readable") is True for item in quality)
+        lines.append(
+            f"- Stored page-image assessments: {len(quality)} pages inspected; {readable} readable. "
+            "Readability does not by itself establish physical paper size, required margins or one-sided printing. Do not describe inspected images as unavailable."
+        )
+    if re.search(r"\bmust be marked\b|\bmarked\s+[PA][-–]1", check_requirement(defect), re.IGNORECASE):
+        marks = [item for item in quality if isinstance(item.get("annexure_mark"), dict)]
+        if marks:
+            lines.append("- Individual first-page Annexure marking assessments (separate from Index references):")
+            lines.extend(
+                f"  physical page {item['page']}: {item['annexure_mark'].get('state')}; literal mark {item['annexure_mark'].get('visible_text')!r}; confidence {item['annexure_mark'].get('confidence')}"
+                for item in marks
+            )
+    pagination = [
+        item
+        for item in visual_index.get("quality_assessments") or []
+        if isinstance(item, dict)
+        and isinstance(item.get("pagination"), dict)
+        and (
+            not targets
+            or _visual_part_matches(str(item.get("document_type") or ""), targets)
+        )
+    ]
+    if not re.search(
+        r"\b(?:page numbers?|paginated|pagination)\b",
+        check_requirement(defect),
+        re.IGNORECASE,
+    ):
+        pagination = []
+    if pagination:
+        present = sum(
+            bool(
+                item.get("readable") is True
+                and item["pagination"].get("state") == "present"
+                and item["pagination"].get("number_kind") == "filing"
+                and item["pagination"].get("number")
+                and item["pagination"].get("bbox")
+                and isinstance(item["pagination"].get("confidence"), (int, float))
+                and item["pagination"]["confidence"] >= 0.85
+            )
+            for item in pagination
+        )
+        absent = [
+            item["page"]
+            for item in pagination
+            if item["pagination"].get("state") == "absent"
+        ]
+        lines.append(
+            f"- Page-number assessments: {len(pagination)} pages assessed; "
+            f"{present} with filing numbers; {len(absent)} reported absent. "
+            "This inventory is separate from the limited displayed quotations."
+        )
+        for item in pagination:
+            if item["pagination"].get("state") == "present":
+                continue
+            lines.append(
+                f"- Physical page {item['page']}: pagination {item['pagination']}"
+            )
+            if len(lines) >= 12:
+                break
     for item in visual_index.get("field_assessments") or []:
         if not isinstance(item, dict):
             continue

@@ -1,5 +1,7 @@
 """Layout index: sidecar compacting, page remap, quote-to-line boxes."""
 
+import re
+
 import pytest
 
 from extraction_review.layout_index import (
@@ -277,7 +279,7 @@ def test_excerpts_use_the_document_page_not_the_stitched_page() -> None:
         ],
         layout={34: {"document_part": "Affidavit", "local_page": 2}},
     )
-    assert "[c1 | Affidavit, page 2]" in text
+    assert re.search(r"\[c\d+ \| Affidavit, page 2\]", text)
     assert "Page 34" not in text
 
 
@@ -358,10 +360,10 @@ def test_excerpts_are_labeled_with_short_chunk_ids() -> None:
         },
     ]
     text = _format_evidence(chunks)
-    assert "[c1 | Annexure P-4, page 14]" in text
-    assert "[c2 | Annexure P-4, page 15]" in text
-    assert chunks[0]["excerpt_id"] == "c1"
-    assert chunks[1]["excerpt_id"] == "c2"
+    assert f"[{chunks[0]['excerpt_id']} | Annexure P-4, page 14]" in text
+    assert f"[{chunks[1]['excerpt_id']} | Annexure P-4, page 15]" in text
+    assert re.fullmatch(r"c\d+", chunks[0]["excerpt_id"])
+    assert chunks[0]["excerpt_id"] != chunks[1]["excerpt_id"]
 
 
 def test_defect_response_schema_has_no_bounding_boxes() -> None:
@@ -394,6 +396,7 @@ def test_apply_evidence_pages_still_snaps_page_from_chunk() -> None:
                 "page": 2,
                 "document_part": "Advocate's Checklist",
                 "text": "ADVOCATE'S CHECK LIST yes no",
+                "excerpt_id": "c1",
             }
         ],
     )
@@ -705,7 +708,7 @@ def test_page_without_word_boxes_keeps_document_page() -> None:
                 "chunk_kind": "page",
                 "page": 14,
                 "document_part": "Annexure P-4",
-                "text": "pinecone text that does not contain the quote",
+                "text": "a sentence the page never boxed",
             }
         ],
     )

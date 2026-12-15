@@ -385,13 +385,13 @@ def _markdown_from_layout(
 
 
 def _part_matches(catalogue_name: str, labels: tuple[str, ...]) -> bool:
-    wanted = catalogue_name.casefold()
-    family = family_split_name(catalogue_name).casefold()
-    for label in labels:
-        if label.casefold() == wanted:
-            return True
-        if family_split_name(label).casefold() == family:
-            return True
+    for wanted in parts_on_page(catalogue_name):
+        family = family_split_name(wanted).casefold()
+        for label in parts_on_page(labels):
+            if label.casefold() == wanted.casefold():
+                return True
+            if family_split_name(label).casefold() == family:
+                return True
     return False
 
 

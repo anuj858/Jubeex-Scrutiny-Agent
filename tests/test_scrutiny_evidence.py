@@ -1778,8 +1778,8 @@ def test_comparison_operands_accept_each_configured_source() -> None:
             8: {"document_part": "Main Petition"},
         },
         [
-            {"excerpt_id": "c1", "document_part": "Impugned Order"},
-            {"excerpt_id": "c2", "document_part": "Main Petition"},
+            {"excerpt_id": "c1", "document_part": "Impugned Order", "page": 2, "text": "Order dated 01.01.2026"},
+            {"excerpt_id": "c2", "document_part": "Main Petition", "page": 8, "text": "Impugned order dated 01.01.2026"},
         ],
     )
 
@@ -1841,8 +1841,8 @@ def test_comparison_result_enforces_configured_outcome() -> None:
             2: {"document_part": "Affidavit"},
         },
         [
-            {"excerpt_id": "c1", "document_part": "Main Petition"},
-            {"excerpt_id": "c2", "document_part": "Affidavit"},
+            {"excerpt_id": "c1", "document_part": "Main Petition", "page": 1, "text": "SLP (C) 10/2026"},
+            {"excerpt_id": "c2", "document_part": "Affidavit", "page": 2, "text": "SLP (C) 11/2026"},
         ],
     )
 
@@ -2256,7 +2256,7 @@ def test_invented_evidence_page_becomes_null() -> None:
     assert grounded.evidence[0].quote == "something that was never retrieved"
 
 
-def test_evidence_keeps_retrieved_page_when_quote_ocr_differs() -> None:
+def test_unmatched_quote_is_not_grounded_by_a_retrieved_page_alone() -> None:
     chunks = [
         {
             "record_id": "aff1",
@@ -2280,7 +2280,7 @@ def test_evidence_keeps_retrieved_page_when_quote_ocr_differs() -> None:
         ],
     )
     grounded = apply_evidence_pages(response, chunks)
-    assert grounded.evidence[0].page == 26
+    assert grounded.evidence[0].page is None
 
 
 def test_filing_location_states_page_or_page_missing() -> None:
@@ -4727,12 +4727,24 @@ async def _run_followup(monkeypatch, first: DefectResponse, **kwargs: object):
     async def call(**call_kwargs: object) -> tuple[DefectResponse, LlmUsage]:
         calls.append(call_kwargs)
         label = str(call_kwargs["request_label"])
+        labels = re.findall(r"\[(c\d+)\s*\|", str(call_kwargs.get("user_prompt") or ""))
+        def bind_labels(response):
+            response = response.model_copy(deep=True)
+            request = response.evidence_request
+            if request is not None and request.anchor_chunk_id == "c1" and labels:
+                request.anchor_chunk_id = labels[0]
+            for ref in response.evidence:
+                if ref.chunk_id in {"c1", "c2"}:
+                    number = int(ref.chunk_id[1:]) - 1
+                    if number < len(labels):
+                        ref.chunk_id = labels[number]
+            return response
         if label.endswith(":context-followup"):
             second = kwargs.get("second")
             if not isinstance(second, DefectResponse):
                 raise AssertionError("second response was not provided")
-            return second, LlmUsage(calls=1)
-        return first, LlmUsage(calls=1)
+            return bind_labels(second), LlmUsage(calls=1)
+        return bind_labels(first), LlmUsage(calls=1)
 
     from extraction_review.scrutiny import context_followup
 
@@ -4857,7 +4869,10 @@ async def test_decided_and_confident_rows_are_not_called_twice(monkeypatch) -> N
     ]
     for first in decided:
         fetched.clear()
-        result, calls = await _run_followup(monkeypatch, first)
+        result, calls = await _run_followup(
+            monkeypatch, first,
+            layout={4: {"document_part": "Application", "text": _application_chunk()["text"]}},
+        )
         assert len(calls) == 1
         assert fetched == []
         if first.status in {"defect_found", "compliant"} and first.confidence >= 0.6:

@@ -2088,20 +2088,32 @@ def _strip_landmark_clauses(text: str) -> str:
 def _normalize_part_list(names: list[str] | None) -> list[str]:
     found: list[str] = []
     for raw in names or []:
-        part = normalize_part_name(str(raw or "").strip())
-        if part and part not in found:
-            found.append(part)
+        for part in parts_on_page(str(raw or "").strip()):
+            if part not in found:
+                found.append(part)
     return found
 
 
 def catalogue_inspect_parts(defect: Defect) -> list[str]:
-    """Explicit inspect_parts from the catalogue, if authored."""
-    return _normalize_part_list(getattr(defect, "inspect_parts", None))
+    """Configured inspection targets plus sources of required comparison operands."""
+    comparison = (getattr(defect, "evaluation_config", None) or {}).get("comparison") or {}
+    operands = comparison.get("operands") or []
+    return _normalize_part_list([
+        *(getattr(defect, "inspect_parts", None) or []),
+        *(str(item["source_document"]) for item in operands
+          if isinstance(item, dict) and item.get("source_document") and item.get("required", True)),
+    ])
 
 
 def catalogue_context_parts(defect: Defect) -> list[str]:
     """Explicit context_parts from the catalogue, if authored."""
-    return _normalize_part_list(getattr(defect, "context_parts", None))
+    parts = _normalize_part_list(getattr(defect, "context_parts", None))
+    profile = getattr(defect, "decision_profile", None)
+    if profile == "volume_cover_requirement":
+        parts = _normalize_part_list([*parts, "Index", "Cover Page"])
+    if re.search(r"\bpower[- ]of[- ]attorney\b", check_requirement(defect), re.IGNORECASE):
+        parts = _normalize_part_list([*parts, "PoA/BR"])
+    return parts
 
 
 def catalogue_exclude_parts(defect: Defect) -> list[str] | None:
@@ -2552,7 +2564,13 @@ def allows_index_evidence(defect: Defect) -> bool:
 
 def chunks_cover_part(chunks: list[dict[str, Any]], part: str) -> bool:
     pages = [c for c in chunks if c.get("chunk_kind") != "summary"]
-    return any(_part_match(c, [part]) for c in pages)
+    # A combined catalogue label and the same label on a filing page must
+    # resolve to the same components. Require every component for presence;
+    # retrieval, by contrast, may select a page containing either component.
+    required = parts_on_page(part)
+    return bool(required) and all(
+        any(_part_match(c, [component]) for c in pages) for component in required
+    )
 
 
 def missing_required_parts(defect: Defect, chunks: list[dict[str, Any]]) -> list[str]:
@@ -2740,7 +2758,7 @@ def _part_match(chunk: dict[str, Any], preferred: list[str]) -> bool:
     names = parts_on_page(chunk.get("document_part"))
     if not names or not preferred:
         return False
-    preferred_l = [p.lower() for p in preferred]
+    preferred_l = [name.lower() for p in preferred for name in parts_on_page(p)]
     return any(
         name.lower() == needle
         or needle in name.lower()

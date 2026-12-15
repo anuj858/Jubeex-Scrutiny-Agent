@@ -11,7 +11,7 @@ from .rules import check_requirement
 
 _VAGUE = re.compile(
     r"\b(?:the cited entr(?:y|ies)\s+(?:does|do|has|have|gives?|contains?|is|are|lacks?|omits?|fails?)\b|the (?:required )?element is (?:not shown|missing)|"
-    r"the fact needed to decide|at least one required element)\b",
+    r"the fact needed to decide|at least one required element|the document can be read in more than one way)\b",
     re.IGNORECASE,
 )
 _QUOTED = re.compile(r"[“\"]([^”\"\n]{2,160})[”\"]")
@@ -84,6 +84,8 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
         reasons.append(
             "Identify the actual party, signature block, provision or field; generic references do not explain a filing defect."
         )
+    if response.status == "needs_review" and response.gap == "ambiguous" and not str(response.review_reason or response.gap_detail or "").strip():
+        reasons.append("Name the exact unresolved requirement and the conflicting or unreadable source passage; an ambiguity label alone does not substantiate review.")
     if response.status == "defect_found":
         for element in response.elements:
             if element.state not in {"missing", "incomplete"}:

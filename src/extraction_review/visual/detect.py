@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
 from ..document_parts import family_split_name
 from ..llm import (
@@ -52,6 +53,8 @@ from .schema import (
     SUPPORTED_TYPES,
     TYPE_ALIASES,
     VISUAL_SCHEMA,
+    AnnexureMarkAssessment,
+    PaginationAssessment,
     VisualFieldAssessment,
     VisualMark,
     VisualPageTarget,
@@ -472,11 +475,43 @@ def parse_vision_quality(
         confidence = float(raw.get("confidence", 0.5))
     except (TypeError, ValueError):
         confidence = 0.5
+    pagination = None
+    annexure_mark = None
+    if isinstance(raw.get("annexure_mark"), dict):
+        try:
+            annexure_mark = AnnexureMarkAssessment.model_validate(raw["annexure_mark"])
+            annexure_mark.bbox = safe_normalized_bbox(annexure_mark.bbox) if annexure_mark.bbox else None
+            if annexure_mark.state == "present" and (not annexure_mark.visible_text.strip() or not annexure_mark.bbox):
+                annexure_mark.state = "uncertain"
+        except ValidationError:
+            annexure_mark = None
+    raw_pagination = raw.get("pagination")
+    if isinstance(raw_pagination, dict):
+        try:
+            pagination = PaginationAssessment.model_validate(raw_pagination)
+            if pagination.bbox is not None:
+                pagination.bbox = safe_normalized_bbox(pagination.bbox)
+            # A "present" result without a literal number and an image
+            # location is not affirmative evidence of filing pagination.
+            if pagination.state == "present" and (
+                not (pagination.number or "").strip() or pagination.bbox is None
+            ):
+                pagination.state = "uncertain"
+            if (
+                pagination.state == "absent"
+                and pagination.number_kind == "filing"
+                and pagination.number
+            ):
+                pagination.state = "uncertain"
+        except ValidationError:
+            pagination = None
     return VisualQualityAssessment(
         page=target.page,
         document_type=_document_type_for_page(target),
         readable=readable,
         issue=str(raw.get("issue") or "")[:300],
+        pagination=pagination,
+        annexure_mark=annexure_mark,
         confidence=max(0.0, min(1.0, confidence)),
         slot_id=target.slot_id,
         local_page=target.local_page,
@@ -754,7 +789,9 @@ async def analyze_page_images(
     references: Sequence[Any],
     model: str,
     http: httpx.AsyncClient,
-) -> tuple[dict[int, tuple[list[VisualMark], VisualQualityAssessment | None]], LlmUsage]:
+) -> tuple[
+    dict[int, tuple[list[VisualMark], VisualQualityAssessment | None]], LlmUsage
+]:
     """Inspect several pages in one synchronous OpenRouter request.
 
     This is deliberately different from OpenRouter's asynchronous Batch API:
@@ -835,9 +872,7 @@ async def analyze_page_images(
             raise LLMError(f"OpenRouter vision budget exhausted: {body_text[:300]}")
         raise LLMFatalError(f"OpenRouter 402 (billing): {body_text[:300]}")
     if response.status_code in (401, 403):
-        raise LLMFatalError(
-            f"OpenRouter {response.status_code}: {response.text[:300]}"
-        )
+        raise LLMFatalError(f"OpenRouter {response.status_code}: {response.text[:300]}")
     response.raise_for_status()
     body = response.json()
     if not isinstance(body, dict):
@@ -865,9 +900,7 @@ async def analyze_page_images(
         raise LLMError(
             f"Batched vision response omitted physical page(s) {missing}", usage=usage
         )
-    results: dict[
-        int, tuple[list[VisualMark], VisualQualityAssessment | None]
-    ] = {}
+    results: dict[int, tuple[list[VisualMark], VisualQualityAssessment | None]] = {}
     for target, _image in page_images:
         item = by_page[target.page]
         marks = parse_vision_elements(
@@ -910,9 +943,7 @@ async def _analyze_batch_with_fallback(
     combined = LlmUsage()
     last_error: Exception | None = None
     document_types = [
-        name
-        for target, _image in page_images
-        for name in target.document_types
+        name for target, _image in page_images for name in target.document_types
     ]
     selected_references = _references_for_target(references, document_types)
     for model in models:
@@ -1024,9 +1055,7 @@ class _PageVisionResult:
     usage: LlmUsage | None = None
 
 
-_DATE_FIELD = re.compile(
-    r"(?im)^\s*(?:dated|date)\s*[:\-]\s*(?P<value>[^\r\n]{0,60})$"
-)
+_DATE_FIELD = re.compile(r"(?im)^\s*(?:dated|date)\s*[:\-]\s*(?P<value>[^\r\n]{0,60})$")
 _DATE_VALUE = re.compile(
     r"\b(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
     r"\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"

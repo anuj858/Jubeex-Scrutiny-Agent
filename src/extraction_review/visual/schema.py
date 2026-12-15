@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-PROMPT_VERSION = "visual-v10-legally-relevant-evidence"
+PROMPT_VERSION = "visual-v12-annexure-inventory"
 VISUAL_SCHEMA = "visual_index_v1"
 VisualStatus = Literal["ok", "skipped", "error"]
 
@@ -134,6 +134,26 @@ class VisualFieldAssessment(BaseModel):
     local_page: int | None = None
 
 
+class PaginationAssessment(BaseModel):
+    """Complete-page assessment, separate from incidental ink detection."""
+
+    state: Literal["present", "absent", "unreadable", "uncertain"]
+    number: str | None = None
+    number_kind: Literal["filing", "original", "uncertain"] = "uncertain"
+    position: Literal["top", "bottom", "other", "unknown"] = "unknown"
+    bbox: dict[str, float] | None = None
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
+class AnnexureMarkAssessment(BaseModel):
+    state: Literal["present", "absent", "uncertain"]
+    visible_text: str = ""
+    bbox: dict[str, float] | None = None
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
 class VisualQualityAssessment(BaseModel):
     """Vision assessment of whether the page can be read reliably."""
 
@@ -141,6 +161,8 @@ class VisualQualityAssessment(BaseModel):
     document_type: str
     readable: bool
     issue: str = ""
+    pagination: PaginationAssessment | None = None
+    annexure_mark: AnnexureMarkAssessment | None = None
     confidence: float = 0.5
     slot_id: str | None = None
     local_page: int | None = None

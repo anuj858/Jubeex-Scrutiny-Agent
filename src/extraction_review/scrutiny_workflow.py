@@ -77,11 +77,12 @@ from .process_file import FILE_DOWNLOAD_TIMEOUT_S, _require_pdf_bytes
 from .remote_download import download_remote_pdf
 from .reranking import rerank_chunks_for_defect
 from .s3_artifacts import STEP_DEFECTS, download_json_object, upload_step_json
+from .scrutiny.annexure_inventory import apply_annexure_mark_policy
 from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
 )
-from .scrutiny.reasoning_quality import reasoning_repair_reasons, vague_failed_fields
+from .scrutiny.page_evidence import apply_page_evidence_policy, filing_index_pages
 from .scrutiny.prompts import (
     MAX_EVIDENCE_CHARS,
     build_defect_prompt,
@@ -91,6 +92,8 @@ from .scrutiny.prompts import (
     scrutiny_run_clock,
     stamp_scrutiny_date,
 )
+from .scrutiny.reasoning_quality import reasoning_repair_reasons, vague_failed_fields
+from .scrutiny.review_explanations import reconcile_review_explanation
 from .scrutiny.rules import (
     Catalogue,
     Defect,
@@ -144,9 +147,11 @@ from .scrutiny.schema import (
     missing_dependency_parts_in_layout,
     missing_document_finding,
     missing_parts_in_layout,
+    review_confidence_threshold,
     summarize,
     summarize_usage,
 )
+from .scrutiny.supporting_documents import apply_supporting_affidavit_policy
 from .split_upload import (
     PARSE_ARTIFACT_KEY_KEY,
     PARSE_ARTIFACT_URL_KEY,
@@ -339,7 +344,7 @@ class EvidenceWorkspace:
             dict.fromkeys(
                 [
                     *required_parts_for_defect(defect),
-                    *(getattr(defect, "context_parts", None) or []),
+                    *catalogue_context_parts(defect),
                 ]
             )
         )
@@ -422,7 +427,7 @@ class ScrutinyMicrobatcher:
     def _key(defect: Defect, model: str) -> tuple[str, ...]:
         parts = [
             *required_parts_for_defect(defect),
-            *(getattr(defect, "context_parts", None) or []),
+            *catalogue_context_parts(defect),
         ]
         visual = "visual" if _defect_requires_visual_evidence(defect) else "text"
         return (model, visual, *sorted(set(parts), key=str.casefold))
@@ -773,7 +778,7 @@ def _sanitize_response(
         )
     response.check_id = defect.check_id
     response = apply_catalogue_gap_policy(response)
-    response = apply_evidence_pages(response, chunks, defect)
+    response = apply_evidence_pages(response, chunks, defect, layout, visual_index)
     response = apply_presence_only_policy(defect, response, chunks, layout)
     response = apply_status_policy(response)
     response = apply_review_reason_consistency_policy(response)
@@ -804,7 +809,7 @@ def _retrieval_evidence_complete(
     strategy = retrieval_plan_for_defect(defect).strategy
 
     reviewed = {int(chunk["page"]) for chunk in chunks if chunk.get("page") is not None}
-    for part in required_parts_for_defect(defect):
+    for part in dict.fromkeys([*required_parts_for_defect(defect), *catalogue_context_parts(defect)]):
         part_pages = [
             page_number
             for page_number, page in sorted(layout.items())
@@ -1114,7 +1119,7 @@ def _complete_layout_chunks_for_defect(
             return summary + complete
     required = required_parts_for_defect(defect)
     evidence_parts = list(
-        dict.fromkeys([*required, *(getattr(defect, "context_parts", None) or [])])
+        dict.fromkeys([*required, *catalogue_context_parts(defect)])
     )
     if not evidence_parts:
         return chunks
@@ -1219,6 +1224,21 @@ def _prepare_defect_evaluation(
     # short-circuit retrieval or replace the filing outcome.  The operational
     # requirement, applicability, manifest and filing evidence determine the
     # result; source verification can be audited separately.
+    # A genuine filing inventory may have been classified as an Index or an
+    # Application. Make content-proven candidates available to this check
+    # without altering the stored split labels or the shared filing layout.
+    candidates = filing_index_pages(defect, layout, require_matter_match=False)
+    if candidates and layout:
+        layout = dict(layout)
+        for number in candidates:
+            page = dict(layout[number])
+            page["document_part"] = list(
+                dict.fromkeys(
+                    [*parts_on_page(page.get("document_part")), "Filing Memo"]
+                )
+            )
+            layout[number] = page
+        evidence_workspace = EvidenceWorkspace.from_layout(layout)
     presence_missing = missing_parts_in_layout(defect, layout)
     dependency_missing = missing_dependency_parts_in_layout(defect, layout)
     required_now = required_parts_for_defect(defect)
@@ -1301,7 +1321,7 @@ def _prepare_defect_evaluation(
         visual_required
         and _visual_evidence_complete(defect.check_id, check_visual_index)
     )
-    document_found = bool(chunks) and not missing_required_parts(defect, chunks)
+    document_found = any(c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks)
     prompt_truncated = _prompt_evidence_truncated(chunks)
     scope_complete = (
         _retrieval_evidence_complete(defect, chunks, layout) and not prompt_truncated
@@ -1461,8 +1481,7 @@ async def _finalize_defect_evaluation(
             update={
                 "chunks_reviewed": len(chunks),
                 "pages_reviewed": pages,
-                "document_found": bool(chunks)
-                and not missing_required_parts(defect, chunks),
+                "document_found": any(c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks),
                 "required_scope_found": follow_complete,
                 "scope_complete": follow_complete,
                 "prompt_truncated": follow_truncated,
@@ -1617,8 +1636,7 @@ async def _finalize_defect_evaluation(
                 update={
                     "chunks_reviewed": len(chunks),
                     "pages_reviewed": pages,
-                    "document_found": bool(chunks)
-                    and not missing_required_parts(defect, chunks),
+                    "document_found": any(c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks),
                     "required_scope_found": retry_complete,
                     "scope_complete": retry_complete,
                     "prompt_truncated": retry_truncated,
@@ -1690,6 +1708,11 @@ async def _finalize_defect_evaluation(
         complete_document_retried=complete_document_retried,
     )
 
+    response = apply_page_evidence_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
+    response = apply_annexure_mark_policy(defect, response, layout, chunks, check_visual_index)
+    response = apply_supporting_affidavit_policy(defect, response, layout, chunks, check_visual_index)
     repair_reasons = reasoning_repair_reasons(response, defect)
     if (
         repair_reasons
@@ -1716,6 +1739,9 @@ async def _finalize_defect_evaluation(
             "wording when the declaration has the required meaning. Do not change a result "
             "merely to make it different; preserve genuinely established defects and genuine "
             "uncertainty. Do not use Needs Review to avoid deciding readable evidence. "
+            "If review is still necessary, name the exact unresolved element, document and "
+            "page. Do not say page images are unavailable when stored visual inspection "
+            "completed; distinguish readability from paper dimensions, margins and print sidedness. "
             "Do not include Next step or corrective instructions in the explanation.\n"
             "Previous proposed result (untrusted, recheck it):\n"
             + response.model_dump_json()
@@ -1751,6 +1777,7 @@ async def _finalize_defect_evaluation(
             + " was not identified in the cited evidence; this proposed defect could not be substantiated."
         )
         response.status = "needs_review"
+        response.confidence = min(response.confidence, review_confidence_threshold() - 0.01)
         response.gap = "ambiguous"
         response.gap_detail = detail
         response.review_reason = detail
@@ -1758,6 +1785,9 @@ async def _finalize_defect_evaluation(
         response.summary = "The proposed finding does not identify its affected entry."
         response.conclusion = ""
 
+    response = reconcile_review_explanation(
+        defect, response, coverage, layout, chunks, check_visual_index
+    )
     return build_finding(
         defect,
         response,

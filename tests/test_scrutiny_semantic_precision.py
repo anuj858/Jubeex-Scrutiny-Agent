@@ -84,7 +84,7 @@ def test_explicit_party_name_operands_override_spurious_model_mismatch():
             ),
         ],
     )
-    layout = {1: {"document_part": "Main Petition"}, 2: {"document_part": "Affidavit"}}
+    layout = {1: {"document_part": "Main Petition", "text": "Col. Pawan Kumar Sharma"}, 2: {"document_part": "Affidavit", "text": "COL. PAWANKUMAR SHARMA"}}
     decided = apply_comparison_operand_policy(defect, response, layout)
     assert decided.status == "compliant"
     assert decided.comparison_result == "passed"
