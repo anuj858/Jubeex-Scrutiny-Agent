@@ -281,7 +281,8 @@ def test_ui_catalog_is_driven_by_config_types() -> None:
     }
     assert set(civil_required.values()) == {False}
     assert set(criminal_required.values()) == {False}
-    assert "memo_of_parties" in civil_required
+    assert "memo_of_parties" not in civil_required
+    assert "memo_of_parties" not in criminal_required
     assert "court_fees" in civil_required
     assert "filing_memo" in civil_required
     assert "filing_memo" in criminal_required
@@ -358,7 +359,7 @@ def test_slp_civil_accepts_required_slots_without_optional_annexures() -> None:
     present = {item.slot_id for item in parts}
     assert "annexures" not in present
     assert "undefined" not in present
-    assert "memo_of_parties" in present
+    assert "memo_of_parties" not in present
     assert "court_fees" in present
     assert "filing_memo" in present
     assert "poa_br" in present
@@ -367,12 +368,8 @@ def test_slp_civil_accepts_required_slots_without_optional_annexures() -> None:
     assert "memo_of_appearance" not in present
 
 
-def test_slp_civil_allows_optional_memo_of_parties_and_court_fees() -> None:
+def test_slp_civil_rejects_memo_of_parties_and_allows_court_fees() -> None:
     extra = [
-        {
-            "slot_id": "memo_of_parties",
-            "file_id": "file-memo-of-parties",
-        },
         {
             "slot_id": "court_fees",
             "file_id": "file-court-fees",
@@ -387,9 +384,17 @@ def test_slp_civil_allows_optional_memo_of_parties_and_court_fees() -> None:
         _required_parts("SLP_CIVIL", extra=extra),
     )
     present = {item.slot_id for item in parts}
-    assert "memo_of_parties" in present
+    assert "memo_of_parties" not in present
     assert "court_fees" in present
     assert "poa_br" in present
+    with pytest.raises(SplitUploadError, match="Unknown slot"):
+        validate_parts(
+            "SLP_CIVIL",
+            _required_parts(
+                "SLP_CIVIL",
+                extra=[{"slot_id": "memo_of_parties", "file_id": "file-memo"}],
+            ),
+        )
 
 
 def test_slp_criminal_omits_court_fees_and_rejects_it() -> None:
@@ -397,7 +402,7 @@ def test_slp_criminal_omits_court_fees_and_rejects_it() -> None:
     present = {item.slot_id for item in parts}
     assert "court_fees" not in present
     assert "filing_memo" in present
-    assert "memo_of_parties" in present
+    assert "memo_of_parties" not in present
     assert "poa_br" in present
     assert "vakalatnama_appearance" in present
     with pytest.raises(SplitUploadError, match="Unknown slot"):

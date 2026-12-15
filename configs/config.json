@@ -276,7 +276,7 @@
                 }
               ],
               "default": null,
-              "description": "Cause title from the fullest party list in the opening pages. Split labels are not known yet, so the list may be on any of those pages. Each side is 'MainName' if that side has 1 party, 'MainName and Anr.' if that side has exactly 2 parties, 'MainName and Ors.' if that side has 3 or more. Join sides with ' VS '. Example: two petitioners and four respondents → 'Meera Krishnan and Anr. VS Union of India and Ors.' Never write [And ors.], [and Anr.], or any square brackets around and Anr./and Ors. A caption line that says '& Anr.' or '& Ors.' is a count hint, not the second party's name. Do not invent extra parties.",
+              "description": "Cause title from the fullest party list in the opening pages. Split labels are not known yet, so the list may be on any of those pages. Each side is 'MainName' if that side has 1 party, 'MainName and Anr.' if that side has exactly 2 parties, 'MainName and Ors.' if that side has 3 or more. Join sides with ' VS '. Example: two petitioners and four respondents \u2192 'Meera Krishnan and Anr. VS Union of India and Ors.' Never write [And ors.], [and Anr.], or any square brackets around and Anr./and Ors. A caption line that says '& Anr.' or '& Ors.' is a count hint, not the second party's name. Do not invent extra parties.",
               "title": "Formatted Title"
             },
             "raw_text": {
@@ -615,7 +615,7 @@
                 }
               ],
               "default": null,
-              "description": "INDIVIDUAL or ORGANIZATION from the printed name on any opening page. ORGANIZATION if the name has a prefix M/s, M/s., Messrs, The, Union, Government of, Ministry of, Department of, or a suffix Pvt Ltd, Pvt. Ltd., Private Limited, Ltd, Limited, LLP, LLC, Inc., Corp., Corporation, Co., Company, Foundation, Trust, Society, Association. Treat 'The' as a name prefix (The State of …), not every word 'the'. Always uppercase. Leave null if unclear.",
+              "description": "INDIVIDUAL or ORGANIZATION from the printed name on any opening page. ORGANIZATION if the name has a prefix M/s, M/s., Messrs, The, Union, Government of, Ministry of, Department of, or a suffix Pvt Ltd, Pvt. Ltd., Private Limited, Ltd, Limited, LLP, LLC, Inc., Corp., Corporation, Co., Company, Foundation, Trust, Society, Association. Treat 'The' as a name prefix (The State of \u2026), not every word 'the'. Always uppercase. Leave null if unclear.",
               "title": "Kind"
             },
             "name": {
@@ -921,7 +921,7 @@
             }
           ],
           "default": null,
-          "description": "Main prayer body from the opening pages. Copy the text under the heading Main Prayer or Prayer. Do not include the heading, clause number, markdown, or HTML (for example omit '7. MAIN PRAYER:' and '<u>**MAIN PRAYER**</u>:'). Start at the prayer sentence, e.g. 'In the circumstances stated above…'. Leave null if that heading is not printed in the opening window.",
+          "description": "Main prayer body from the opening pages. Copy the text under the heading Main Prayer or Prayer. Do not include the heading, clause number, markdown, or HTML (for example omit '7. MAIN PRAYER:' and '<u>**MAIN PRAYER**</u>:'). Start at the prayer sentence, e.g. 'In the circumstances stated above\u2026'. Leave null if that heading is not printed in the opening window.",
           "title": "Relief Sort"
         },
         "petition_date": {
@@ -947,7 +947,7 @@
             }
           ],
           "default": null,
-          "description": "Spelling or value mismatches between two printed copies of the same fact in the opening pages, plus an ORGANIZATION party with no acting_through. Compare the cause-title main petitioner and main respondent with petitioner 1 and respondent 1. And Anr or And Ors on a short caption is not a second party and is not a mismatch. Also record a mismatch of the challenged order's case number, date, or forum when those particulars are printed more than once. Also record a mismatch of the advocate chamber address when it is printed more than once. Quote both printed strings. Do not invent an address. Ignore an extra Ph. on the same chamber line. items[].id is '1', '2', …."
+          "description": "Spelling or value mismatches between two printed copies of the same fact in the opening pages, plus an ORGANIZATION party with no acting_through. Compare the cause-title main petitioner and main respondent with petitioner 1 and respondent 1. And Anr or And Ors on a short caption is not a second party and is not a mismatch. Also record a mismatch of the challenged order's case number, date, or forum when those particulars are printed more than once. Also record a mismatch of the advocate chamber address when it is printed more than once. Quote both printed strings. Do not invent an address. Ignore an extra Ph. on the same chamber line. items[].id is '1', '2', \u2026."
         }
       },
       "title": "LegalExtractRecord",
@@ -1312,14 +1312,6 @@
             "required": false
           },
           {
-            "id": "memo_of_parties",
-            "label": "Memo of Parties",
-            "parts": [
-              "Memo of Parties"
-            ],
-            "required": false
-          },
-          {
             "id": "vakalatnama_appearance",
             "label": "Memo of Appearance + Vakalatnama",
             "parts": [
@@ -1483,14 +1475,6 @@
             "label": "Applications",
             "parts": [
               "Application"
-            ],
-            "required": false
-          },
-          {
-            "id": "memo_of_parties",
-            "label": "Memo of Parties",
-            "parts": [
-              "Memo of Parties"
             ],
             "required": false
           },
