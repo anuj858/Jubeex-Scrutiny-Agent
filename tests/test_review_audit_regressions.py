@@ -557,3 +557,460 @@ def test_available_document_is_not_reported_absent_because_an_optional_target_is
         model="test-model",
     )
     assert prepared.coverage.document_found
+
+
+# SCR-2026-000109: comparison operands must meet in the same request.
+def test_comparison_packets_cover_every_annexure_with_its_reference_sources():
+    from extraction_review.scrutiny.source_inventories import comparison_recheck_batches
+
+    chunks = []
+    layout = {}
+    for n in range(1, 40):
+        for page, part, text, slot in (
+            (
+                n,
+                "Index",
+                f"ANNEXURE P-{n}: Agreement dated 29.11.2020, pages {n * 10}-{n * 10 + 2}",
+                "index",
+            ),
+            (
+                100 + n,
+                "Synopsis, List of Dates & Events",
+                f"Agreement annexed as ANNEXURE P-{n}.",
+                "synopsis_lod",
+            ),
+            (
+                200 + n * 3,
+                f"Annexure P-{n}",
+                f"{n * 10}\nANNEXURE P-{n}\nAgreement dated 29.11.2020",
+                f"annexure_p{n}",
+            ),
+            (201 + n * 3, f"Annexure P-{n}", "Continued description", f"annexure_p{n}"),
+            (
+                202 + n * 3,
+                f"Annexure P-{n}",
+                f"{n * 10 + 2}\nClosing page",
+                f"annexure_p{n}",
+            ),
+        ):
+            item = chunk(page, part, text)
+            chunks.append(item)
+            layout[page] = {"document_part": part, "slot_id": slot, "text": text}
+    batches = comparison_recheck_batches(
+        get_catalogue().defect("D-109"), chunks, layout, max_chars=6500
+    )
+    names = [name for names, _ in batches for name in names]
+    assert len(names) == 39 and set(names) == {f"P{n}" for n in range(1, 40)}
+    for names, batch in batches:
+        assert sum(len(c["text"]) + 300 for c in batch) <= 6500
+        for name in names:
+            n = int(name[1:])
+            assert {n, 100 + n, 200 + n * 3, 201 + n * 3, 202 + n * 3} <= {
+                c["page"] for c in batch
+            }
+
+
+def test_judgment_packets_repeat_actual_cause_title_continuation():
+    from extraction_review.scrutiny.source_inventories import comparison_recheck_batches
+
+    chunks = [
+        chunk(
+            42,
+            "Impugned Order",
+            "Mr Shashikant Gangar ... Petitioner. Versus Aditya Birla Finance Ltd.",
+        ),
+        chunk(
+            43,
+            "Impugned Order",
+            "6. Corporation ... Respondents. PRONOUNCED ON: 15 OCTOBER 2024",
+        ),
+        chunk(77, "Main Petition", "Arising out of Writ Petition 1230/2024-F"),
+    ]
+    for n in range(10):
+        chunks.append(
+            chunk(100 + n, "Application", "impugned judgment " + "context " * 100)
+        )
+    layout = {
+        c["page"]: {"document_part": c["document_part"], "text": c["text"]}
+        for c in chunks
+    }
+    batches = comparison_recheck_batches(
+        get_catalogue().defect("D-108"), chunks, layout, max_chars=4200
+    )
+    assert len(batches) > 1
+    assert all({42, 43, 77} <= {c["page"] for c in batch} for _, batch in batches)
+    assert {100 + n for n in range(10)} <= {
+        c["page"] for _, batch in batches for c in batch
+    }
+
+
+def test_oversize_comparison_packet_is_not_silently_clipped():
+    from extraction_review.scrutiny.source_inventories import comparison_recheck_batches
+
+    chunks = [
+        chunk(1, "Index", "ANNEXURE P-1 " + "long " * 2000),
+        chunk(2, "Annexure P-1", "ANNEXURE P-1"),
+    ]
+    assert (
+        comparison_recheck_batches(
+            get_catalogue().defect("D-109"), chunks, {}, max_chars=1000
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "mark", ["ANNEXURE P-1", "Annexure-P/1", "ANNEXURE P.1", "ANNEXURE P1"]
+)
+def test_annexure_packet_reference_normalization(mark):
+    from extraction_review.scrutiny.source_inventories import annexure_references
+
+    assert annexure_references(mark) == {"P1"}
+    assert annexure_references("Agreement dated 29.11.2020 at pages 67-159") == set()
+
+
+def test_same_label_in_two_slots_keeps_both_documents_opening_pages():
+    from extraction_review.scrutiny.source_inventories import comparison_recheck_batches
+
+    chunks = [chunk(1, "Index", "ANNEXURE P-1")]
+    layout = {}
+    for slot, start in (("first", 10), ("second", 20)):
+        for offset in range(4):
+            c = chunk(
+                start + offset, "Annexure P-1", f"ANNEXURE P-1 {slot} page {offset}"
+            )
+            chunks.append(c)
+            layout[c["page"]] = {"slot_id": slot, "document_part": c["document_part"]}
+    batches = comparison_recheck_batches(
+        get_catalogue().defect("D-109"), chunks, layout
+    )
+    assert {10, 11, 13, 20, 21, 23} <= {
+        c["page"] for _, batch in batches for c in batch
+    }
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [
+        (
+            "D-108",
+            "The cause title of the impugned judgment in the Impugned Order is not shown.",
+        ),
+        (
+            "D-109",
+            "The cited evidence does not establish the proposed failure for Annexure markings, Annexure descriptions, Annexure page numbers.",
+        ),
+    ],
+)
+def test_saved_scr109_blockers_trigger_actual_evidence_recheck(code, reason):
+    from extraction_review.scrutiny.reasoning_quality import reasoning_repair_reasons
+
+    assert reasoning_repair_reasons(
+        response(code, review_reason=reason), get_catalogue().defect(code)
+    )
+
+
+def test_omitted_annexure_result_cannot_be_published_as_collection_compliance():
+    from extraction_review.scrutiny.reasoning_quality import (
+        enforce_comparison_inventory,
+    )
+
+    item = response(
+        "D-109",
+        status="compliant",
+        elements=[
+            ElementFinding(
+                name="Annexure P1",
+                state="present",
+                detail="Marks, description and filing page range match.",
+            )
+        ],
+    )
+    item = enforce_comparison_inventory(item, ["P1", "P2"])
+    assert item.status == "needs_review"
+    assert "Annexure P2" in item.review_reason
+    assert "unavailable" not in item.review_reason
+
+
+def test_inventory_guard_preserves_real_mismatch_and_genuine_unreadable_item():
+    from extraction_review.scrutiny.reasoning_quality import (
+        enforce_comparison_inventory,
+    )
+
+    defect = response(
+        "D-109",
+        status="defect_found",
+        elements=[
+            ElementFinding(
+                name="Annexure P1",
+                state="incomplete",
+                detail="Index describes agreement; filed P-1 is a sale deed.",
+            )
+        ],
+    )
+    assert enforce_comparison_inventory(defect, ["P1", "P2"]).status == "defect_found"
+    review = response(
+        "D-109",
+        review_reason="Annexure P2's filing page number is unreadable on physical page 12.",
+        elements=[
+            ElementFinding(
+                name="Annexure P2",
+                state="not_visible",
+                detail="Filing page number unreadable on physical page 12.",
+            )
+        ],
+    )
+    assert (
+        enforce_comparison_inventory(review, ["P2"]).review_reason
+        == review.review_reason
+    )
+
+
+def test_review_explanation_does_not_claim_available_cause_title_is_missing():
+    layout = {
+        42: {
+            "document_part": "Impugned Order",
+            "slot_id": "order",
+            "text": "Shashikant Gangar ... Petitioner. Versus Aditya Birla Finance Limited",
+        },
+        43: {
+            "document_part": "Impugned Order",
+            "slot_id": "order",
+            "text": "6. Corporation ... Respondents. PRONOUNCED ON: 15 OCTOBER 2024",
+        },
+    }
+    item = response(
+        "D-108",
+        review_reason="The cause title of the impugned judgment in the Impugned Order is not shown.",
+    )
+    item = reconcile_review_explanation(
+        get_catalogue().defect("D-108"),
+        item,
+        Coverage(scope_complete=True),
+        layout,
+        [],
+        None,
+    )
+    assert (
+        item.status == "needs_review"
+    )  # Available does not automatically mean matching.
+    assert "42, 43" in item.review_reason
+    assert "text is present" in item.review_reason
+    assert "not shown" not in item.review_reason
+
+
+@pytest.mark.asyncio
+async def test_large_comparison_recheck_runs_even_when_full_document_exceeds_prompt(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    import extraction_review.scrutiny_workflow as workflow
+    from extraction_review.scrutiny.schema import LlmUsage
+
+    catalogue = get_catalogue()
+    defect = catalogue.defect("D-108").model_copy(
+        update={
+            "evaluation_config": {},
+            "ai_note": None,
+            "inspect_parts": ["Main Petition", "Impugned Order"],
+            "dependency_parts": [],
+        }
+    )
+    layout = {
+        1: {
+            "document_part": "Main Petition",
+            "slot_id": "petition",
+            "text": "Arising out of Writ Petition No.1230 of 2024-F, Bombay High Court at Goa, dated 15.10.2024.",
+        },
+        42: {
+            "document_part": "Impugned Order",
+            "slot_id": "order",
+            "text": "Shashikant Gangar ... Petitioner. Versus Aditya Birla Finance Limited",
+        },
+        43: {
+            "document_part": "Impugned Order",
+            "slot_id": "order",
+            "text": "Corporation ... Respondents. PRONOUNCED ON: 15 OCTOBER 2024",
+        },
+    }
+    for n in range(44, 85):
+        layout[n] = {
+            "document_part": "Impugned Order",
+            "slot_id": "order",
+            "text": "Ordinary reasons. " * 150,
+        }
+    chunks = [chunk(n, p["document_part"], p["text"]) for n, p in layout.items()]
+    assert workflow._prompt_evidence_truncated(chunks)
+    calls = []
+
+    async def call(**kwargs):
+        calls.append(kwargs)
+        if not kwargs["request_label"].endswith(":reasoning-recheck"):
+            return response(
+                "D-108",
+                review_reason="The cause title of the impugned judgment is not shown.",
+            ), LlmUsage(calls=1)
+        assert "Shashikant Gangar" in kwargs["user_prompt"]
+        assert "Corporation ... Respondents" in kwargs["user_prompt"]
+        assert "FOCUSED SECOND READING" in kwargs["user_prompt"]
+        assert (
+            "Every parsed page of each required document part is supplied"
+            not in kwargs["user_prompt"]
+        )
+        return response(
+            "D-108",
+            review_reason="The case number on the Main Petition is smudged and cannot be read.",
+            gap="unreadable",
+            elements=[
+                ElementFinding(
+                    name="case number",
+                    state="not_visible",
+                    detail="Main Petition's case number is unreadable.",
+                )
+            ],
+        ), LlmUsage(calls=1)
+
+    monkeypatch.setattr(workflow, "call_structured", call)
+    monkeypatch.setattr(
+        workflow, "serve_context_followup", AsyncMock(return_value=None)
+    )
+    prepared = workflow._PreparedDefectEvaluation(
+        defect=defect,
+        catalogue=catalogue,
+        record={},
+        chunks=chunks,
+        layout=layout,
+        check_visual_index=None,
+        model="test",
+        coverage=Coverage(
+            scope_complete=True,
+            evidence_complete=True,
+            required_scope_found=True,
+            document_found=True,
+        ),
+        system_prompt="test",
+        user_prompt="test",
+    )
+    result = await workflow._finalize_defect_evaluation(
+        prepared,
+        response(
+            "D-108",
+            review_reason="The cause title of the impugned judgment is not shown.",
+        ),
+        LlmUsage(),
+    )
+    assert any(c["request_label"].endswith(":reasoning-recheck") for c in calls)
+    assert result.status == "needs_review"  # Do not force a desired outcome.
+    assert "smudged" in result.reasoning or "unreadable" in result.reasoning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [False, True])
+async def test_annexure_recheck_resolves_readable_matches_and_preserves_mismatch(
+    monkeypatch, mismatch
+):
+    from unittest.mock import AsyncMock
+
+    import extraction_review.scrutiny_workflow as workflow
+    from extraction_review.scrutiny.schema import LlmUsage
+
+    catalogue = get_catalogue()
+    defect = catalogue.defect("D-109").model_copy(
+        update={"evaluation_config": {}, "ai_note": None}
+    )
+    title = "Sale deed" if not mismatch else "Demand letter"
+    chunks = [
+        chunk(
+            1,
+            "Index",
+            "ANNEXURE P-1: Agreement, pages 67-68. ANNEXURE P-2: Sale deed, pages 69-70.",
+        ),
+        chunk(
+            2,
+            "Synopsis, List of Dates & Events",
+            "Agreement ANNEXURE P-1; Sale deed ANNEXURE P-2.",
+        ),
+        chunk(108, "Annexure P-1", "67\nANNEXURE P-1\nAgreement"),
+        chunk(109, "Annexure P-1", "68\nClosing page"),
+        chunk(110, "Annexure P-2", f"69\nANNEXURE P-2\n{title}"),
+        chunk(111, "Annexure P-2", "70\nClosing page"),
+    ]
+    layout = {
+        c["page"]: {"document_part": c["document_part"], "text": c["text"]}
+        for c in chunks
+    }
+    calls = []
+
+    async def call(**kwargs):
+        calls.append(kwargs)
+        assert "ANNEXURE COMPARISON PACKET" in kwargs["user_prompt"]
+        assert "P1, P2" in kwargs["user_prompt"]
+        assert "67-68" in kwargs["user_prompt"] and title in kwargs["user_prompt"]
+        elements = [
+            ElementFinding(
+                name="Annexure P1",
+                state="present",
+                detail="P-1 is the Agreement in the Index and filed annexure; filing pages 67-68 match.",
+            )
+        ]
+        elements.append(
+            ElementFinding(
+                name="Annexure P2",
+                state="incomplete" if mismatch else "present",
+                detail="Index P-2 is a Sale deed; filed P-2 is a Demand letter."
+                if mismatch
+                else "P-2 is the Sale deed in both sources; filing pages 69-70 match.",
+            )
+        )
+        return response(
+            "D-109",
+            status="defect_found" if mismatch else "compliant",
+            confidence=0.95,
+            summary="Annexure P2's document description differs."
+            if mismatch
+            else "Both annexures match their references.",
+            observed=elements[-1].detail,
+            review_reason="",
+            gap=None,
+            elements=elements,
+            evidence=[
+                EvidenceRef(page=c["page"], quote=c["text"])
+                for c in chunks
+                if c["page"] in (1, 108, 110)
+            ],
+        ), LlmUsage(calls=1)
+
+    monkeypatch.setattr(workflow, "call_structured", call)
+    monkeypatch.setattr(
+        workflow, "serve_context_followup", AsyncMock(return_value=None)
+    )
+    prepared = workflow._PreparedDefectEvaluation(
+        defect=defect,
+        catalogue=catalogue,
+        record={},
+        chunks=chunks,
+        layout=layout,
+        check_visual_index=None,
+        model="test",
+        system_prompt="test",
+        user_prompt="test",
+        coverage=Coverage(
+            scope_complete=True,
+            evidence_complete=True,
+            required_scope_found=True,
+            document_found=True,
+        ),
+    )
+    result = await workflow._finalize_defect_evaluation(
+        prepared,
+        response(
+            "D-109",
+            review_reason="The cited evidence does not establish the proposed failure for Annexure descriptions.",
+        ),
+        LlmUsage(),
+    )
+    assert len(calls) == 1
+    assert result.status == ("defect_found" if mismatch else "compliant")
+    if mismatch:
+        assert "Sale deed" in result.reasoning and "Demand letter" in result.reasoning

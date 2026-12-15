@@ -13,7 +13,7 @@ from .schema import (
     _ref_matches_document,
     review_confidence_threshold,
 )
-from .source_inventories import volume_refs
+from .source_inventories import cause_title_pages, volume_refs
 
 _GENERIC = re.compile(
     r"^(?:the document can be read in more than one way|the fact needed to decide this check could not be verified on the reviewed pages|at least one required element was not completely inspected|manual verification is required|compliance cannot be determined)[.! ]*$",
@@ -35,6 +35,28 @@ def reconcile_review_explanation(
     reason = str(response.review_reason or response.gap_detail or "").strip()
     wording = check_requirement(defect)
     claim = f"{reason} {response.observed}"
+    title_pages = (
+        cause_title_pages(layout) if "cause title" in wording.casefold() else []
+    )
+    if (
+        coverage.scope_complete
+        and title_pages
+        and re.search(
+            r"cause title.{0,100}(?:not available|not shown|unavailable)",
+            claim,
+            re.IGNORECASE | re.DOTALL,
+        )
+    ):
+        where = ", ".join(str(n) for n in title_pages)
+        response.observed = (
+            f"The Impugned Order contains cause-title text on physical pages {where}."
+        )
+        response.review_reason = response.gap_detail = (
+            "The challenged judgment's case identity was not conclusively compared "
+            "with the filing's references in this run. The cause-title text is present "
+            f"on physical pages {where}; no specific conflicting party entry was established."
+        )
+        return response
     volumes = (
         volume_refs(layout)
         if getattr(defect, "decision_profile", None) == "volume_cover_requirement"
@@ -88,7 +110,8 @@ def reconcile_review_explanation(
     # Retain a concrete blocker. Do not replace it with a generic policy label.
     internal_generic = bool(
         re.search(
-            r"proposed finding.+decisive fact could not be established",
+            r"proposed finding.+decisive fact could not be established|"
+            r"cited evidence does not establish the proposed failure",
             reason,
             re.IGNORECASE,
         )

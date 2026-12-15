@@ -92,7 +92,11 @@ from .scrutiny.prompts import (
     scrutiny_run_clock,
     stamp_scrutiny_date,
 )
-from .scrutiny.reasoning_quality import reasoning_repair_reasons, vague_failed_fields
+from .scrutiny.reasoning_quality import (
+    enforce_comparison_inventory,
+    reasoning_repair_reasons,
+    vague_failed_fields,
+)
 from .scrutiny.review_explanations import reconcile_review_explanation
 from .scrutiny.rules import (
     Catalogue,
@@ -151,6 +155,7 @@ from .scrutiny.schema import (
     summarize,
     summarize_usage,
 )
+from .scrutiny.source_inventories import comparison_recheck_batches
 from .scrutiny.supporting_documents import apply_supporting_affidavit_policy
 from .split_upload import (
     PARSE_ARTIFACT_KEY_KEY,
@@ -809,7 +814,9 @@ def _retrieval_evidence_complete(
     strategy = retrieval_plan_for_defect(defect).strategy
 
     reviewed = {int(chunk["page"]) for chunk in chunks if chunk.get("page") is not None}
-    for part in dict.fromkeys([*required_parts_for_defect(defect), *catalogue_context_parts(defect)]):
+    for part in dict.fromkeys(
+        [*required_parts_for_defect(defect), *catalogue_context_parts(defect)]
+    ):
         part_pages = [
             page_number
             for page_number, page in sorted(layout.items())
@@ -1118,9 +1125,7 @@ def _complete_layout_chunks_for_defect(
             ][:1]
             return summary + complete
     required = required_parts_for_defect(defect)
-    evidence_parts = list(
-        dict.fromkeys([*required, *catalogue_context_parts(defect)])
-    )
+    evidence_parts = list(dict.fromkeys([*required, *catalogue_context_parts(defect)]))
     if not evidence_parts:
         return chunks
 
@@ -1321,7 +1326,9 @@ def _prepare_defect_evaluation(
         visual_required
         and _visual_evidence_complete(defect.check_id, check_visual_index)
     )
-    document_found = any(c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks)
+    document_found = any(
+        c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks
+    )
     prompt_truncated = _prompt_evidence_truncated(chunks)
     scope_complete = (
         _retrieval_evidence_complete(defect, chunks, layout) and not prompt_truncated
@@ -1481,7 +1488,10 @@ async def _finalize_defect_evaluation(
             update={
                 "chunks_reviewed": len(chunks),
                 "pages_reviewed": pages,
-                "document_found": any(c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks),
+                "document_found": any(
+                    c.get("chunk_kind") != "summary" and c.get("page") is not None
+                    for c in chunks
+                ),
                 "required_scope_found": follow_complete,
                 "scope_complete": follow_complete,
                 "prompt_truncated": follow_truncated,
@@ -1636,7 +1646,10 @@ async def _finalize_defect_evaluation(
                 update={
                     "chunks_reviewed": len(chunks),
                     "pages_reviewed": pages,
-                    "document_found": any(c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks),
+                    "document_found": any(
+                        c.get("chunk_kind") != "summary" and c.get("page") is not None
+                        for c in chunks
+                    ),
                     "required_scope_found": retry_complete,
                     "scope_complete": retry_complete,
                     "prompt_truncated": retry_truncated,
@@ -1711,55 +1724,166 @@ async def _finalize_defect_evaluation(
     response = apply_page_evidence_policy(
         defect, response, layout, chunks, check_visual_index
     )
-    response = apply_annexure_mark_policy(defect, response, layout, chunks, check_visual_index)
-    response = apply_supporting_affidavit_policy(defect, response, layout, chunks, check_visual_index)
+    response = apply_annexure_mark_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
+    response = apply_supporting_affidavit_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
     repair_reasons = reasoning_repair_reasons(response, defect)
+    comparison_batches = (
+        comparison_recheck_batches(defect, chunks, layout, MAX_EVIDENCE_CHARS)
+        if repair_reasons and not prepared.reasoning_rechecked
+        else []
+    )
     if (
         repair_reasons
         and not prepared.reasoning_rechecked
         and coverage.scope_complete
-        and not _prompt_evidence_truncated(chunks)
+        and (comparison_batches or not _prompt_evidence_truncated(chunks))
         and (not coverage.visual_required or coverage.visual_complete)
     ):
-        repair_prompt = build_defect_prompt(
-            defect,
-            catalogue=catalogue,
-            record=slice_record_for_defect(record, defect),
-            chunks=chunks,
-            layout=layout,
-            visual_index=check_visual_index,
-            vision_note=vision_note,
+
+        async def recheck_comparison_batch(item):
+            expected_items, batch = item
+            if comparison_batches:
+                # The full first pass read the documents. This second pass
+                # supplies related pages, not every page of those documents.
+                batch = [dict(c) for c in batch]
+                for source in batch:
+                    source.pop("complete_part_retry", None)
+            batch_visual = check_visual_index
+            if comparison_batches and isinstance(check_visual_index, dict):
+                batch_visual = dict(check_visual_index)
+                batch_pages = {
+                    int(c["page"]) for c in batch if c.get("page") is not None
+                }
+                batch_visual["pages"] = [
+                    p
+                    for p in check_visual_index.get("pages", [])
+                    if int(p) in batch_pages
+                ]
+                for key in (
+                    "targets",
+                    "marks",
+                    "field_assessments",
+                    "quality_assessments",
+                    "failures",
+                ):
+                    batch_visual[key] = [
+                        item
+                        for item in check_visual_index.get(key, [])
+                        if isinstance(item, dict)
+                        and item.get("page") is not None
+                        and int(item["page"]) in batch_pages
+                    ]
+            repair_prompt = build_defect_prompt(
+                defect,
+                catalogue=catalogue,
+                record=slice_record_for_defect(record, defect),
+                chunks=batch,
+                layout=layout,
+                visual_index=batch_visual,
+                vision_note=vision_note,
+            )
+            repair_prompt += (
+                "\n\nQUALITY RECHECK: Re-evaluate this one check from the supplied filing evidence.\n"
+                + "\n".join(repair_reasons)
+                + "\nName the actual affected party/executant or exact missing provision in each failed "
+                "element.detail. Quote the passage showing the problem. For an address, inspect "
+                "continuations on the next page before calling it absent. Do not demand literal "
+                "wording when the declaration has the required meaning. Do not change a result "
+                "merely to make it different; preserve genuinely established defects and genuine "
+                "uncertainty. Do not use Needs Review to avoid deciding readable evidence. "
+                "If review is still necessary, name the exact unresolved element, document and "
+                "page. Do not say page images are unavailable when stored visual inspection "
+                "completed; distinguish readability from paper dimensions, margins and print sidedness. "
+                "Do not include Next step or corrective instructions in the explanation.\n"
+                "Previous proposed result (untrusted, recheck it):\n"
+                + response.model_dump_json(exclude={"evidence"})
+            )
+            if comparison_batches:
+                repair_prompt += (
+                    "\nFOCUSED SECOND READING: these are related source pages selected "
+                    "from the already retrieved documents, not the whole filing. Absence "
+                    "from this packet does not prove absence from the filing. Cite an "
+                    "actual conflicting value or identify the exact unresolved field.\n"
+                )
+            if expected_items:
+                repair_prompt += (
+                    "\nANNEXURE COMPARISON PACKET: decide only these inventory items: "
+                    + ", ".join(expected_items)
+                    + ". Other annexure references appearing on shared Index/List of Dates pages "
+                    "belong to other packets; do not call them missing here. Return one element "
+                    "per item, named exactly 'Annexure <item>' (for example 'Annexure P1'). "
+                    "For each item compare its actual mark, description and filing page range "
+                    "against the Index and marked List of Dates references where present. "
+                    "A List of Dates entry is not mandatory for every annexure. Split labels "
+                    "route evidence and are not proof of visible marks. Physical PDF numbers, "
+                    "original court folios and printed filing numbers are different. Cite source "
+                    "passages for both sides. A present element means all applicable comparisons "
+                    "for that item passed; otherwise detail the precise field, values and sources. "
+                    "Do not demand identical description wording. Missing in this focused packet "
+                    "does not establish absence from the whole filing.\n"
+                )
+            else:
+                repair_prompt += (
+                    "\nCompare references to the challenged judgment, not the Supreme Court "
+                    "party ordering against the High Court party ordering. A reversal of roles "
+                    "on appeal is not by itself a mismatch. Read the Impugned Order's opening "
+                    "and continuation pages together. Report which court, date, case number "
+                    "and case identity agree and any actual conflicting values.\n"
+                    if comparison_batches
+                    else ""
+                )
+            repaired, repair_usage = await call_structured(
+                system_prompt=system_prompt,
+                user_prompt=repair_prompt,
+                response_model=DefectResponse,
+                model=model,
+                client=llm_client,
+                request_label=f"scrutiny:{defect.check_id}:reasoning-recheck",
+            )
+            repaired = _sanitize_response(
+                defect, repaired, batch, batch_visual, layout, enforce_retrieval=False
+            )
+            return enforce_comparison_inventory(repaired, expected_items), repair_usage
+
+        recheck_semaphore = asyncio.Semaphore(2)
+
+        async def bounded_recheck(item):
+            async with recheck_semaphore:
+                return await recheck_comparison_batch(item)
+
+        repaired_batches = await asyncio.gather(
+            *(bounded_recheck(item) for item in (comparison_batches or [([], chunks)]))
         )
-        repair_prompt += (
-            "\n\nQUALITY RECHECK: Re-evaluate this one check from the supplied filing evidence.\n"
-            + "\n".join(repair_reasons)
-            + "\nName the actual affected party/executant or exact missing provision in each failed "
-            "element.detail. Quote the passage showing the problem. For an address, inspect "
-            "continuations on the next page before calling it absent. Do not demand literal "
-            "wording when the declaration has the required meaning. Do not change a result "
-            "merely to make it different; preserve genuinely established defects and genuine "
-            "uncertainty. Do not use Needs Review to avoid deciding readable evidence. "
-            "If review is still necessary, name the exact unresolved element, document and "
-            "page. Do not say page images are unavailable when stored visual inspection "
-            "completed; distinguish readability from paper dimensions, margins and print sidedness. "
-            "Do not include Next step or corrective instructions in the explanation.\n"
-            "Previous proposed result (untrusted, recheck it):\n"
-            + response.model_dump_json()
-        )
-        repaired, repair_usage = await call_structured(
-            system_prompt=system_prompt,
-            user_prompt=repair_prompt,
-            response_model=DefectResponse,
-            model=model,
-            client=llm_client,
-            request_label=f"scrutiny:{defect.check_id}:reasoning-recheck",
-        )
+        candidates = [item[0] for item in repaired_batches]
+        # Each packet owns different annexures; a grounded local mismatch is
+        # sufficient. A clean result requires every packet to pass.
+        defects = [item for item in candidates if item.status == "defect_found"]
+        reviews = [item for item in candidates if item.status == "needs_review"]
+        repaired = (
+            (defects or reviews)[0]
+            if defects or reviews
+            else _aggregate_complete_batch_responses(candidates)
+        ).model_copy(deep=True)
+        repaired.elements = [
+            element for item in candidates for element in item.elements
+        ]
+        repaired.evidence = [ref for item in candidates for ref in item.evidence]
+        if not defects and reviews:
+            repaired.review_reason = repaired.gap_detail = "; ".join(
+                dict.fromkeys(item.review_reason or item.gap_detail for item in reviews)
+            )[:800]
+        for _, repair_usage in repaired_batches:
+            usage = usage.plus(repair_usage)
         return await _finalize_defect_evaluation(
             replace(
                 prepared, chunks=chunks, coverage=coverage, reasoning_rechecked=True
             ),
             repaired,
-            usage.plus(repair_usage),
+            usage,
         )
 
     unexplained = vague_failed_fields(response)
@@ -1777,7 +1901,9 @@ async def _finalize_defect_evaluation(
             + " was not identified in the cited evidence; this proposed defect could not be substantiated."
         )
         response.status = "needs_review"
-        response.confidence = min(response.confidence, review_confidence_threshold() - 0.01)
+        response.confidence = min(
+            response.confidence, review_confidence_threshold() - 0.01
+        )
         response.gap = "ambiguous"
         response.gap_detail = detail
         response.review_reason = detail

@@ -5,6 +5,169 @@ import re
 from ..document_parts import parts_on_page
 from .citations import excerpt_label
 
+_ANNEXURE_REFERENCE = re.compile(
+    r"\bANNEXURE\s*[-:–]?\s*([PAR](?:\s*[-/]\s*[IVX]+)?)[\s./–-]*(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def annexure_references(text):
+    """Explicit references only; dates and unmarked narrative are not annexures."""
+    return {
+        re.sub(r"\W", "", match[1]).upper() + str(int(match[2]))
+        for match in _ANNEXURE_REFERENCE.finditer(text)
+    }
+
+
+def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
+    """Keep the comparison's source documents together in bounded rechecks.
+
+    These are focused second readings, not substitutes for the exhaustive first
+    pass. Split labels are routing hints, never proof of a printed mark or folio.
+    Return (item names, source chunks) so a skipped item cannot become compliance.
+    """
+    wording = str(getattr(defect, "requirement", "")).casefold()
+    annexures = all(
+        term in wording for term in ("annexure", "index", "description", "page")
+    )
+    judgment = "cause title" in wording and bool(
+        re.search(r"impugned\s+(?:judg(?:e)?ment|order)", wording)
+    )
+    if not (annexures or judgment):
+        return []
+    pages = [
+        c
+        for c in chunks
+        if c.get("page") is not None and c.get("chunk_kind") != "summary"
+    ]
+    if not pages:
+        return []
+    groups = {}
+    for chunk in pages:
+        source = (layout or {}).get(int(chunk["page"]), {})
+        key = (
+            source.get("slot_id")
+            or chunk.get("slot_id")
+            or str(chunk.get("document_part"))
+        )
+        groups.setdefault(key, []).append(chunk)
+    packets = []
+    if annexures:
+        references = []
+        filed = {}
+        for group in groups.values():
+            group = sorted(group, key=lambda c: int(c["page"]))
+            labels = parts_on_page(group[0].get("document_part"))
+            if "Index" in labels or any("List of Dates" in p for p in labels):
+                references.extend(group)
+            elif any(p.startswith("Annexure") for p in labels):
+                # Do not select the first reference inside an annexed judgment.
+                # Its split label routes the packet; actual marks must be quoted.
+                marks = annexure_references(" ".join(labels))
+                key = (
+                    next(iter(marks))
+                    if len(marks) == 1
+                    else f"unresolved annexure at physical page {group[0]['page']}"
+                )
+                filed.setdefault(key, []).extend(_unique_chunks(group[:2] + group[-1:]))
+        marks = set(filed)
+        for chunk in references:
+            marks.update(annexure_references(str(chunk.get("text") or "")))
+        for mark in sorted(marks):
+            related = [
+                c
+                for c in references
+                if mark in annexure_references(str(c.get("text") or ""))
+            ]
+            actual = sorted(filed.get(mark, []), key=lambda c: int(c["page"]))
+            # Keep both opening pages (continued descriptions) and the closing
+            # page (range endpoint). Full bodies were read by the first pass.
+            packets.append(([mark], _unique_chunks(related + actual)))
+    else:
+        anchors = []
+        mentions = []
+        for group in groups.values():
+            group = sorted(group, key=lambda c: int(c["page"]))
+            labels = parts_on_page(group[0].get("document_part"))
+            if set(labels).intersection(
+                {"Impugned Order", "Main Petition", "Cover Page", "Memo of Parties"}
+            ):
+                anchors.extend(group[:3])
+            mentions.extend(
+                c
+                for c in group
+                if re.search(
+                    r"impugned|arising out of|pronounced on|date of (?:judg(?:e)?ment|order)",
+                    str(c.get("text") or ""),
+                    re.IGNORECASE,
+                )
+            )
+        # Repeat the actual cause-title opening/continuation across every
+        # request. Ordinary page-count batching separated it from the comparison.
+        anchor_ids = {id(c) for c in anchors}
+        for chunk in mentions:
+            if id(chunk) not in anchor_ids:
+                packets.append(([], _unique_chunks(anchors + [chunk])))
+        if not packets:
+            packets = [([], _unique_chunks(anchors))]
+    batches = []
+    names, current = [], []
+    for labels, packet in packets:
+        combined = _unique_chunks(current + packet)
+        if current and _evidence_cost(combined) > max_chars:
+            batches.append((names, current))
+            names, current = [], []
+            combined = packet
+        # Never silently clip an oversized packet or pretend it was verified.
+        # The caller preserves its original review outcome in this case.
+        if not packet or _evidence_cost(combined) > max_chars:
+            return []
+        names.extend(labels)
+        current = combined
+    if current:
+        batches.append((names, current))
+    return batches
+
+
+def _unique_chunks(chunks):
+    seen, result = set(), []
+    for chunk in chunks:
+        identity = (
+            chunk.get("record_id"),
+            chunk.get("page"),
+            chunk.get("complete_page_slice"),
+            chunk.get("text"),
+        )
+        if identity not in seen:
+            seen.add(identity)
+            result.append(dict(chunk))
+    return result
+
+
+def _evidence_cost(chunks):
+    return sum(len(str(c.get("text") or "")) + 300 for c in chunks)
+
+
+def cause_title_pages(layout):
+    """Locate affirmative cause-title text, without deciding party correspondence."""
+    groups = {}
+    for number, page in sorted((layout or {}).items()):
+        if "Impugned Order" in parts_on_page(page.get("document_part")):
+            groups.setdefault(page.get("slot_id") or "order", []).append((number, page))
+    found = []
+    for pages in groups.values():
+        opening = pages[:2]
+        text = "\n".join(
+            str(p.get("markdown") or p.get("text") or "") for _, p in opening
+        )
+        if (
+            re.search(r"\bversus\b|\bv[.]?\s", text, re.IGNORECASE)
+            and re.search(r"\b(?:petitioner|appellant)s?\b", text, re.IGNORECASE)
+            and re.search(r"\brespondents?\b", text, re.IGNORECASE)
+        ):
+            found.extend(int(n) for n, _ in opening)
+    return found
+
 
 def index_entries(chunks):
     entries = []
