@@ -35,7 +35,7 @@ from .rules import (
     normalize_filing_type,
     split_main_categories,
 )
-from .source_inventories import format_index_inventory
+from .source_inventories import filing_representation_context, format_index_inventory
 
 MAX_EVIDENCE_CHARS = 60_000
 
@@ -358,7 +358,9 @@ def _format_evidence(
             f"[{truncated} further excerpt(s) omitted because the evidence budget "
             f"was reached. Treat coverage as incomplete.]"
         )
-    inventory = format_index_inventory([c for c in chunks if c.get("excerpt_id")], max_chars=budget)
+    inventory = format_index_inventory(
+        [c for c in chunks if c.get("excerpt_id")], max_chars=budget
+    )
     if inventory:
         blocks.append(inventory)
     return "\n\n".join(blocks)
@@ -390,17 +392,33 @@ def _format_visual_observations(
         return "No stored visual observations are available."
     targets = catalogue_inspect_parts(defect)
     lines: list[str] = []
-    quality = [item for item in visual_index.get("quality_assessments") or [] if isinstance(item, dict) and (not targets or _visual_part_matches(str(item.get("document_type") or ""), targets))]
+    quality = [
+        item
+        for item in visual_index.get("quality_assessments") or []
+        if isinstance(item, dict)
+        and (
+            not targets
+            or _visual_part_matches(str(item.get("document_type") or ""), targets)
+        )
+    ]
     if quality:
         readable = sum(item.get("readable") is True for item in quality)
         lines.append(
             f"- Stored page-image assessments: {len(quality)} pages inspected; {readable} readable. "
             "Readability does not by itself establish physical paper size, required margins or one-sided printing. Do not describe inspected images as unavailable."
         )
-    if re.search(r"\bmust be marked\b|\bmarked\s+[PA][-–]1", check_requirement(defect), re.IGNORECASE):
-        marks = [item for item in quality if isinstance(item.get("annexure_mark"), dict)]
+    if re.search(
+        r"\bmust be marked\b|\bmarked\s+[PA][-–]1",
+        check_requirement(defect),
+        re.IGNORECASE,
+    ):
+        marks = [
+            item for item in quality if isinstance(item.get("annexure_mark"), dict)
+        ]
         if marks:
-            lines.append("- Individual first-page Annexure marking assessments (separate from Index references):")
+            lines.append(
+                "- Individual first-page Annexure marking assessments (separate from Index references):"
+            )
             lines.extend(
                 f"  physical page {item['page']}: {item['annexure_mark'].get('state')}; literal mark {item['annexure_mark'].get('visible_text')!r}; confidence {item['annexure_mark'].get('confidence')}"
                 for item in marks
@@ -2163,8 +2181,21 @@ def build_defect_prompt(
     sections = [
         f"# Task {defect.check_id}",
         "Decide this one defect. Ignore every other defect, even if the excerpts mention it.",
+        (
+            "Evaluate permitted alternatives before classifying required elements: "
+            "if either A OR B satisfies a requirement, the absence of A is not a "
+            "failure when B is proved. Keep status, element states and conclusion "
+            "consistent. Distinguish application-specific annexures from the Main "
+            "Petition's annexures. Do not infer PDF illegibility solely from the "
+            "reading order of an extracted table; use the recorded rendered-page "
+            "assessments. Use short contiguous quotes for comparison operands, "
+            "not reconstructed passages with intervening text omitted."
+        ),
         "",
     ]
+    representation = filing_representation_context(layout)
+    if representation:
+        sections.extend(["", "## Current filing representation", representation])
     scrutiny_date = scrutiny_date_prompt(defect)
     if scrutiny_date:
         sections.extend([scrutiny_date, ""])

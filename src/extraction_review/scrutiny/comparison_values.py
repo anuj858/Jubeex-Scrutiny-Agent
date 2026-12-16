@@ -2,10 +2,169 @@
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from datetime import UTC, datetime
 from typing import Any
+
+# Court identities, not defect ids. Presentation and location are separate:
+# an omitted bench is unspecified; two explicitly different benches conflict.
+_COURT_NAMES = {
+    "madhya pradesh": "madhya pradesh",
+    "m p": "madhya pradesh",
+    "mp": "madhya pradesh",
+    "bombay": "bombay",
+    "mumbai": "bombay",
+    "madras": "madras",
+    "chennai": "madras",
+    "calcutta": "calcutta",
+    "kolkata": "calcutta",
+    "allahabad": "allahabad",
+    "delhi": "delhi",
+    "rajasthan": "rajasthan",
+    "punjab and haryana": "punjab and haryana",
+    "gujarat": "gujarat",
+    "patna": "patna",
+    "kerala": "kerala",
+    "karnataka": "karnataka",
+    "telangana": "telangana",
+    "andhra pradesh": "andhra pradesh",
+    "orissa": "orissa",
+    "odisha": "orissa",
+    "gauhati": "gauhati",
+    "jharkhand": "jharkhand",
+    "chhattisgarh": "chhattisgarh",
+    "uttarakhand": "uttarakhand",
+    "himachal pradesh": "himachal pradesh",
+    "jammu and kashmir and ladakh": "jammu and kashmir and ladakh",
+    "sikkim": "sikkim",
+    "manipur": "manipur",
+    "meghalaya": "meghalaya",
+    "tripura": "tripura",
+}
+_BENCHES = (
+    "indore",
+    "jabalpur",
+    "gwalior",
+    "lucknow",
+    "allahabad",
+    "nagpur",
+    "aurangabad",
+    "goa",
+    "panaji",
+    "jaipur",
+    "jodhpur",
+    "dharwad",
+    "kalaburagi",
+    "bengaluru",
+    "bangalore",
+    "madurai",
+    "chennai",
+    "delhi",
+    "mumbai",
+    "shimla",
+    "chandigarh",
+    "ernakulam",
+    "hyderabad",
+    "amaravati",
+)
+
+
+def court_identities(text: str) -> list[tuple[str, str | None]]:
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text)).casefold()
+    text = re.sub(r"[*_#.]", " ", text)
+    text = " ".join(text.split())
+    pattern = (
+        r"\bhigh\s+court\s+(?:of\s+judicature\s+)?(?:of\s+|at\s+|for\s+)?("
+        + "|".join(
+            re.escape(name) for name in sorted(_COURT_NAMES, key=len, reverse=True)
+        )
+        + r")\b"
+    )
+    identities = []
+    for match in re.finditer(pattern, text):
+        tail = text[match.end() : match.end() + 65].lstrip(" ,:-")
+        bench = re.match(
+            r"\s*(?:(?:bench\s+)?at\s+)(" + "|".join(_BENCHES) + r")\b", tail
+        )
+        trailing_bench = re.match(r"(" + "|".join(_BENCHES) + r")\s+bench\b", tail)
+        if re.match(r"\s*(?:bench\s+)?at\b", tail) and bench is None:
+            identities.append((_COURT_NAMES[match[1]], "unresolved-bench"))
+        else:
+            identities.append(
+                (
+                    _COURT_NAMES[match[1]],
+                    bench[1]
+                    if bench
+                    else trailing_bench[1]
+                    if trailing_bench
+                    else None,
+                )
+            )
+    return identities
+
+
+def equivalent_court_references(quotes: list[str]) -> bool:
+    identified = [court_identities(quote) for quote in quotes]
+    identified = [items for items in identified if items]
+    if len(identified) < 2:
+        return False
+    courts = {court for items in identified for court, _ in items}
+    benches = {bench for items in identified for _, bench in items if bench}
+    return len(courts) == 1 and len(benches) <= 1 and "unresolved-bench" not in benches
+
+
+def apply_court_identity_policy(defect, response, *, scope_complete):
+    """Correct only equivalent court-name failures, never case/date/bench conflicts."""
+    from .rules import check_requirement
+    from .schema import _set_accuracy_outcome
+
+    wording = check_requirement(defect).casefold()
+    if not re.search(
+        r"court appealed from|particulars of (?:the )?impugned|court that passed|copy of (?:the )?impugned",
+        wording,
+    ):
+        return response
+    failed = [e for e in response.elements if e.state in {"missing", "incomplete"}]
+    if not failed or any(
+        not re.search(r"\bcourt\b", e.name, re.IGNORECASE) for e in failed
+    ):
+        return response
+    quotes = [ref.quote for ref in response.evidence if ref.page is not None]
+    if not equivalent_court_references(quotes):
+        return response
+    # A named conflicting court/bench in the claim must also be considered;
+    # two harmless references cannot disprove a third contradictory identity.
+    claimed = [e.detail for e in failed]
+    if not equivalent_court_references(quotes + claimed):
+        return response
+    for element in failed:
+        element.state = "present"
+        element.detail = "The cited descriptions identify the same High Court without an explicit conflicting bench."
+    response.observed = "The cited court descriptions identify the same High Court. Their wording does not establish a different court or bench."
+    remaining = [e for e in response.elements if e.state != "present"]
+    if scope_complete and len(response.elements) >= 2 and not remaining:
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="The court-name variation does not identify a different court.",
+            observed=response.observed,
+            conclusion="The compared court identity and the other evaluated requirement elements are consistent.",
+        )
+    response.status = "needs_review"
+    response.gap = "ambiguous"
+    response.review_reason = response.gap_detail = (
+        "The remaining required "
+        + (
+            ", ".join(e.name for e in remaining)
+            if remaining
+            else "endorsement or judgment particulars"
+        )
+        + " were not verified in this run. The court-name wording itself does not establish a mismatch."
+    )
+    response.conclusion = ""
+    return response
 
 
 def plain_value(value: str) -> str:

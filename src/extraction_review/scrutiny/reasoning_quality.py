@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from ..document_parts import parts_on_page
-from .comparison_values import normalize_value
+from .comparison_values import equivalent_court_references, normalize_value
 from .rules import check_requirement
 
 _UNEXPLAINED_COMPARISON = re.compile(
@@ -91,6 +91,71 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
     if _VAGUE.search(details):
         reasons.append(
             "Identify the actual party, signature block, provision or field; generic references do not explain a filing defect."
+        )
+    if re.search(r"remaining required.{0,70}not verified", details, re.IGNORECASE):
+        reasons.append(
+            "Re-evaluate the remaining named requirement elements from the complete source; a corrected signer or declaration does not waive the rest of the check."
+        )
+    if (
+        response.status == "defect_found"
+        and re.search(
+            r"petitioner[ -]in[ -]person",
+            details + " ".join(ref.quote for ref in response.evidence),
+            re.IGNORECASE,
+        )
+        and re.search(r"advocate.on.record|\bAOR\b", details, re.IGNORECASE)
+    ):
+        reasons.append(
+            "Establish the current filing's signer route. A petitioner-in-person signature must not fail solely because the template mentions an AOR; still verify an actual signature, date and every other applicable element."
+        )
+    if response.status == "defect_found" and re.search(
+        r"except\s+curing\s+(?:the\s+)?defects",
+        " ".join(ref.quote for ref in response.evidence),
+        re.IGNORECASE,
+    ):
+        reasons.append(
+            "Read the complete refiling declaration and its qualifying sentence. Changes expressly limited to curing defects do not prove material alterations beyond defect curing. Identify actual material changes before requiring a fresh affidavit."
+        )
+    if response.status == "needs_review" and re.search(
+        r"matter identity.{0,100}(?:could not|not verified)|"
+        r"required.{0,140}from.{0,140}could not be verified|"
+        r"(?:no grounded value was found for|cited value did not come from).{0,180}matter identity",
+        details,
+        re.IGNORECASE,
+    ):
+        reasons.append(
+            "The source-binding of the matter identity must be repaired. Quote short, "
+            "contiguous source passages separately for the parties, matter type and case "
+            "number; do not splice headings and tables while omitting intervening text. "
+            "Return the configured operand ids and explicit comparison_result."
+        )
+    if (
+        response.status == "defect_found"
+        and any(
+            re.search(r"\bcourt\b", e.name, re.IGNORECASE)
+            for e in response.elements
+            if e.state in {"missing", "incomplete"}
+        )
+        and equivalent_court_references(
+            [ref.quote for ref in response.evidence if ref.page is not None]
+        )
+    ):
+        reasons.append(
+            "The cited court descriptions identify the same High Court and do not "
+            "establish different benches. Variants such as 'High Court of Judicature at' "
+            "and 'High Court of' are not different court identities. Re-evaluate the "
+            "actual court, case number and date; preserve any real bench or case conflict. "
+            "For a document-presence check do not invent a separate wording-consistency requirement."
+        )
+    if response.status == "defect_found" and re.search(
+        r"\b(?:satisfies|satisfied|complies with|is compliant with)\b.{0,40}(?:this|the)\s+requirement",
+        response.conclusion,
+        re.IGNORECASE,
+    ):
+        reasons.append(
+            "The conclusion states that this requirement is satisfied but the status "
+            "reports a defect. Resolve every permitted alternative before classifying "
+            "a branch as failed, and make the final status, elements and conclusion agree."
         )
     if response.status == "needs_review" and _UNEXPLAINED_COMPARISON.search(details):
         reasons.append(

@@ -78,6 +78,7 @@ from .remote_download import download_remote_pdf
 from .reranking import rerank_chunks_for_defect
 from .s3_artifacts import STEP_DEFECTS, download_json_object, upload_step_json
 from .scrutiny.annexure_inventory import apply_annexure_mark_policy
+from .scrutiny.comparison_values import apply_court_identity_policy
 from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
@@ -156,7 +157,11 @@ from .scrutiny.schema import (
     summarize_usage,
 )
 from .scrutiny.source_inventories import comparison_recheck_batches
-from .scrutiny.supporting_documents import apply_supporting_affidavit_policy
+from .scrutiny.supporting_documents import (
+    apply_application_scope_policy,
+    apply_representation_declaration_policy,
+    apply_supporting_affidavit_policy,
+)
 from .split_upload import (
     PARSE_ARTIFACT_KEY_KEY,
     PARSE_ARTIFACT_URL_KEY,
@@ -1678,6 +1683,22 @@ async def _finalize_defect_evaluation(
         layout,
         scope_complete=coverage.scope_complete,
     )
+    response = apply_application_scope_policy(
+        defect, response, layout, scope_complete=coverage.scope_complete
+    )
+    response = apply_representation_declaration_policy(
+        defect,
+        response,
+        layout,
+        check_visual_index,
+        scope_complete=coverage.scope_complete,
+    )
+    response = apply_court_identity_policy(
+        defect, response, scope_complete=coverage.scope_complete
+    )
+    response = apply_supporting_affidavit_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
     # Affirmative alternatives and applicability must be resolved before
     # comparison operands and completeness guards. Otherwise an intentionally
     # absent optional document is published as a missing-value review instead
@@ -1725,9 +1746,6 @@ async def _finalize_defect_evaluation(
         defect, response, layout, chunks, check_visual_index
     )
     response = apply_annexure_mark_policy(
-        defect, response, layout, chunks, check_visual_index
-    )
-    response = apply_supporting_affidavit_policy(
         defect, response, layout, chunks, check_visual_index
     )
     repair_reasons = reasoning_repair_reasons(response, defect)
@@ -1834,6 +1852,12 @@ async def _finalize_defect_evaluation(
                     "and continuation pages together. Report which court, date, case number "
                     "and case identity agree and any actual conflicting values.\n"
                     if comparison_batches
+                    and "cause title" in defect.requirement.casefold()
+                    and re.search(
+                        r"impugned\s+(?:judg(?:e)?ment|order)",
+                        defect.requirement,
+                        re.IGNORECASE,
+                    )
                     else ""
                 )
             repaired, repair_usage = await call_structured(

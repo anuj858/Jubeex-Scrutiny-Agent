@@ -33,7 +33,12 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
     judgment = "cause title" in wording and bool(
         re.search(r"impugned\s+(?:judg(?:e)?ment|order)", wording)
     )
-    if not (annexures or judgment):
+    affidavit_alternative = (
+        "uncertified" in wording
+        and "true copies" in wording
+        and bool(re.search(r"affirm|affidavit", wording))
+    )
+    if not (annexures or judgment or affidavit_alternative):
         return []
     pages = [
         c
@@ -52,7 +57,14 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
         )
         groups.setdefault(key, []).append(chunk)
     packets = []
-    if annexures:
+    if affidavit_alternative:
+        sources = []
+        for group in groups.values():
+            labels = parts_on_page(group[0].get("document_part"))
+            if {"Affidavit", "AOR's Certificate"}.intersection(labels):
+                sources.extend(group)
+        packets = [([], _unique_chunks(sources))] if sources else []
+    elif annexures:
         references = []
         filed = {}
         for group in groups.values():
@@ -167,6 +179,29 @@ def cause_title_pages(layout):
         ):
             found.extend(int(n) for n, _ in opening)
     return found
+
+
+def filing_representation_context(layout):
+    pages = []
+    for number, page in (layout or {}).items():
+        if "Main Petition" not in parts_on_page(page.get("document_part")):
+            continue
+        text = re.sub(
+            r"<[^>]+>|[*_#]", "", str(page.get("markdown") or page.get("text") or "")
+        )
+        if re.search(r"(?im)^\s*(?:petitioner|party)[ -]+in[ -]+person\s*$", text):
+            pages.append(str(number))
+    if not pages:
+        return ""
+    return (
+        "The current Main Petition expressly identifies Petitioner-in-Person in its "
+        "execution block on physical page(s) " + ", ".join(pages) + ". Establish the "
+        "applicable signer role before testing an AOR-specific template. An actual "
+        "petitioner-in-person signature and date can satisfy the applicable execution "
+        "requirement; a typed role alone is not a signature. This does not waive form "
+        "completion, affidavit formalities or permission-to-appear requirements. "
+        "Resolve any conflicting current-filing representation evidence explicitly."
+    )
 
 
 def index_entries(chunks):

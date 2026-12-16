@@ -1014,3 +1014,643 @@ async def test_annexure_recheck_resolves_readable_matches_and_preserves_mismatch
     assert result.status == ("defect_found" if mismatch else "compliant")
     if mismatch:
         assert "Sale deed" in result.reasoning and "Demand letter" in result.reasoning
+
+
+# SCR-2026-000071: shared failure paths, with genuine-failure counterexamples.
+def _readable_visual(pages, signature_page=None):
+    marks = (
+        []
+        if signature_page is None
+        else [
+            {
+                "page": signature_page,
+                "marking_type": "signature_like_mark",
+                "signature_role": "petitioner",
+                "confidence": 0.98,
+            },
+            {"page": signature_page, "marking_type": "notary_seal", "confidence": 0.98},
+        ]
+    )
+    return {
+        "status": "ok",
+        "pages": pages,
+        "targets": [{"page": n} for n in pages],
+        "failures": [],
+        "marks": marks,
+        "quality_assessments": [
+            {"page": n, "readable": True, "confidence": 0.98} for n in pages
+        ],
+    }
+
+
+@pytest.mark.parametrize("code", ["D-266", "D-267"])
+def test_formatted_application_heading_resolves_certified_copy_alternative(code):
+    from extraction_review.scrutiny.schema import (
+        apply_conclusive_decision_profile_policy,
+    )
+
+    defect = (
+        get_catalogue()
+        .defect(code)
+        .model_copy(update={"decision_profile": "certified_copy_endorsement"})
+    )
+    layout = {
+        91: {
+            "document_part": "Application 1",
+            "markdown": "# <u>APPLICATION FOR EXEMPTION ON FILING</u> <u>CERTIFIED COPY OF THE IMPUGNED ORDER</u>\n\nThe impugned order is dated 26.06.2025.",
+        }
+    }
+    item = response(
+        code,
+        status="defect_found",
+        elements=[
+            ElementFinding(
+                name="Certified copy",
+                state="missing",
+                detail="A website copy was filed.",
+            )
+        ],
+    )
+    item = apply_conclusive_decision_profile_policy(
+        defect, item, layout, scope_complete=True
+    )
+    item = apply_element_status_contract_policy(
+        item, scope_complete=True, visual_required=True, visual_complete=True
+    )
+    assert item.status == "compliant"
+    assert all(e.state == "present" for e in item.elements)
+    assert item.evidence[0].page == 91
+    assert "</u>" in item.evidence[0].quote  # Keep the original source quotation.
+
+
+def test_application_proof_does_not_accept_incidental_or_index_exemption_mentions():
+    from extraction_review.scrutiny.schema import (
+        _CERTIFICATION_EXEMPTION,
+        _application_proof,
+    )
+
+    wrong = {
+        1: {
+            "document_part": "Application 1",
+            "text": "APPLICATION FOR BAIL\n\nNo application for exemption from filing certified copy is attached.",
+        },
+        2: {
+            "document_part": "Index",
+            "text": "APPLICATION FOR EXEMPTION FROM FILING CERTIFIED COPY",
+        },
+    }
+    assert _application_proof(wrong, _CERTIFICATION_EXEMPTION) == []
+
+
+@pytest.mark.parametrize(
+    "left,right,equivalent",
+    [
+        (
+            "High Court of Madhya Pradesh at Indore",
+            "High Court of Judicature at Madhya Pradesh",
+            True,
+        ),
+        ("High Court of MP at Indore", "High Court of Madhya Pradesh", True),
+        (
+            "High Court of Madhya Pradesh at Indore",
+            "High Court of Madhya Pradesh at Jabalpur",
+            False,
+        ),
+        (
+            "High Court of Madhya Pradesh, Indore Bench",
+            "High Court of Madhya Pradesh, Gwalior Bench",
+            False,
+        ),
+        ("High Court of Madhya Pradesh", "High Court of Gujarat", False),
+    ],
+)
+def test_court_identity_preserves_real_court_and_bench_conflicts(
+    left, right, equivalent
+):
+    from extraction_review.scrutiny.comparison_values import equivalent_court_references
+
+    assert equivalent_court_references([left, right]) is equivalent
+
+
+def test_unrecognized_third_bench_is_not_discarded_as_if_unspecified():
+    from extraction_review.scrutiny.comparison_values import equivalent_court_references
+
+    assert not equivalent_court_references(
+        [
+            "High Court of Madhya Pradesh at Indore",
+            "High Court of Madhya Pradesh",
+            "High Court of Madhya Pradesh at Unknownplace",
+        ]
+    )
+
+
+@pytest.mark.parametrize("code", ["D-72", "D-108", "D-325"])
+def test_court_wording_correction_does_not_suppress_independent_failures(code):
+    from extraction_review.scrutiny.comparison_values import apply_court_identity_policy
+
+    defect = get_catalogue().defect(code)
+    evidence = [
+        EvidenceRef(page=1, quote="High Court of Madhya Pradesh at Indore"),
+        EvidenceRef(page=2, quote="High Court of Judicature at Madhya Pradesh"),
+    ]
+    item = response(
+        code,
+        status="defect_found",
+        evidence=evidence,
+        elements=[
+            ElementFinding(
+                name="Court", state="incomplete", detail="The cited court names differ."
+            ),
+            ElementFinding(name="Other required particulars", state="present"),
+        ],
+    )
+    assert (
+        apply_court_identity_policy(defect, item, scope_complete=True).status
+        == "compliant"
+    )
+    item = response(
+        code,
+        status="defect_found",
+        evidence=evidence,
+        elements=[
+            ElementFinding(
+                name="Court", state="incomplete", detail="The court names differ."
+            ),
+            ElementFinding(
+                name="Case number",
+                state="incomplete",
+                detail="The order has case 123; the petition challenges case 456.",
+            ),
+        ],
+    )
+    assert (
+        apply_court_identity_policy(defect, item, scope_complete=True).status
+        == "defect_found"
+    )
+
+
+def _pip_layout():
+    return {
+        24: {
+            "document_part": "Main Petition",
+            "text": "Applicant A ... Petitioner\nVersus\nState ... Respondent\nPetitioner-in-Person",
+        },
+        23: {
+            "document_part": "Impugned Order",
+            "text": "Applicant A versus State. The bail application is dismissed.",
+        },
+    }
+
+
+def test_pip_listing_signature_is_accepted_without_waiving_an_empty_column():
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_representation_declaration_policy,
+    )
+
+    layout = _pip_layout()
+    layout[10] = {
+        "document_part": "Listing Proforma",
+        "text": "Dated: 06 August 2025\n(Applicant A)\nPetitioner-in-Person",
+    }
+    visual = _readable_visual([10], 10)
+    item = response(
+        "D-128",
+        status="defect_found",
+        elements=[
+            ElementFinding(name="Numbered response cells", state="present"),
+            ElementFinding(
+                name="Advocate-on-Record signature and date",
+                state="missing",
+                detail="The signature block identifies Petitioner-in-Person, not the AOR.",
+            ),
+        ],
+    )
+    assert (
+        apply_representation_declaration_policy(
+            get_catalogue().defect("D-128"), item, layout, visual, scope_complete=True
+        ).status
+        == "compliant"
+    )
+    item = response(
+        "D-128",
+        status="defect_found",
+        elements=[
+            ElementFinding(
+                name="Column 7",
+                state="missing",
+                detail="The response cell is visibly blank.",
+            ),
+            ElementFinding(
+                name="AOR signature",
+                state="missing",
+                detail="The signer is Petitioner-in-Person, not the AOR.",
+            ),
+        ],
+    )
+    result = apply_representation_declaration_policy(
+        get_catalogue().defect("D-128"), item, layout, visual, scope_complete=True
+    )
+    assert result.status == "defect_found"
+    assert result.elements[0].state == "missing"
+
+
+def test_pip_typed_name_or_missing_date_is_not_accepted_as_execution_proof():
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_representation_declaration_policy,
+    )
+
+    for text, visual in [
+        ("Dated: 06 August 2025\nPetitioner-in-Person", _readable_visual([10])),
+        ("Dated: ____\nPetitioner-in-Person", _readable_visual([10], 10)),
+    ]:
+        layout = _pip_layout()
+        layout[10] = {"document_part": "Listing Proforma", "text": text}
+        item = response(
+            "D-128",
+            status="defect_found",
+            elements=[
+                ElementFinding(
+                    name="AOR signature/date",
+                    state="missing",
+                    detail="The form is signed as Petitioner-in-Person, not AOR.",
+                ),
+                ElementFinding(name="Columns", state="present"),
+            ],
+        )
+        assert (
+            apply_representation_declaration_policy(
+                get_catalogue().defect("D-128"),
+                item,
+                layout,
+                visual,
+                scope_complete=True,
+            ).status
+            == "defect_found"
+        )
+
+
+def test_refiling_cure_only_declaration_is_not_material_change_admission():
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_representation_declaration_policy,
+    )
+
+    layout = _pip_layout()
+    layout[1] = {
+        "document_part": "AOR's Declaration",
+        "text": "All defects have been duly cured. Whatever has been added/modified is the result of curing defects. Except curing the defects, nothing has been done.\nDated: 05.09.2025\nPetitioner-in-Person",
+    }
+    visual = _readable_visual([1], 1)
+    item = response(
+        "D-151",
+        status="defect_found",
+        elements=[
+            ElementFinding(name="Defects cured statement", state="present"),
+            ElementFinding(
+                name="No addition or alteration",
+                state="incomplete",
+                detail="The declaration says added/modified.",
+            ),
+            ElementFinding(
+                name="AOR signature",
+                state="incomplete",
+                detail="The signer is Petitioner-in-Person, not the AOR.",
+            ),
+        ],
+    )
+    assert (
+        apply_representation_declaration_policy(
+            get_catalogue().defect("D-151"), item, layout, visual, scope_complete=True
+        ).status
+        == "compliant"
+    )
+    item = response(
+        "D-151",
+        status="defect_found",
+        elements=[
+            ElementFinding(name="Defects cured statement", state="present"),
+            ElementFinding(
+                name="Fresh affidavit",
+                state="missing",
+                detail="A new ground was added to the petition and no fresh affidavit was filed.",
+            ),
+        ],
+    )
+    assert (
+        apply_representation_declaration_policy(
+            get_catalogue().defect("D-151"), item, layout, visual, scope_complete=True
+        ).status
+        == "defect_found"
+    )
+
+
+def _exemption_application_layout():
+    layout = _pip_layout()
+    layout.update(
+        {
+            91: {
+                "slot_id": "application_1",
+                "document_part": "Application 1",
+                "text": "APPLICATION FOR EXEMPTION FROM FILING CERTIFIED COPY\n\nMOST RESPECTFULLY SHOWETH: The order copy was obtained from the High Court website.",
+            },
+            92: {
+                "slot_id": "application_1",
+                "document_part": "Application 1",
+                "text": "The applicant could not await the certified copy.",
+            },
+            93: {
+                "slot_id": "application_1",
+                "document_part": "Application 1",
+                "text": "PRAYER\nGrant exemption from filing certified copy. Filed on: 06.08.2025",
+            },
+        }
+    )
+    return layout
+
+
+@pytest.mark.parametrize("code", ["D-101", "D-203"])
+def test_unrelated_application_does_not_activate_substitution_or_own_annexure_checks(
+    code,
+):
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+    )
+
+    layout = _exemption_application_layout()
+    layout[36] = {"document_part": "Annexure P-1", "text": "A Main Petition annexure."}
+    item = apply_application_scope_policy(
+        get_catalogue().defect(code), response(code), layout, scope_complete=True
+    )
+    assert item.status == "not_applicable"
+    assert {r.page for r in item.evidence} == {91, 92, 93}
+
+
+@pytest.mark.parametrize(
+    "code,change",
+    [
+        ("D-101", "A respondent in the court below died."),
+        ("D-203", "ANNEXURE A-1 is attached to this Application."),
+        ("D-203", "[unreadable application body]"),
+    ],
+)
+def test_real_or_unreadable_application_trigger_is_not_classified_na(code, change):
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+    )
+
+    layout = _exemption_application_layout()
+    layout[92]["text"] = change
+    assert (
+        apply_application_scope_policy(
+            get_catalogue().defect(code), response(code), layout, scope_complete=True
+        ).status
+        == "needs_review"
+    )
+
+
+def test_application_cover_alone_does_not_prove_no_attachments():
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+    )
+
+    layout = _pip_layout()
+    layout[91] = {
+        "document_part": "Application 1",
+        "text": "APPLICATION FOR EXEMPTION FROM FILING CERTIFIED COPY",
+    }
+    assert (
+        apply_application_scope_policy(
+            get_catalogue().defect("D-203"),
+            response("D-203"),
+            layout,
+            scope_complete=True,
+        ).status
+        == "needs_review"
+    )
+
+
+def test_true_and_correct_originals_affirmation_uses_record_certificate_as_separate_proof():
+    layout = _pip_layout()
+    layout.update(
+        {
+            33: {
+                "document_part": "Affidavit",
+                "text": "Applicant A ... Petitioner\nVersus\nState ... Respondent\n\nThat the annexures filed with the Special Leave Petition are true & correct copies of their respective originals.",
+            },
+            34: {"document_part": "Affidavit", "text": "Verification and execution."},
+            35: {
+                "document_part": "AOR's Certificate",
+                "text": "Applicant A ... Petitioner\nVersus\nState ... Respondent\nCertified that the Special Leave Petition is confined only to the pleadings before the Court whose order is challenged and the documents relied upon in those proceedings.",
+            },
+            36: {"document_part": "Annexure P-1", "text": "The annexed document."},
+        }
+    )
+    visual = _readable_visual([33, 34], 34)
+    item = apply_supporting_affidavit_policy(
+        get_catalogue().defect("D-268"), response("D-268"), layout, [], visual
+    )
+    assert item.status == "compliant"
+    assert "true & correct copies" in item.evidence[0].quote
+    layout.pop(35)
+    assert (
+        apply_supporting_affidavit_policy(
+            get_catalogue().defect("D-268"), response("D-268"), layout, [], visual
+        ).status
+        == "needs_review"
+    )
+
+
+def test_readable_rendered_lod_is_not_unreadable_because_markdown_cells_interleave():
+    item = response(
+        "D-279", review_reason="The extracted date and event text is interleaved."
+    )
+    visual = _readable_visual([18, 19, 20, 21, 22])
+    result = apply_evidence_capability_policy(
+        get_catalogue().defect("D-279"), item, visual
+    )
+    assert result.status == "compliant"
+    visual["quality_assessments"][1]["confidence"] = 0.4
+    assert (
+        apply_evidence_capability_policy(
+            get_catalogue().defect("D-279"), response("D-279"), visual
+        ).status
+        == "needs_review"
+    )
+    visual["quality_assessments"][1]["confidence"] = 0.98
+    visual["quality_assessments"][1].update(
+        readable=False, issue="The page is badly blurred."
+    )
+    assert (
+        apply_evidence_capability_policy(
+            get_catalogue().defect("D-279"),
+            response("D-279", status="defect_found"),
+            visual,
+        ).status
+        == "defect_found"
+    )
+
+
+def test_lakhan_identity_source_binding_failure_requests_a_contiguous_quote_recheck():
+    from extraction_review.scrutiny.reasoning_quality import reasoning_repair_reasons
+
+    item = response(
+        "D-125",
+        observed="The cause titles match.",
+        review_reason="The required matter identity from Main Petition, matter identity from Affidavit could not be verified on the reviewed pages.",
+    )
+    assert any(
+        "contiguous" in reason
+        for reason in reasoning_repair_reasons(item, get_catalogue().defect("D-125"))
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [False, True])
+async def test_identity_recheck_binds_contiguous_quotes_and_preserves_real_mismatch(
+    monkeypatch, mismatch
+):
+    from unittest.mock import AsyncMock
+
+    import extraction_review.scrutiny_workflow as workflow
+    from extraction_review.scrutiny.schema import LlmUsage
+
+    catalogue = get_catalogue()
+    defect = catalogue.defect("D-125").model_copy(
+        update={
+            "evaluation_config": {
+                "version": 2,
+                "modes": ["comparison"],
+                "comparison": {
+                    "operands": [
+                        {
+                            "id": "petition_matter_identity",
+                            "source_document": "Main Petition",
+                            "field": "matter_identity",
+                        },
+                        {
+                            "id": "affidavit_matter_identity",
+                            "source_document": "Affidavit",
+                            "field": "matter_identity",
+                        },
+                    ],
+                    "require_distinct_sources": True,
+                    "minimum_grounded_values": 2,
+                },
+            }
+        }
+    )
+    party = "Another Petitioner" if mismatch else "Lakhan Mucchal"
+    chunks = [
+        chunk(24, "Main Petition", "Lakhan Mucchal versus State of Madhya Pradesh"),
+        chunk(33, "Affidavit", f"{party} versus State of Madhya Pradesh"),
+    ]
+    layout = {
+        c["page"]: {"document_part": c["document_part"], "text": c["text"]}
+        for c in chunks
+    }
+    calls = []
+
+    async def call(**kwargs):
+        calls.append(kwargs)
+        assert "short, contiguous source passages" in kwargs["user_prompt"]
+        assert chunks[0]["text"] in kwargs["user_prompt"]
+        assert chunks[1]["text"] in kwargs["user_prompt"]
+        return response(
+            "D-125",
+            status="defect_found" if mismatch else "compliant",
+            comparison_result="failed" if mismatch else "passed",
+            review_reason="",
+            gap=None,
+            summary="The affidavit names a different petitioner."
+            if mismatch
+            else "The matter identities match.",
+            observed=f"The petition names Lakhan Mucchal; the affidavit names {party}.",
+            elements=[
+                ElementFinding(
+                    name="Matter identity",
+                    state="incomplete" if mismatch else "present",
+                    detail=f"Main Petition names Lakhan Mucchal; Affidavit names {party}.",
+                )
+            ],
+            evidence=[
+                EvidenceRef(
+                    page=c["page"], quote=c["text"], value=c["text"], operand_id=operand
+                )
+                for c, operand in zip(
+                    chunks,
+                    ("petition_matter_identity", "affidavit_matter_identity"),
+                    strict=True,
+                )
+            ],
+        ), LlmUsage(calls=1)
+
+    monkeypatch.setattr(workflow, "call_structured", call)
+    monkeypatch.setattr(
+        workflow, "serve_context_followup", AsyncMock(return_value=None)
+    )
+    prepared = workflow._PreparedDefectEvaluation(
+        defect=defect,
+        catalogue=catalogue,
+        record={},
+        chunks=chunks,
+        layout=layout,
+        check_visual_index=None,
+        model="test",
+        system_prompt="test",
+        user_prompt="test",
+        coverage=Coverage(
+            scope_complete=True,
+            evidence_complete=True,
+            required_scope_found=True,
+            document_found=True,
+        ),
+    )
+    result = await workflow._finalize_defect_evaluation(
+        prepared,
+        response(
+            "D-125",
+            review_reason="The required matter identity from Main Petition, matter identity from Affidavit could not be verified on the reviewed pages.",
+        ),
+        LlmUsage(),
+    )
+    assert len(calls) == 1
+    assert result.status == ("defect_found" if mismatch else "compliant")
+
+
+def test_signed_listing_and_court_fixes_do_not_disable_index_placement_check():
+    from extraction_review.scrutiny.comparison_values import apply_court_identity_policy
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+        apply_representation_declaration_policy,
+    )
+
+    item = response(
+        "D-58",
+        status="defect_found",
+        elements=[
+            ElementFinding(
+                name="First-seven-entry placement",
+                state="incomplete",
+                detail="Entries 2 and 3 are under Part I.",
+            )
+        ],
+    )
+    layout = {
+        4: {
+            "document_part": "Index",
+            "text": "Part I | Part II\nOffice Report | A |\nListing Proforma | A1-A3 |",
+        }
+    }
+    item = apply_application_scope_policy(
+        get_catalogue().defect("D-58"), item, layout, scope_complete=True
+    )
+    item = apply_representation_declaration_policy(
+        get_catalogue().defect("D-58"),
+        item,
+        layout,
+        _readable_visual([4]),
+        scope_complete=True,
+    )
+    item = apply_court_identity_policy(
+        get_catalogue().defect("D-58"), item, scope_complete=True
+    )
+    assert item.status == "defect_found"
