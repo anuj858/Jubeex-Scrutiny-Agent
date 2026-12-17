@@ -41,6 +41,8 @@ from extraction_review.translation.models import (
     MISTRAL_OCR_FORMAT_MODEL,
     SARVAM_PARSE_READER,
     Block,
+    select_reader,
+    select_reader_model,
 )
 from extraction_review.translation.page_model import (
     TRUE_COPY_LINE,
@@ -811,6 +813,13 @@ def test_a_word_inside_a_line_joins_it_and_a_far_column_stays() -> None:
     sources = [block.source for block in blocks]
     assert any("კობა" in source and "ნოტარიუსი" in source for source in sources)
     assert any("४११००१" in source and "კობა" not in source for source in sources)
+
+
+def test_both_tiers_read_scans_with_mistral() -> None:
+    for tier in ("low", "high"):
+        assert select_reader(True, tier) == MISTRAL_OCR_ENGINE
+        assert select_reader_model(True, tier) == MISTRAL_OCR_FORMAT_MODEL
+    assert select_reader(False, "high") == "pymupdf"
 
 
 def test_low_scan_request_uses_mistral_ocr() -> None:

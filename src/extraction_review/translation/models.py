@@ -47,20 +47,18 @@ def select_translator(model_tier: str) -> str:
 def select_reader(handwritten_or_scanned: bool, model_tier: str) -> str:
     if not handwritten_or_scanned:
         return PYMUPDF_READER
-    if model_tier == "low":
+    if model_tier in {"low", "high"}:
+        # Cloud Vision is tried first. Until that API is enabled, both tiers
+        # read the scan with Mistral OCR.
         return MISTRAL_OCR_ENGINE
-    if model_tier == "high":
-        return SARVAM_PARSE_READER
     raise ValueError("model_tier must be high or low")
 
 
 def select_reader_model(handwritten_or_scanned: bool, model_tier: str) -> str:
     if not handwritten_or_scanned:
         return PYMUPDF_READER
-    if model_tier == "low":
+    if model_tier in {"low", "high"}:
         return MISTRAL_OCR_FORMAT_MODEL
-    if model_tier == "high":
-        return SARVAM_PARSE_MODEL
     raise ValueError("model_tier must be high or low")
 
 

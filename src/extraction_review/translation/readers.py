@@ -1,4 +1,4 @@
-"""Scan readers. Low uses OpenRouter Mistral OCR. High uses Sarvam Parse.
+"""Scan readers. Both tiers use OpenRouter Mistral OCR after Cloud Vision.
 
 Each request is one page group, never an unbounded PDF. The words that come
 back stay in the source language and use the same block schema as typed pages.
@@ -486,22 +486,14 @@ async def read_scanned_blocks(
         page_count = int(document.page_count)
     finally:
         document.close()
-    if model_tier == "low":
-        return await _read_mistral(
-            pdf,
-            page_count=page_count,
-            source_language=source_language,
-            client=client,
-        )
-    if model_tier == "high":
-        blocks, pages = await _read_sarvam(
-            pdf,
-            page_count=page_count,
-            source_language=source_language,
-            client=client,
-        )
-        return blocks, pages, LlmUsage(model=SARVAM_PARSE_URL)
-    raise ValueError("model_tier must be high or low")
+    if model_tier not in {"low", "high"}:
+        raise ValueError("model_tier must be high or low")
+    return await _read_mistral(
+        pdf,
+        page_count=page_count,
+        source_language=source_language,
+        client=client,
+    )
 
 
 async def _read_mistral(
