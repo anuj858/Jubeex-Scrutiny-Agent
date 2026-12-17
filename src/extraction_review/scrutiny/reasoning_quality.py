@@ -92,6 +92,16 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
         reasons.append(
             "Identify the actual party, signature block, provision or field; generic references do not explain a filing defect."
         )
+    if response.status == "needs_review" and re.search(
+        r"no filing.page quotation was grounded|no grounded value|cited value did not come from",
+        details,
+        re.IGNORECASE,
+    ):
+        reasons.append(
+            "Re-read the affected party/field in its actual source page, including table continuations. "
+            "Return a short contiguous quote from that exact block with the source id; a rejected "
+            "quotation is not proof that the document or field is missing. Do not substitute another party's block."
+        )
     if re.search(r"remaining required.{0,70}not verified", details, re.IGNORECASE):
         reasons.append(
             "Re-evaluate the remaining named requirement elements from the complete source; a corrected signer or declaration does not waive the rest of the check."

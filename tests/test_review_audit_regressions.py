@@ -1654,3 +1654,447 @@ def test_signed_listing_and_court_fixes_do_not_disable_index_placement_check():
         get_catalogue().defect("D-58"), item, scope_complete=True
     )
     assert item.status == "defect_found"
+
+
+# SCR-2026-000073: formatting, parser blanks and application ownership.
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Lakhan Mucchal ... Petitioner\nVersus\nState of Madhya Pradesh ... Respondent",
+        "Lakhan Mucchal.\n\n…Petitioner\nVersus\nState of Madhya Pradesh\n…Respondents",
+        "- **...Petitioner:** Lakhan Mucchal\n- **... Respondent:** The State of Madhya Pradesh",
+    ],
+)
+def test_matter_title_accepts_inline_split_and_label_before_name(title):
+    from extraction_review.scrutiny.source_inventories import matches_matter_title
+
+    layout = {
+        24: {
+            "document_part": "Main Petition",
+            "text": "Lakhan Mucchal S/o Baje Singh versus State of Madhya Pradesh",
+        }
+    }
+    assert matches_matter_title(title, layout)
+    assert not matches_matter_title(
+        title.replace("Lakhan Mucchal", "Another Person"), layout
+    )
+    assert not matches_matter_title(
+        "Lakhan Mucchal ... Petitioner\nLakhan Mucchal ... Petitioner", layout
+    )
+
+
+def test_parser_affidavit_blanks_require_specific_image_fields():
+    from extraction_review.scrutiny.page_evidence import apply_affidavit_blank_policy
+
+    defect = get_catalogue().defect("D-119")
+    layout = {
+        33: {
+            "document_part": "Affidavit",
+            "text": "Paragraph one is complete: [___]\nList of dates from pages to and Petition paragraphs to: [___]",
+        },
+        34: {"document_part": "Affidavit", "text": "Verified on 17 July 2025."},
+    }
+    visual = _readable_visual([33, 34])
+    for q in visual["quality_assessments"]:
+        q.update(blank_fields_inspected=True, blank_fields=[])
+    # Image confirms only the real page/paragraph references, not the suffixes.
+    visual["quality_assessments"][0]["blank_fields"] = [
+        {
+            "state": "blank",
+            "region": "body",
+            "label": "List of dates page references",
+            "reason": "The spaces after pages and to have no written numbers.",
+            "bbox": {"x": 0.2, "y": 0.7, "w": 0.6, "h": 0.1},
+            "confidence": 0.98,
+        }
+    ]
+    r = apply_affidavit_blank_policy(
+        defect, response("D-119", status="defect_found"), layout, visual
+    )
+    assert r.status == "defect_found" and len(r.elements) == 1
+    assert "List of dates" in r.elements[0].name
+    assert "[___]" not in r.evidence[0].quote
+    # A cause-title number is outside this rule's blank-field scope.
+    visual["quality_assessments"][0]["blank_fields"][0]["region"] = "cause_title"
+    r = apply_affidavit_blank_policy(
+        defect, response("D-119", status="defect_found"), layout, visual
+    )
+    assert r.status == "compliant"
+    visual["quality_assessments"][1]["blank_fields_inspected"] = False
+    r = apply_affidavit_blank_policy(
+        defect,
+        response(
+            "D-119",
+            status="defect_found",
+            evidence=[EvidenceRef(page=33, quote="Paragraph one is complete: [___]")],
+        ),
+        layout,
+        visual,
+    )
+    assert r.status == "needs_review"
+    assert "physical page" in r.review_reason
+
+
+def test_application_annexure_scope_is_conservative_and_shared_with_vision():
+    from extraction_review.scrutiny.source_inventories import application_annexure_scope
+    from extraction_review.visual.defect_scope import plan_defect_images
+
+    defect = get_catalogue().defect("D-204")
+    layout = {
+        36: {
+            "document_part": "Annexure P-1",
+            "slot_id": "p1",
+            "text": "Main Petition attachment.",
+        },
+        91: {
+            "document_part": "Application 1",
+            "slot_id": "application_1",
+            "text": "APPLICATION FOR EXEMPTION\nFacts and reasons.\nPRAYER\nGrant exemption.",
+        },
+    }
+    assert application_annexure_scope(defect, layout) == set()
+    plans = plan_defect_images([defect], layout)
+    assert {p.page for p in (*plans[0].pages, *plans[0].leftover_pages)} == {91}
+    layout[91]["text"] += "\nAnnexure P-1 is attached."
+    assert application_annexure_scope(defect, layout) is None
+    # Positive parent metadata resolves attachment ownership.
+    layout[36]["parent_slot_id"] = "application_1"
+    assert application_annexure_scope(defect, layout) == {36}
+    layout[91]["text"] = "APPLICATION FOR EXEMPTION (cover only)"
+    assert application_annexure_scope(defect, layout) is None
+
+
+def test_prepared_application_check_excludes_unrelated_annexures_without_global_mutation():
+    import extraction_review.scrutiny_workflow as workflow
+
+    catalogue = get_catalogue()
+    defect = catalogue.defect("D-204")
+    layout = {
+        36: {"document_part": "Annexure P-1", "text": "Other attachment."},
+        91: {
+            "document_part": "Application 1",
+            "text": "APPLICATION FOR EXEMPTION\nPRAYER\nGrant exemption.",
+        },
+    }
+    chunks = [chunk(n, p["document_part"], p["text"]) for n, p in layout.items()]
+    visual = _readable_visual([36, 91])
+    visual["check_target_pages"] = {"D-204": [36, 91]}
+    p = workflow._prepare_defect_evaluation(
+        defect,
+        catalogue=catalogue,
+        record={},
+        chunks=chunks,
+        filing_type="SLP (Criminal)",
+        layout=layout,
+        visual_index=visual,
+        model="test",
+    )
+    assert isinstance(p, workflow._PreparedDefectEvaluation)
+    assert {c["page"] for c in p.chunks} == {91}
+    assert p.coverage.scope_complete and not p.coverage.prompt_truncated
+    assert p.check_visual_index["pages"] == [91]
+    assert defect.inspect_parts == ["Annexures", "Application"]
+    assert 36 in layout and visual["check_target_pages"]["D-204"] == [36, 91]
+
+
+def test_visual_parser_preserves_blank_and_layout_assessments_without_inventing_font_size():
+    target = VisualPageTarget(
+        page=33, local_page=1, slot_id="affidavit", document_types=["Affidavit"]
+    )
+    raw = {
+        "page_quality": {
+            "readable": True,
+            "confidence": 0.98,
+            "blank_fields_inspected": True,
+            "blank_fields": [
+                {
+                    "region": "body",
+                    "state": "blank",
+                    "label": "Page references",
+                    "bbox": {"x": 0.1, "y": 0.5, "width": 0.5, "height": 0.1},
+                    "confidence": 0.98,
+                }
+            ],
+            "typography": {
+                "body_font_size_pt": 14,
+                "line_spacing": "double",
+                "confidence": 0.97,
+            },
+        }
+    }
+    q = parse_vision_quality(raw, target=target)
+    assert q.blank_fields_inspected and q.blank_fields[0].state == "blank"
+    assert q.typography.body_font_size_pt is None
+    target.native_typography = {"body_font_size_pt": 14}
+    assert parse_vision_quality(raw, target=target).typography.body_font_size_pt == 14
+    raw["page_quality"]["blank_fields"].append({"region": "invalid"})
+    assert not parse_vision_quality(raw, target=target).blank_fields_inspected
+
+
+def test_native_typography_ignores_hidden_ocr_text():
+    import pymupdf
+
+    from extraction_review.visual.render import native_typography
+
+    for hidden in [False, True]:
+        with pymupdf.open() as doc:
+            p = doc.new_page()
+            for i in range(5):
+                p.insert_text(
+                    (90, 200 + i * 32),
+                    "This is a paragraph body with enough text to measure.",
+                    fontsize=14,
+                    render_mode=3 if hidden else 0,
+                )
+            measured = native_typography(doc.tobytes(), 1)
+            if hidden:
+                assert measured is None
+            else:
+                assert measured["body_font_size_pt"] == 14
+                assert measured["median_baseline_gap_pt"] == 32
+    assert native_typography(b"not a pdf", 1) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_pin", [False, True])
+async def test_rejected_address_quote_gets_one_source_specific_recheck(
+    monkeypatch, missing_pin
+):
+    from unittest.mock import AsyncMock
+
+    import extraction_review.scrutiny_workflow as workflow
+    from extraction_review.scrutiny.schema import LlmUsage
+
+    catalogue = get_catalogue()
+    defect = catalogue.defect("D-63").model_copy(
+        update={"evaluation_config": {}, "decision_profile": None}
+    )
+    address = "Arun Kumar, Village Rampur, Dhar, Madhya Pradesh" + (
+        "" if missing_pin else ", PIN 454001"
+    )
+    chunks = [
+        chunk(
+            24,
+            "Main Petition",
+            address
+            + "\nState respondent: Police Station, Dhar, Madhya Pradesh, PIN 454001.",
+        )
+    ]
+    layout = {24: {"document_part": "Main Petition", "text": chunks[0]["text"]}}
+    calls = []
+
+    async def call(**kw):
+        calls.append(kw)
+        assert "exact block" in kw["user_prompt"]
+        return response(
+            "D-63",
+            status="defect_found" if missing_pin else "compliant",
+            confidence=0.98,
+            summary="The petitioner address lacks a PIN."
+            if missing_pin
+            else "The party address is complete.",
+            observed=address,
+            gap=None,
+            review_reason="",
+            elements=[
+                ElementFinding(
+                    name="Petitioner PIN",
+                    state="missing" if missing_pin else "present",
+                    detail=address,
+                )
+            ],
+            evidence=[EvidenceRef(page=24, quote=address)],
+        ), LlmUsage(calls=1)
+
+    monkeypatch.setattr(workflow, "call_structured", call)
+    monkeypatch.setattr(
+        workflow, "serve_context_followup", AsyncMock(return_value=None)
+    )
+    prepared = workflow._PreparedDefectEvaluation(
+        defect=defect,
+        catalogue=catalogue,
+        record={},
+        chunks=chunks,
+        layout=layout,
+        check_visual_index=None,
+        model="test",
+        system_prompt="test",
+        user_prompt="test",
+        coverage=Coverage(
+            scope_complete=True,
+            evidence_complete=True,
+            document_found=True,
+            required_scope_found=True,
+        ),
+    )
+    r = await workflow._finalize_defect_evaluation(
+        prepared,
+        response(
+            "D-63",
+            review_reason="No filing-page quotation was grounded as proof of the defect.",
+        ),
+        LlmUsage(),
+    )
+    assert len(calls) == 1 and r.status == (
+        "defect_found" if missing_pin else "compliant"
+    )
+
+
+@pytest.mark.parametrize("record_exclusion", [False, True])
+def test_true_copy_route_reads_split_title_certificate_and_preserves_actual_record_exclusion(
+    record_exclusion,
+):
+    layout = {
+        24: {
+            "document_part": "Main Petition",
+            "text": "Lakhan Mucchal versus State of Madhya Pradesh",
+        },
+        33: {
+            "document_part": "Affidavit",
+            "text": "- **...Petitioner:** Lakhan Mucchal\n- **...Respondent:** The State of Madhya Pradesh\nThe annexures filed with the SLP are true & correct copies of their respective originals.",
+        },
+        34: {"document_part": "Affidavit", "text": "Verification and execution."},
+        35: {
+            "document_part": "AOR's Certificate",
+            "text": "Lakhan Mucchal\n…Petitioner\nState of Madhya Pradesh\n…Respondent\nCertified that the SLP is confined only to the pleadings before the Court whose order is challenged and the documents relied upon in those proceedings.",
+        },
+        37: {"document_part": "Annexure P-1", "text": "Dated 12/11/2024"},
+        62: {
+            "document_part": "Annexure P-5",
+            "text": "An application dated 21.11.2024 was referred to in testimony.",
+        },
+    }
+    visual = _readable_visual([33, 34], 34)
+    item = response(
+        "D-268",
+        review_reason="The two document dates differ.",
+        elements=[
+            ElementFinding(
+                name="Record membership",
+                state="not_visible",
+                detail="Two dates do not establish whether P-1 was in the record.",
+            )
+        ],
+    )
+    if record_exclusion:
+        layout[62]["text"] = "Annexure P-1 was not filed before the court below."
+        item.evidence = [EvidenceRef(page=62, quote=layout[62]["text"])]
+    r = apply_supporting_affidavit_policy(
+        get_catalogue().defect("D-268"), item, layout, [], visual
+    )
+    assert r.status == ("needs_review" if record_exclusion else "compliant")
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_with_truncated_text_retries_all_pages(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import extraction_review.scrutiny_workflow as workflow
+    from extraction_review.scrutiny.rules import Defect
+    from extraction_review.scrutiny.schema import LlmUsage
+
+    defect = Defect(
+        check_id="D-900",
+        main_category="General/Global",
+        defect="A declaration is missing.",
+        requirement="Every petition page must contain a declaration.",
+        inspect_parts=["Main Petition"],
+        where_to_look=["Main Petition"],
+        how_to_cure=[],
+        location_source="Test",
+    )
+    text = "The declaration is present. " + ("relevant filing text " * 1800)
+    chunks = [chunk(n, "Main Petition", text) for n in [24, 25]]
+    layout = {
+        c["page"]: {"document_part": "Main Petition", "text": c["text"]} for c in chunks
+    }
+    calls = []
+
+    async def call(**kwargs):
+        calls.append(kwargs)
+        return response(
+            "D-900",
+            status="compliant",
+            confidence=0.98,
+            summary="The declaration is present.",
+            review_reason="",
+            gap=None,
+            elements=[
+                ElementFinding(
+                    name="Declaration",
+                    state="present",
+                    detail="The declaration is present.",
+                )
+            ],
+            evidence=[EvidenceRef(quote="The declaration is present.")],
+        ), LlmUsage(calls=1)
+
+    monkeypatch.setattr(workflow, "call_structured", call)
+    monkeypatch.setattr(
+        workflow, "serve_context_followup", AsyncMock(return_value=None)
+    )
+    prepared = workflow._PreparedDefectEvaluation(
+        defect=defect,
+        catalogue=get_catalogue(),
+        record={},
+        chunks=chunks,
+        layout=layout,
+        check_visual_index=None,
+        model="test",
+        system_prompt="test",
+        user_prompt="test",
+        coverage=Coverage(
+            scope_complete=False, prompt_truncated=True, document_found=True
+        ),
+    )
+    r = await workflow._finalize_defect_evaluation(
+        prepared,
+        response(
+            "D-900",
+            gap="low_confidence",
+            review_reason="The remaining text has not been read.",
+        ),
+        LlmUsage(),
+    )
+    assert len(calls) >= 2 and all(
+        "complete-evidence-retry" in c["request_label"] for c in calls
+    )
+    assert r.coverage.scope_complete and not r.coverage.prompt_truncated
+
+
+def test_field_features_cover_middle_affidavit_pages_without_expanding_other_checks():
+    from extraction_review.visual.defect_scope import (
+        plan_defect_images,
+        visual_targets_for_plans,
+    )
+
+    catalogue = get_catalogue()
+    layout = {
+        n: {
+            "document_part": "Affidavit",
+            "slot_id": "aff",
+            "local_page": n - 32,
+            "text": "Affidavit body paragraph. Verification.",
+        }
+        for n in range(33, 39)
+    }
+    plans = plan_defect_images([catalogue.defect("D-119")], layout)
+    targets = visual_targets_for_plans(plans)
+    assert {t.page for t in targets} == set(range(33, 39))
+    assert all(t.inspection_features == ["affidavit_blanks"] for t in targets)
+    application = {
+        91: {
+            "document_part": "Application",
+            "slot_id": "app",
+            "local_page": 1,
+            "text": "APPLICATION FOR EXEMPTION\nPRAYER\nIt is prayed that exemption be granted.",
+        }
+    }
+    targets = visual_targets_for_plans(
+        plan_defect_images([catalogue.defect("D-204")], application)
+    )
+    assert targets and all(t.inspection_features == ["typography"] for t in targets)
+    unrelated = visual_targets_for_plans(
+        plan_defect_images([catalogue.defect("D-268")], layout)
+    )
+    assert all(not t.inspection_features for t in unrelated)

@@ -7,11 +7,132 @@ import re
 from typing import Any
 
 from ..document_parts import parts_on_page, required_parts_for_defect
-from .schema import DefectResponse, ElementFinding, EvidenceRef
+from .rules import check_requirement
+from .schema import DefectResponse, ElementFinding, EvidenceRef, _set_accuracy_outcome
 
 
 def _text(page: dict[str, Any]) -> str:
     return str(page.get("markdown") or page.get("text") or "")
+
+
+def apply_affidavit_blank_policy(defect, response, layout, visual_index):
+    """Parser placeholders cannot substitute for an inspected unfilled field."""
+    wording = check_requirement(defect).casefold()
+    if (
+        required_parts_for_defect(defect) != ["Affidavit"]
+        or not ("blank" in wording and "body" in wording)
+        or not layout
+        or response.status == "not_applicable"
+    ):
+        return response
+    pages = {
+        n: p
+        for n, p in layout.items()
+        if "Affidavit" in parts_on_page(p.get("document_part"))
+    }
+    index = visual_index or {}
+    quality = {
+        q.get("page"): q
+        for q in index.get("quality_assessments") or []
+        if isinstance(q, dict)
+    }
+    failed_pages = {
+        f.get("page") for f in index.get("failures") or [] if isinstance(f, dict)
+    }
+    blanks = []
+    for n in pages:
+        q = quality.get(n, {})
+        if (
+            n not in set(index.get("pages") or [])
+            or n in failed_pages
+            or q.get("readable") is not True
+        ):
+            continue
+        for item in q.get("blank_fields") or []:
+            if (
+                isinstance(item, dict)
+                and item.get("region") in {"body", "verification"}
+                and item.get("state") == "blank"
+                and item.get("label")
+                and _page_number_box(item.get("bbox"))
+                and isinstance(item.get("confidence"), (int, float))
+                and item["confidence"] >= 0.85
+            ):
+                blanks.append((n, item))
+    if blanks:
+        details = [
+            f"Physical page {n}, {f['label']}: {f.get('reason') or 'the imaged field is unfilled'}"
+            for n, f in blanks
+        ]
+        refs = []
+        for n, f in blanks[:6]:
+            words = {
+                w for w in re.findall(r"[a-z]+", f["label"].casefold()) if len(w) > 3
+            }
+            lines = [s.strip() for s in _text(pages[n]).splitlines() if s.strip()]
+            line = max(
+                lines,
+                key=lambda s: len(
+                    words.intersection(re.findall(r"[a-z]+", s.casefold()))
+                ),
+                default="",
+            )
+            line = re.sub(r":\s*(?:\*\*)?\s*\[_+\]\s*$", "", line).rstrip("* ")
+            refs.append(EvidenceRef(page=n, quote=line))
+        response.status = "defect_found"
+        response.confidence = min(f["confidence"] for _, f in blanks)
+        response.summary = "The Affidavit has unfilled body or verification fields."
+        response.observed = "; ".join(details)
+        response.conclusion = "Only the identified image-confirmed fields are unfilled; parser-added placeholders are not additional defects."
+        response.elements = [
+            ElementFinding(name=f["label"], state="incomplete", detail=detail)
+            for (_, f), detail in zip(blanks, details, strict=True)
+        ]
+        response.evidence = refs
+        response.gap = None
+        response.review_reason = response.gap_detail = ""
+        response.evidence_request = None
+        return response
+    complete = (
+        bool(pages)
+        and index.get("status") == "ok"
+        and set(pages).issubset(set(index.get("pages") or []))
+        and not failed_pages.intersection(pages)
+        and all(
+            quality.get(n, {}).get("readable") is True
+            and quality.get(n, {}).get("blank_fields_inspected") is True
+            and isinstance(quality.get(n, {}).get("confidence"), (int, float))
+            and quality[n]["confidence"] >= 0.85
+            and not any(
+                f.get("state") in {"blank", "uncertain"}
+                and f.get("region") in {"body", "verification"}
+                for f in quality[n].get("blank_fields") or []
+            )
+            for n in pages
+        )
+    )
+    if complete:
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            conclusive=True,
+            summary="The Affidavit body and verification contain no unfilled fields.",
+            observed="The complete rendered Affidavit was inspected. No body/verification blank was found; any unallotted case number is in the cause title.",
+            conclusion="The body/verification blank-field requirement is satisfied.",
+        )
+    if response.status == "defect_found":
+        response.status = "needs_review"
+        response.gap = "ambiguous"
+        response.confidence = min(response.confidence, 0.59)
+        response.review_reason = response.gap_detail = (
+            "The proposed unfilled body/verification field was not confirmed by the "
+            "rendered-page field assessment on physical page(s) "
+            + ", ".join(map(str, sorted(pages)))
+            + "."
+        )
+        response.observed = "The extracted text suggests an unfilled field, but no exact body/verification blank was confirmed in the image assessment."
+        response.conclusion = ""
+    return response
 
 
 def filing_presence_check(defect: Any) -> bool:

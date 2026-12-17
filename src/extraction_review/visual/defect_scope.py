@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..document_parts import family_split_name, parts_on_page
-from ..scrutiny.rules import Defect
+from ..scrutiny.rules import Defect, check_requirement
+from ..scrutiny.source_inventories import application_annexure_scope
 from .pages import (
     PageSource,
     _selected_for_document,
@@ -79,6 +80,7 @@ class DefectImagePage:
     file_id: str | None = None
     file_url: str | None = None
     text: str = ""
+    inspection_features: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -216,6 +218,7 @@ def _with_file(
         file_id=file_id or page.file_id,
         file_url=file_url or page.file_url,
         text=page.text,
+        inspection_features=page.inspection_features,
     )
 
 
@@ -238,10 +241,14 @@ def visual_targets_for_plans(plans: Sequence[DefectImagePlan]) -> list[Any]:
                     file_url=page.file_url,
                     file_id=page.file_id,
                     markdown=page.text,
+                    inspection_features=list(page.inspection_features),
                 )
                 continue
             if page.document_type and page.document_type not in current.document_types:
                 current.document_types.append(page.document_type)
+            current.inspection_features = list(
+                dict.fromkeys([*current.inspection_features, *page.inspection_features])
+            )
     return [by_page[number] for number in sorted(by_page)]
 
 
@@ -256,7 +263,18 @@ def plan_defect_images(
     for defect in defects:
         if not defect_needs_ink(defect):
             continue
-        plans.append(_plan_one(defect, pages, markdown))
+        owned = application_annexure_scope(defect, layout)
+        scoped = (
+            pages
+            if owned is None
+            else [
+                p
+                for p in pages
+                if p.page in owned
+                or not any(name.startswith("Annexure") for name in p.document_parts)
+            ]
+        )
+        plans.append(_plan_one(defect, scoped, markdown))
     return plans
 
 
@@ -280,6 +298,9 @@ def _plan_one(
                     wording,
                     re.IGNORECASE,
                 )
+            ) or all(
+                word in check_requirement(defect).casefold()
+                for word in ("affidavit", "blank", "body")
             )
             picked = (
                 [(source, 100) for source in group]
@@ -297,6 +318,16 @@ def _plan_one(
             if closing.page not in seen:
                 seen.add(closing.page)
                 chosen.append((120, _image_page(closing, label, markdown)))
+    features = []
+    wording = check_requirement(defect).casefold()
+    if re.search(r"font\s+size|spacing", wording):
+        features.append("typography")
+    if "blank" in wording and "body" in wording and "affidavit" in wording:
+        features.append("affidavit_blanks")
+    chosen = [
+        (priority, replace(page, inspection_features=tuple(features)))
+        for priority, page in chosen
+    ]
     # The closing page carries the drafting, filing, and execution date.
     # When only four images fit, keep that page ahead of an earlier page.
     chosen.sort(key=lambda item: (-item[0], -item[1].local_page, item[1].page))

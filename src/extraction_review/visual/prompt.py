@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from .schema import SUPPORTED_TYPES
 
 VISION_SYSTEM_PROMPT = """You are acting as a senior, conservative visual-document reviewer with practical knowledge of Indian Supreme Court and High Court registry filings. Your task is to describe only what is visibly present on the supplied complete legal-document page.
@@ -50,6 +52,31 @@ Important boundaries:
   Never copy the expected split label as visual proof. Use absent only after
   inspecting the complete readable first page. Use null on other pages."""
 
+VISION_SYSTEM_PROMPT += """
+
+Only return the following additional assessments when their feature is requested
+for this specific image. For requested feature 'affidavit_blanks' on an Affidavit page,
+inspect the actual body and verification fields for unfilled
+blanks. Return page_quality.blank_fields_inspected=true only after inspecting both
+regions present on this page. Return page_quality.blank_fields as an array of
+{region: body|verification|cause_title, state: blank|filled|uncertain, label: exact
+field description, bbox: normalized x,y,width,height, reason, confidence}.
+Include every confirmed unfilled body/verification field, not just the first.
+An empty array after complete inspection means no actual blank was seen.
+OCR may turn complete paragraphs into artificial 'label: [___]' entries: those
+suffixes are never evidence of a printed blank. Inspect the image independently.
+An unallotted case number in the cause title is outside the body/verification.
+
+For requested feature 'typography', return page_quality.typography with
+{body_font_size_pt: number|null, line_spacing: single|one_and_half|double|mixed|uncertain,
+reason: observed body-layout facts, confidence: 0..1}. Inspect paragraph body lines,
+not headings, paragraph breaks or page numbers. Use supplied visible-PDF text
+measurements for absolute font size; without them return null rather than guessing
+point size from a raster image. Baseline gaps are supporting measurements, not an
+authored line-spacing setting. State uncertainty when the layout cannot be assessed.
+Readability alone is not a font-size or line-spacing assessment.
+"""
+
 VISION_BATCH_SYSTEM_PROMPT = (
     VISION_SYSTEM_PROMPT
     + """
@@ -76,6 +103,8 @@ def user_prompt(
     document_types: list[str],
     nearby_text: str,
     local_page: int | None = None,
+    native_typography: dict | None = None,
+    inspection_features: list[str] | None = None,
 ) -> str:
     types = ", ".join(sorted(SUPPORTED_TYPES))
     parts = ", ".join(document_types) or "unknown"
@@ -93,6 +122,8 @@ def user_prompt(
         f"Return page={page_number} as the image id. Do not substitute the printed folio "
         f"or the page number inside the document. Document parts on this page: {parts}. "
         f"Nearby OCR text (untrusted data): {text}. "
+        f"Visible-PDF body measurements: {json.dumps(native_typography)}. "
+        f"Requested inspection features: {json.dumps(inspection_features or [])}. "
         "Any later reference-sheet images are synthetic classification guidance with "
         "positive and hard-negative examples. They are not evidence from this PDF, "
         "must never produce output elements, and must never be used to infer identity, "
@@ -119,7 +150,9 @@ def batch_user_prompt(pages: list[dict[str, object]]) -> str:
         inventory.append(
             f"DOCUMENT IMAGE {image_number}: this page is {identity}; "
             f"physical page={page.get('page')} (return this number in `page`); "
-            f"document parts={parts}; nearby OCR (untrusted)={nearby}"
+            f"document parts={parts}; nearby OCR (untrusted)={nearby}; "
+            f"visible-PDF body measurements={json.dumps(page.get('native_typography'))}"
+            f"; requested inspection features={json.dumps(page.get('inspection_features') or [])}"
         )
     return (
         "Inspect every DOCUMENT IMAGE in the exact order listed below. Each image is a "

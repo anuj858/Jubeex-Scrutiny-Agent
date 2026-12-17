@@ -407,6 +407,22 @@ def _format_visual_observations(
             f"- Stored page-image assessments: {len(quality)} pages inspected; {readable} readable. "
             "Readability does not by itself establish physical paper size, required margins or one-sided printing. Do not describe inspected images as unavailable."
         )
+        for item in quality:
+            if "blank" in check_requirement(defect).casefold() and item.get(
+                "blank_fields_inspected"
+            ):
+                lines.append(
+                    f"- Physical page {item['page']}: body/verification image inspection; "
+                    f"blank-field observations={item.get('blank_fields') or []}. "
+                    "Only actual image observations establish a blank; parser-generated [___] suffixes do not."
+                )
+            if re.search(
+                r"font\s+size|spacing", check_requirement(defect), re.IGNORECASE
+            ) and item.get("typography"):
+                lines.append(
+                    f"- Physical page {item['page']}: typography={item['typography']}. "
+                    "Font point size, when supplied, comes from visible PDF text; spacing is a separate image assessment."
+                )
     if re.search(
         r"\bmust be marked\b|\bmarked\s+[PA][-–]1",
         check_requirement(defect),

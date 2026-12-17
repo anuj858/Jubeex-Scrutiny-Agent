@@ -83,7 +83,11 @@ from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
 )
-from .scrutiny.page_evidence import apply_page_evidence_policy, filing_index_pages
+from .scrutiny.page_evidence import (
+    apply_affidavit_blank_policy,
+    apply_page_evidence_policy,
+    filing_index_pages,
+)
 from .scrutiny.prompts import (
     MAX_EVIDENCE_CHARS,
     build_defect_prompt,
@@ -156,7 +160,10 @@ from .scrutiny.schema import (
     summarize,
     summarize_usage,
 )
-from .scrutiny.source_inventories import comparison_recheck_batches
+from .scrutiny.source_inventories import (
+    application_annexure_scope,
+    comparison_recheck_batches,
+)
 from .scrutiny.supporting_documents import (
     apply_application_scope_policy,
     apply_representation_declaration_policy,
@@ -789,6 +796,7 @@ def _sanitize_response(
     response.check_id = defect.check_id
     response = apply_catalogue_gap_policy(response)
     response = apply_evidence_pages(response, chunks, defect, layout, visual_index)
+    response = apply_affidavit_blank_policy(defect, response, layout, visual_index)
     response = apply_presence_only_policy(defect, response, chunks, layout)
     response = apply_status_policy(response)
     response = apply_review_reason_consistency_policy(response)
@@ -1230,6 +1238,40 @@ def _prepare_defect_evaluation(
     use_pinecone: bool = False,
     vision_note: str | None = None,
 ) -> DefectFinding | _PreparedDefectEvaluation:
+    owned = application_annexure_scope(defect, layout)
+    if owned is not None and layout:
+        # Ownership changes only this check's evidence view, never stored
+        # split labels or the shared manifest used by other checks.
+        layout = {
+            n: p
+            for n, p in layout.items()
+            if n in owned
+            or not any(
+                name.startswith("Annexure")
+                for name in parts_on_page(p.get("document_part"))
+            )
+        }
+        chunks = [c for c in chunks if c.get("page") is None or c.get("page") in layout]
+        if isinstance(visual_index, dict):
+            visual_index = dict(visual_index)
+            if defect.check_id in (visual_index.get("check_target_pages") or {}):
+                plans = dict(visual_index["check_target_pages"])
+                plans[defect.check_id] = [
+                    n for n in plans[defect.check_id] if int(n) in layout
+                ]
+                visual_index["check_target_pages"] = plans
+        if not owned:
+            defect = defect.model_copy(
+                update={
+                    key: [
+                        name
+                        for name in getattr(defect, key)
+                        if not name.startswith("Annexure")
+                    ]
+                    for key in ("inspect_parts", "context_parts", "dependency_parts")
+                }
+            )
+        evidence_workspace = EvidenceWorkspace.from_layout(layout)
     # Legal-source fields are catalogue-governance metadata.  They must not
     # short-circuit retrieval or replace the filing outcome.  The operational
     # requirement, applicability, manifest and filing evidence determine the
@@ -1530,6 +1572,7 @@ async def _finalize_defect_evaluation(
             "element_page_not_in_excerpts",
             "unreadable",
             "ambiguous",
+            "low_confidence",
         }
         and layout
     ):

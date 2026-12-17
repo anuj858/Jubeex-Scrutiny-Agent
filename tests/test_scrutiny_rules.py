@@ -539,7 +539,7 @@ def test_catalogue_ai_notes_explain_evidence_and_review_boundaries() -> None:
         assert "missing excerpt" in need_review.casefold(), defect.check_id
         assert "ocr silence" in need_review.casefold(), defect.check_id
         assert re.search(
-            r"does not justify|not sufficient", need_review, re.IGNORECASE
+            r"does not justify|not sufficient|not proof", need_review, re.IGNORECASE
         ), defect.check_id
         assert "legal-source gate" not in note.casefold()
         assert "rule verification pending" not in note.casefold()

@@ -46,7 +46,7 @@ from .prompt import (
     user_prompt,
 )
 from .references import load_reference_assets
-from .render import jpeg_data_url, preview_dpi, render_page_jpeg
+from .render import jpeg_data_url, native_typography, preview_dpi, render_page_jpeg
 from .schema import (
     PROMPT_VERSION,
     SIGNATURE_ROLES,
@@ -54,7 +54,9 @@ from .schema import (
     TYPE_ALIASES,
     VISUAL_SCHEMA,
     AnnexureMarkAssessment,
+    BlankFieldAssessment,
     PaginationAssessment,
+    TypographyAssessment,
     VisualFieldAssessment,
     VisualMark,
     VisualPageTarget,
@@ -480,8 +482,12 @@ def parse_vision_quality(
     if isinstance(raw.get("annexure_mark"), dict):
         try:
             annexure_mark = AnnexureMarkAssessment.model_validate(raw["annexure_mark"])
-            annexure_mark.bbox = safe_normalized_bbox(annexure_mark.bbox) if annexure_mark.bbox else None
-            if annexure_mark.state == "present" and (not annexure_mark.visible_text.strip() or not annexure_mark.bbox):
+            annexure_mark.bbox = (
+                safe_normalized_bbox(annexure_mark.bbox) if annexure_mark.bbox else None
+            )
+            if annexure_mark.state == "present" and (
+                not annexure_mark.visible_text.strip() or not annexure_mark.bbox
+            ):
                 annexure_mark.state = "uncertain"
         except ValidationError:
             annexure_mark = None
@@ -505,6 +511,26 @@ def parse_vision_quality(
                 pagination.state = "uncertain"
         except ValidationError:
             pagination = None
+    blanks = []
+    for value in raw.get("blank_fields") or []:
+        if not isinstance(value, dict):
+            continue
+        try:
+            field = BlankFieldAssessment.model_validate(value)
+            field.bbox = safe_normalized_bbox(field.bbox) if field.bbox else None
+            blanks.append(field)
+        except (ValidationError, TypeError, ValueError):
+            continue
+    typography = None
+    if isinstance(raw.get("typography"), dict):
+        try:
+            typography = TypographyAssessment.model_validate(raw["typography"])
+            # A model's raster estimate is not an absolute point-size measurement.
+            typography.body_font_size_pt = (target.native_typography or {}).get(
+                "body_font_size_pt"
+            )
+        except (ValidationError, TypeError, ValueError):
+            typography = None
     return VisualQualityAssessment(
         page=target.page,
         document_type=_document_type_for_page(target),
@@ -512,6 +538,13 @@ def parse_vision_quality(
         issue=str(raw.get("issue") or "")[:300],
         pagination=pagination,
         annexure_mark=annexure_mark,
+        blank_fields_inspected=(
+            raw.get("blank_fields_inspected") is True
+            and isinstance(raw.get("blank_fields"), list)
+            and len(blanks) == len(raw["blank_fields"])
+        ),
+        blank_fields=blanks,
+        typography=typography,
         confidence=max(0.0, min(1.0, confidence)),
         slot_id=target.slot_id,
         local_page=target.local_page,
@@ -620,6 +653,8 @@ async def analyze_page_image(
         document_types=target.document_types,
         nearby_text=target.markdown,
         local_page=target.local_page,
+        native_typography=target.native_typography,
+        inspection_features=target.inspection_features,
     )
     max_tokens = _int_env("VISION_MAX_OUTPUT_TOKENS", DEFAULT_VISION_MAX_TOKENS)
 
@@ -806,6 +841,8 @@ async def analyze_page_images(
             "local_page": target.local_page,
             "document_types": list(target.document_types),
             "nearby_text": target.markdown,
+            "native_typography": target.native_typography,
+            "inspection_features": target.inspection_features,
         }
         for target, _image in page_images
     ]
@@ -1364,6 +1401,14 @@ async def detect_visual_marks(
                             target.local_page,
                             dpi=dpi,
                         )
+                        if "typography" in target.inspection_features:
+                            target = target.model_copy(
+                                update={
+                                    "native_typography": await asyncio.to_thread(
+                                        native_typography, pdf_bytes, target.local_page
+                                    )
+                                }
+                            )
                 except (ValueError, OSError, RuntimeError) as exc:
                     logger.warning(
                         "Could not render page %s (local %s) for vision",
@@ -1402,6 +1447,16 @@ async def detect_visual_marks(
                                 target.local_page,
                                 dpi=dpi,
                             )
+                            if "typography" in target.inspection_features:
+                                target = target.model_copy(
+                                    update={
+                                        "native_typography": await asyncio.to_thread(
+                                            native_typography,
+                                            pdf_bytes,
+                                            target.local_page,
+                                        )
+                                    }
+                                )
                     except (ValueError, OSError, RuntimeError) as exc:
                         output[target.page] = _PageVisionResult(
                             marks=[], reason="render_failed", detail=str(exc)[:300]

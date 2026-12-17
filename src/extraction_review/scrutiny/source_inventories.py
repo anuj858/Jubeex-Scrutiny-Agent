@@ -4,6 +4,7 @@ import re
 
 from ..document_parts import parts_on_page
 from .citations import excerpt_label
+from .rules import check_requirement
 
 _ANNEXURE_REFERENCE = re.compile(
     r"\bANNEXURE\s*[-:–]?\s*([PAR](?:\s*[-/]\s*[IVX]+)?)[\s./–-]*(\d+)\b",
@@ -290,15 +291,36 @@ def matches_matter_title(text, layout):
         ).casefold(),
     )
     parties = []
+    roles = set()
+    previous = ""
     for line in text.splitlines():
-        clean = re.sub(r"<[^>]+>|[*_#]", "", line).strip()
-        match = re.match(
-            r"(.+?)\s*(?:\.{2,}|…|–|—)\s*(?:Petitioner|Appellant|Respondent)s?\b",
+        clean = re.sub(r"<[^>]+>|[*_#]", "", line).strip().lstrip("- ")
+        if not clean:
+            continue
+        labelled = re.match(
+            r"(?:\.{2,}|…)?\s*(Petitioner|Appellant|Respondent)s?\s*:\s*(.+)",
             clean,
             re.IGNORECASE,
         )
-        if match:
-            name = re.sub(r"^versus\s+", "", match[1], flags=re.IGNORECASE)
+        role_only = re.fullmatch(
+            r"(?:\.{2,}|…|–|—)\s*(Petitioner|Appellant|Respondent)s?\.?",
+            clean,
+            re.IGNORECASE,
+        )
+        match = re.match(
+            r"(.+?)\s*(?:\.{2,}|…|–|—)\s*(Petitioner|Appellant|Respondent)s?\b",
+            clean,
+            re.IGNORECASE,
+        )
+        if labelled or match or (role_only and previous):
+            name, role = (
+                (labelled[2], labelled[1])
+                if labelled
+                else (match[1], match[2])
+                if match
+                else (previous, role_only[1])
+            )
+            name = re.sub(r"^(?:versus\s+|the\s+)", "", name, flags=re.IGNORECASE)
             name = re.sub(
                 r"\s*(?:&|and)?\s*\b(?:ors|others)\.?\s*$",
                 "",
@@ -306,6 +328,77 @@ def matches_matter_title(text, layout):
                 flags=re.IGNORECASE,
             )
             parties.append(re.sub(r"\W+", "", name.casefold()))
-    return len(parties) >= 2 and all(
-        len(name) >= 5 and name in corpus for name in parties
+            roles.add("respondent" if role.casefold() == "respondent" else "petitioner")
+        previous = clean
+    return (
+        roles == {"petitioner", "respondent"}
+        and len(parties) >= 2
+        and all(len(name) >= 5 and name in corpus for name in parties)
     )
+
+
+def application_annexure_scope(defect, layout):
+    """Return owned annexure pages, or None when ownership is unresolved.
+
+    Absence is established only from complete labelled applications through
+    their prayers. Unknown ownership retains the broader evidence scope.
+    """
+    wording = check_requirement(defect).casefold()
+    if not layout or not re.search(
+        r"application\s+and\s+(?:its|their)\s+annexures|annexures\s+to\s+the\s+application",
+        wording,
+    ):
+        return None
+    groups = {}
+    for page in layout.values():
+        labels = parts_on_page(page.get("document_part"))
+        if not labels:
+            return None
+        if any(re.match(r"Application\b", label, re.IGNORECASE) for label in labels):
+            groups.setdefault(page.get("slot_id") or tuple(labels), []).append(page)
+    if not groups:
+        return None
+    owned = set()
+    for slot, pages in groups.items():
+        content = re.sub(
+            r"<[^>]+>|[*_#]",
+            "",
+            "\n".join(str(p.get("markdown") or p.get("text") or "") for p in pages),
+        )
+        if any(
+            not str(p.get("markdown") or p.get("text") or "").strip() for p in pages
+        ):
+            return None
+        if (
+            not re.search(r"(?im)^\s*APPLICATION\b", content)
+            or not re.search(r"\bprayer\b|\bprayed\b", content, re.IGNORECASE)
+            or re.search(r"\[(?:unreadable|illegible|unparsed)", content, re.IGNORECASE)
+        ):
+            return None
+        explicit = {
+            n
+            for n, p in layout.items()
+            if str(p.get("application_slot_id") or p.get("parent_slot_id") or "")
+            == str(slot)
+            and any(
+                label.startswith("Annexure")
+                for label in parts_on_page(p.get("document_part"))
+            )
+        }
+        if re.search(
+            r"\bannex\w*|\battach\w*|\benclos\w*|\bexhibits?\b|\bschedules?\b",
+            content,
+            re.IGNORECASE,
+        ):
+            refs = annexure_references(content)
+            available = set()
+            for n in explicit:
+                available.update(
+                    annexure_references(
+                        " ".join(parts_on_page(layout[n].get("document_part")))
+                    )
+                )
+            if not explicit or not refs or not refs.issubset(available):
+                return None
+        owned.update(explicit)
+    return owned

@@ -435,15 +435,30 @@ def apply_supporting_affidavit_policy(defect, response, layout, chunks, visual_i
                 re.IGNORECASE | re.DOTALL,
             )
         )
-        if not record_proof or any(
-            re.search(
-                r"another matter|not part of.{0,30}record|not covered|new annexure|outside.{0,30}record",
-                e.detail,
-                re.IGNORECASE,
+        # A model's uncertainty or two different dates cannot defeat affirmative
+        # record evidence. Preserve an actual source-supported exclusion instead.
+        record_conflict = any(
+            ref.page in layout
+            and " ".join(_clean(ref.quote).split()).casefold()
+            in " ".join(
+                _clean(
+                    str(
+                        layout[ref.page].get("markdown")
+                        or layout[ref.page].get("text")
+                        or ""
+                    )
+                ).split()
+            ).casefold()
+            and re.search(
+                r"(?:annexure\s*[A-Z-]*\d+|this document|these documents).{0,100}"
+                r"(?:not\s+(?:part\s+of|filed\s+(?:in|before)|produced\s+(?:in|before))|outside).{0,50}(?:record|court)|"
+                r"(?:annexure\s*[A-Z-]*\d+|this document).{0,100}another matter",
+                _clean(ref.quote),
+                re.IGNORECASE | re.DOTALL,
             )
-            for e in response.elements
-            if e.state in {"missing", "incomplete"}
-        ):
+            for ref in response.evidence
+        )
+        if not record_proof or record_conflict:
             return response
     for number, page in pages.items():
         text = str(page.get("markdown") or page.get("text") or "")
