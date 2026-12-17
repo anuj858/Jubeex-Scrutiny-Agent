@@ -21,7 +21,7 @@ Resources:
         EncryptionType: AES256
       LifecyclePolicy:
         LifecyclePolicyText: >-
-          {"rules":[{"rulePriority":1,"description":"Keep sixty production images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":60},"action":{"type":"expire"}}]}
+          {"rules":[{"rulePriority":1,"description":"Keep twenty production images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":20},"action":{"type":"expire"}}]}
       Tags:
         - Key: Environment
           Value: production
@@ -34,7 +34,7 @@ Resources:
       ClusterName: jubeex-prod-ai-cluster
       ClusterSettings:
         - Name: containerInsights
-          Value: enabled
+          Value: disabled
       Tags:
         - Key: Environment
           Value: production
@@ -330,12 +330,20 @@ Outputs:
       Name: jubeex-production-ingestion-queue-url
   IngestionQueueArn:
     Value: !GetAtt ProdIngestionQueue.Arn
+  IngestionQueueName:
+    Value: !GetAtt ProdIngestionQueue.QueueName
+    Export:
+      Name: jubeex-production-ingestion-queue-name
   ScrutinyQueueUrl:
     Value: !Ref ProdScrutinyQueue
     Export:
       Name: jubeex-production-scrutiny-queue-url
   ScrutinyQueueArn:
     Value: !GetAtt ProdScrutinyQueue.Arn
+  ScrutinyQueueName:
+    Value: !GetAtt ProdScrutinyQueue.QueueName
+    Export:
+      Name: jubeex-production-scrutiny-queue-name
   NamespaceId:
     Value: !Ref ProdNamespace
   DiscoveryServiceArn:

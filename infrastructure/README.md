@@ -5,8 +5,9 @@ The existing `jubeex-ai-cluster` is the combined `dev-staging` environment.
 CloudWatch, IAM, and private service-discovery resources. It imports only the
 production artifact bucket created by the full-application core stack.
 `production-services.yaml` bootstraps the four ECS services after their first
-production task definitions are registered. Both worker services start at one
-task and scale between one and four tasks at a 60% CPU target.
+production task definitions are registered. Worker services start from zero,
+start when their SQS queue receives work, can scale out at a 60% CPU target,
+and return to zero only after visible, in-flight, and delayed work stay empty.
 
 ## CI/CD behavior
 
@@ -19,6 +20,10 @@ revisions, and updates ECS with the deployment circuit breaker enabled.
 - Manual reruns use the selected branch, so `main` remains production-only and
   `jubeex-dev` remains dev/staging-only.
 - AWS authentication uses environment-scoped GitHub OIDC roles.
+- The production role's least-privilege inline policy is tracked at
+  `iam/github-actions-production-policy.json`. The deployment reads the two
+  production queue depths and therefore needs `sqs:GetQueueAttributes` only
+  for those queue ARNs.
 - Dev/staging and production use separate buckets, queues, secrets, cluster,
   task roles, log group, and Pinecone namespaces.
 

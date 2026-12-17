@@ -182,8 +182,106 @@ Resources:
         TargetValue: 60
         ScaleInCooldown: 300
         ScaleOutCooldown: 60
+        DisableScaleIn: true
         PredefinedMetricSpecification:
           PredefinedMetricType: ECSServiceAverageCPUUtilization
+
+  IngestionWorkerQueueScaleOutPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: jubeex-prod-ingestion-worker-queue-scale-out
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref IngestionWorkerScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+
+  IngestionWorkerQueueScaleInPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: jubeex-prod-ingestion-worker-queue-scale-in
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref IngestionWorkerScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ExactCapacity
+        Cooldown: 600
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: 0
+
+  IngestionWorkerQueueScaleOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: jubeex-prod-ingestion-worker-queue-scale-out
+      AlarmDescription: Start an ingestion worker when queued work is visible
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !ImportValue jubeex-production-ingestion-queue-name
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref IngestionWorkerQueueScaleOutPolicy
+
+  IngestionWorkerQueueScaleInAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: jubeex-prod-ingestion-worker-queue-scale-in
+      AlarmDescription: Stop ingestion workers after the queue and in-flight work stay empty
+      ComparisonOperator: LessThanThreshold
+      Threshold: 1
+      EvaluationPeriods: 10
+      DatapointsToAlarm: 10
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: visible
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesVisible
+              Dimensions:
+                - Name: QueueName
+                  Value: !ImportValue jubeex-production-ingestion-queue-name
+            Period: 60
+            Stat: Maximum
+          ReturnData: false
+        - Id: inflight
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesNotVisible
+              Dimensions:
+                - Name: QueueName
+                  Value: !ImportValue jubeex-production-ingestion-queue-name
+            Period: 60
+            Stat: Maximum
+          ReturnData: false
+        - Id: delayed
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesDelayed
+              Dimensions:
+                - Name: QueueName
+                  Value: !ImportValue jubeex-production-ingestion-queue-name
+            Period: 60
+            Stat: Maximum
+          ReturnData: false
+        - Id: backlog
+          Expression: visible + inflight + delayed
+          Label: Ingestion queue total work
+          ReturnData: true
+      AlarmActions:
+        - !Ref IngestionWorkerQueueScaleInPolicy
 
   ScrutinyWorkerScalableTarget:
     Type: AWS::ApplicationAutoScaling::ScalableTarget
@@ -208,8 +306,106 @@ Resources:
         TargetValue: 60
         ScaleInCooldown: 300
         ScaleOutCooldown: 60
+        DisableScaleIn: true
         PredefinedMetricSpecification:
           PredefinedMetricType: ECSServiceAverageCPUUtilization
+
+  ScrutinyWorkerQueueScaleOutPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: jubeex-prod-scrutiny-worker-queue-scale-out
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref ScrutinyWorkerScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+
+  ScrutinyWorkerQueueScaleInPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: jubeex-prod-scrutiny-worker-queue-scale-in
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref ScrutinyWorkerScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ExactCapacity
+        Cooldown: 600
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: 0
+
+  ScrutinyWorkerQueueScaleOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: jubeex-prod-scrutiny-worker-queue-scale-out
+      AlarmDescription: Start a scrutiny worker when queued work is visible
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !ImportValue jubeex-production-scrutiny-queue-name
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref ScrutinyWorkerQueueScaleOutPolicy
+
+  ScrutinyWorkerQueueScaleInAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: jubeex-prod-scrutiny-worker-queue-scale-in
+      AlarmDescription: Stop scrutiny workers after the queue and in-flight work stay empty
+      ComparisonOperator: LessThanThreshold
+      Threshold: 1
+      EvaluationPeriods: 10
+      DatapointsToAlarm: 10
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: visible
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesVisible
+              Dimensions:
+                - Name: QueueName
+                  Value: !ImportValue jubeex-production-scrutiny-queue-name
+            Period: 60
+            Stat: Maximum
+          ReturnData: false
+        - Id: inflight
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesNotVisible
+              Dimensions:
+                - Name: QueueName
+                  Value: !ImportValue jubeex-production-scrutiny-queue-name
+            Period: 60
+            Stat: Maximum
+          ReturnData: false
+        - Id: delayed
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesDelayed
+              Dimensions:
+                - Name: QueueName
+                  Value: !ImportValue jubeex-production-scrutiny-queue-name
+            Period: 60
+            Stat: Maximum
+          ReturnData: false
+        - Id: backlog
+          Expression: visible + inflight + delayed
+          Label: Scrutiny queue total work
+          ReturnData: true
+      AlarmActions:
+        - !Ref ScrutinyWorkerQueueScaleInPolicy
 
 Outputs:
   ApiServiceName:

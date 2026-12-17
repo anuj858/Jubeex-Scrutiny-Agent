@@ -10,6 +10,7 @@ venv/
 workflows.db
 qa_reports/
 package-lock.json
+!ui/package-lock.json
 node_modules/
 ui/node_modules/
 ui/dist/
