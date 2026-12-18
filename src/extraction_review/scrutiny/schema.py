@@ -873,7 +873,9 @@ def _compact_review_reason(reason: str) -> str:
     if not value or _is_mark_label_list(value):
         return ""
     clauses = [
-        item.strip() for item in re.split(r"(?<=[.!?])\s+", value) if item.strip()
+        item.strip()
+        for item in re.split(r"(?<!\bNo\.)(?<!\bNos\.)(?<=[.!?])\s+", value)
+        if item.strip()
     ]
     substantive = [
         item
@@ -1882,8 +1884,26 @@ def apply_scope_coverage_policy(
     scope_complete: bool,
     prompt_truncated: bool = False,
 ) -> DefectResponse:
-    """Do not publish collection-wide compliance from a semantic sample."""
-    if response.status != "compliant" or scope_complete:
+    """Collection-wide compliance and document absence require complete evidence.
+
+    A local blank or mismatch can be proved on one page. Claiming that an
+    attachment does not exist anywhere in the filing cannot.
+    """
+    failure_details = [
+        e.detail for e in response.elements if e.state in {"missing", "incomplete"}
+    ]
+    absence = response.status == "defect_found" and all(
+        re.search(
+            r"\b(?:copy|order|document|application|annexure)\b.{0,120}\b(?:not\s+(?:filed|included|attached|annexed)|missing\s+from)\b|"
+            r"\b(?:no|missing)\s+(?:certified\s+|true\s+)?(?:copy|order|document|application|annexure)\b",
+            detail,
+            re.IGNORECASE,
+        )
+        for detail in (
+            failure_details or [response.summary + " " + response.conclusion]
+        )
+    )
+    if scope_complete or (response.status != "compliant" and not absence):
         return response
     detail = (
         "The complete relevant evidence exceeded the prompt evidence limit."
@@ -1926,13 +1946,13 @@ def apply_element_status_contract_policy(
         for item in response.elements
         if item.state in {"missing", "incomplete"} and item not in unproven
     ]
+    for item in unproven:
+        item.state = "not_visible"
     if (
         unproven
         and not established
         and response.status in {"defect_found", "needs_review", "compliant"}
     ):
-        for item in unproven:
-            item.state = "not_visible"
         response.status = "needs_review"
         response.gap = "ambiguous"
         response.review_reason = response.gap_detail = (
@@ -2911,7 +2931,8 @@ _ADMITTED_UNCERTAINTY = re.compile(
     r"\b(?:not|never)\s+(?:clearly\s+)?(?:established|determined|verified|confirmed)|"
     r"\b(?:does|do|did)\s+not\s+(?:establish|prove|confirm|verify)\b|"
     r"\b(?:not\s+enough|insufficient)\s+(?:evidence|proof)\b|"
-    r"\b(?:unclear|uncertain|undetermined|insufficient\s+evidence|inconclusive|"
+    r"\bno\s+(?:reliable\s+)?(?:measurement|assessment|observation|verification)\b|"
+    r"\b(?:unclear|uncertain|undetermined|unresolved|unverified|insufficient\s+evidence|inconclusive|"
     r"requires?\s+(?:manual\s+)?review)\b",
     re.IGNORECASE,
 )
@@ -3454,7 +3475,9 @@ def _application_proof(
         # below remains an exact passage from the original source.
         for paragraph in re.split(r"\n\s*\n", text):
             heading = html.unescape(re.sub(r"<[^>]+>", "", paragraph))
-            if re.match(r"^[ \t#*>_]*APPLICATION\b", heading, re.IGNORECASE) and pattern.search(heading):
+            if re.match(
+                r"^[ \t#*>_]*APPLICATION\b", heading, re.IGNORECASE
+            ) and pattern.search(heading):
                 return [EvidenceRef(page=number, quote=paragraph)]
     return []
 

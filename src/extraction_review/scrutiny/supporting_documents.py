@@ -6,7 +6,7 @@ import re
 from ..document_parts import parts_on_page, required_parts_for_defect
 from .rules import check_requirement
 from .schema import EvidenceRef, _set_accuracy_outcome
-from .source_inventories import matches_matter_title
+from .source_inventories import annexure_references, matches_matter_title
 
 
 def _clean(text):
@@ -70,7 +70,14 @@ def apply_application_scope_policy(defect, response, layout, *, scope_complete):
     if (
         not layout
         or not scope_complete
-        or any(not parts_on_page(p.get("document_part")) for p in layout.values())
+        or any(
+            not parts_on_page(p.get("document_part"))
+            or any(
+                name.casefold() in {"other", "unidentified", "unclassified"}
+                for name in parts_on_page(p.get("document_part"))
+            )
+            for p in layout.values()
+        )
     ):
         return response
     wording = check_requirement(defect).casefold()
@@ -83,7 +90,11 @@ def apply_application_scope_policy(defect, response, layout, *, scope_complete):
         bool(re.search(r"annexures?\s+to\s+the\s+application", wording))
         and "chronological" in wording
     )
-    if not (substitution or chronology):
+    subsequent = (
+        "subsequent application" in wording and "earlier application" in wording
+    )
+    additional = "additional documents" in wording and "permission" in wording
+    if not (substitution or chronology or subsequent or additional):
         return response
     applications = {
         n: p
@@ -121,7 +132,111 @@ def apply_application_scope_policy(defect, response, layout, *, scope_complete):
             r"\bprayer\b|\bprayed\b", content, re.IGNORECASE
         ):
             return response  # A cover page alone does not establish attachment absence.
-    if substitution:
+    if subsequent:
+        # The old application inside an annexure is evidence of history,
+        # not a current subsequent application under the cited bail provision.
+        for group in groups.values():
+            content = _clean(
+                "\n".join(str(p.get("markdown") or p.get("text") or "") for p in group)
+            )
+            heading = re.split(
+                r"\bMOST\s+RESPECTFULLY\s+SHOWETH\b|\bFACTS\b",
+                content,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            if not re.search(
+                r"APPLICATION\s+(?:FOR|SEEKING)\s+(?:EXEMPTION|CONDONATION)",
+                heading,
+                re.IGNORECASE,
+            ):
+                return response
+        petition = "\n".join(
+            _clean(str(p.get("markdown") or p.get("text") or ""))
+            for p in layout.values()
+            if "Main Petition" in parts_on_page(p.get("document_part"))
+        )
+        if not re.search(r"SPECIAL\s+LEAVE\s+PETITION", petition, re.IGNORECASE):
+            return response
+        summary = "No current subsequent bail application activates this earlier-order attachment check."
+        observed = "The current main filing is an SLP. Every complete current application seeks exemption or condonation; a subsequent bail application reproduced inside an Annexure belongs to the earlier proceeding. This does not decide independent SLP attachment requirements."
+    elif additional:
+        if re.search(
+            r"application.{0,100}permission.{0,100}additional",
+            app_text,
+            re.IGNORECASE | re.DOTALL,
+        ):
+            return response
+        petition = "\n".join(
+            _clean(str(p.get("markdown") or p.get("text") or ""))
+            for p in layout.values()
+            if "Main Petition" in parts_on_page(p.get("document_part"))
+        )
+        certificate = "\n".join(
+            _clean(str(p.get("markdown") or p.get("text") or ""))
+            for p in layout.values()
+            if "AOR's Certificate" in parts_on_page(p.get("document_part"))
+        )
+        declared = re.search(
+            r"[\"“]?P\s*[-–]\s*(\d+)[\"”]?\s*to\s*[\"“]?P\s*[-–]\s*(\d+).{0,300}record",
+            petition,
+            re.IGNORECASE | re.DOTALL,
+        )
+        filed = {
+            mark
+            for p in layout.values()
+            for mark in annexure_references(
+                " ".join(parts_on_page(p.get("document_part")))
+            )
+        }
+        if not declared or not filed or not matches_matter_title(certificate, layout):
+            return response
+        start, end = map(int, declared.group(1, 2))
+        if (
+            end < start
+            or end - start > 2000
+            or not filed.issubset({f"P{n}" for n in range(start, end + 1)})
+        ):
+            return response
+        if not re.search(
+            r"No additional facts,? documents or grounds have been taken or relied upon",
+            certificate,
+            re.IGNORECASE,
+        ):
+            return response
+        # Preserve a positive current-filing exception, not merely the
+        # model's interpretation of a historical A/number reference.
+        if re.search(
+            r"(?:additional|new)\s+(?:documents|grounds|material)|not\s+(?:part\s+of|on)\s+the\s+record",
+            petition,
+            re.IGNORECASE,
+        ):
+            return response
+        if any(
+            ref.page in layout
+            and " ".join(_clean(ref.quote).split()).casefold()
+            in " ".join(
+                _clean(
+                    str(
+                        layout[ref.page].get("markdown")
+                        or layout[ref.page].get("text")
+                        or ""
+                    )
+                ).split()
+            ).casefold()
+            and re.search(
+                r"(?:this document|these documents|annexure\s*[A-Z-]*\d+).{0,100}(?:not\s+(?:part\s+of|filed\s+before)|outside).{0,50}(?:record|court)",
+                _clean(ref.quote),
+                re.IGNORECASE | re.DOTALL,
+            )
+            for ref in response.evidence
+        ):
+            return response
+        summary = (
+            "The current filing declares the filed Annexures part of the record below."
+        )
+        observed = "The Main Petition's record declaration covers every filed Annexure label, and the matter-matched filing certificate expressly excludes additional facts, documents and grounds. Internal annexure references in the earlier application do not contradict those current-filing declarations."
+    elif substitution:
         current_parts = {
             part
             for p in layout.values()
@@ -170,9 +285,26 @@ def apply_application_scope_policy(defect, response, layout, *, scope_complete):
             return response
         summary = "The filed application contains no annexure set requiring a chronology comparison."
         observed = "The complete application states its facts and prayer without identifying or appending an annexure set. Annexures to the Main Petition do not activate this application-specific check."
+    evidence_pages = (
+        {
+            n: p
+            for n, p in layout.items()
+            if "AOR's Certificate" in parts_on_page(p.get("document_part"))
+            or (
+                "Main Petition" in parts_on_page(p.get("document_part"))
+                and re.search(
+                    r"record",
+                    _clean(str(p.get("markdown") or p.get("text") or "")),
+                    re.IGNORECASE,
+                )
+            )
+        }
+        if additional
+        else applications
+    )
     response.evidence = [
         EvidenceRef(page=n, quote=str(p.get("markdown") or p.get("text") or ""))
-        for n, p in list(applications.items())[:3]
+        for n, p in list(evidence_pages.items())[:3]
     ]
     return _set_accuracy_outcome(
         response,
@@ -192,7 +324,12 @@ def apply_representation_declaration_policy(
         return response
     wording = check_requirement(defect).casefold()
     listing = "listing proforma" in wording and "signed" in wording
-    refiling = bool(re.search(r"re[ -]?filing", wording)) and "declaration" in wording
+    fresh_affidavit = (
+        bool(re.search(r"re[ -]?filing", wording)) and "fresh affidavit" in wording
+    )
+    refiling = bool(re.search(r"re[ -]?filing", wording)) and (
+        "declaration" in wording or fresh_affidavit
+    )
     if not (listing or refiling):
         return response
     part = "Listing Proforma" if listing else "AOR's Declaration"
@@ -262,7 +399,7 @@ def apply_representation_declaration_policy(
                 and cure_only
                 and bool(
                     re.search(
-                        r"addition|alteration|modif|fresh affidavit",
+                        r"addition|alteration|modif|fresh affidavit|filing history|refiling status",
                         claim,
                         re.IGNORECASE,
                     )

@@ -88,6 +88,27 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
         [response.observed, response.conclusion, response.review_reason]
         + [element.detail for element in response.elements]
     )
+    wording = check_requirement(defect).casefold()
+    if (
+        "cause title" in wording
+        and "status" in wording
+        and re.search(r"blank|missing|empty|not stated", details, re.IGNORECASE)
+    ):
+        reasons.append(
+            "Re-read the original cause-title word positions and all table fragments. Role words promoted to a Markdown header still belong to the party row at that vertical position. Identify the actual party and column; preserve a genuinely blank or contradictory role."
+        )
+    if (
+        "refiling" in wording
+        and "affidavit" in wording
+        and response.status == "needs_review"
+    ):
+        reasons.append(
+            "Evaluate the current matter-matched affidavit against the current draft date and supporting-facts clause. A fresh affidavit is required for material changes on refiling, not merely because a category is selected. If the current affidavit already satisfies every applicable date/support element, unknown filing history alone does not establish an unmet element. Preserve evidence of later material changes or a genuinely stale affidavit."
+        )
+    if response.status == "defect_found" and "additional documents" in wording:
+        reasons.append(
+            "Establish additional material from the current petition, not an A/number reference inside an annexed earlier application. Read the current Rule 5 declaration and matter-matched certificate; identify a source-supported exception before requiring permission."
+        )
     if _VAGUE.search(details):
         reasons.append(
             "Identify the actual party, signature block, provision or field; generic references do not explain a filing defect."

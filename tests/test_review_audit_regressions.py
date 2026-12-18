@@ -2098,3 +2098,494 @@ def test_field_features_cover_middle_affidavit_pages_without_expanding_other_che
         plan_defect_images([catalogue.defect("D-268")], layout)
     )
     assert all(not t.inspection_features for t in unrelated)
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "A 14-point measurement is recorded on page 91, but no measurement is supplied for pages 92–93.",
+        "Whether the alterations were initialled is unresolved.",
+        "The spacing observations do not establish an authored double-line spacing setting.",
+    ],
+)
+def test_unverified_measurements_and_unresolved_observations_are_not_failures(detail):
+    item = response(
+        status="needs_review",
+        elements=[ElementFinding(name="Typography", state="incomplete", detail=detail)],
+        evidence=[EvidenceRef(page=91, quote="APPLICATION")],
+    )
+    result = apply_element_status_contract_policy(
+        item, scope_complete=True, visual_required=True, visual_complete=True
+    )
+    assert result.status == "needs_review"
+    assert result.elements[0].state == "not_visible"
+
+
+def test_uncertain_element_does_not_erase_a_separate_proved_failure():
+    item = response(
+        elements=[
+            ElementFinding(
+                name="Spacing", state="incomplete", detail="The spacing is unresolved."
+            ),
+            ElementFinding(
+                name="Legibility",
+                state="incomplete",
+                detail="The paragraph is visibly obscured by a black rectangle.",
+            ),
+        ],
+        evidence=[EvidenceRef(page=92, quote="PRAYER")],
+    )
+    result = apply_element_status_contract_policy(
+        item, scope_complete=True, visual_required=True, visual_complete=True
+    )
+    assert result.status == "defect_found" and result.elements[0].state == "not_visible"
+
+
+@pytest.mark.parametrize(
+    "complete,expected", [(False, "needs_review"), (True, "defect_found")]
+)
+def test_missing_order_requires_complete_scope(complete, expected):
+    from extraction_review.scrutiny.schema import apply_scope_coverage_policy
+
+    item = response(
+        "D-300",
+        status="defect_found",
+        summary="The copy of the Sessions Court order is not included in the current filing.",
+    )
+    result = apply_scope_coverage_policy(
+        item, scope_complete=complete, prompt_truncated=not complete
+    )
+    assert result.status == expected
+    if not complete:
+        assert result.gap == "element_page_not_in_excerpts"
+
+
+def test_positive_local_blank_is_not_withheld_for_unrelated_incomplete_scope():
+    from extraction_review.scrutiny.schema import apply_scope_coverage_policy
+
+    item = response(
+        "D-119",
+        status="defect_found",
+        summary="The affidavit paragraph range is visibly blank.",
+    )
+    assert (
+        apply_scope_coverage_policy(item, scope_complete=False).status == "defect_found"
+    )
+
+
+def _filing_context_fixture():
+    return {
+        24: {
+            "document_part": "Main Petition",
+            "text": "SPECIAL LEAVE PETITION (CRIMINAL)\nLakhan Mucchal ...Petitioner\nState of Madhya Pradesh ...Respondent\nThe Annexures Numbers “P-1” to “P-13” are true copies of the documents which formed part of the records of the case in the Court below.",
+        },
+        35: {
+            "document_part": "AOR's Certificate",
+            "text": "Lakhan Mucchal ...Petitioner\nState of Madhya Pradesh ...Respondent\nNo additional facts, documents or grounds have been taken or relied upon in the Special Leave Petition.",
+        },
+        76: {
+            "document_part": "Annexure P-9",
+            "text": "MCRC No. 18029 of 2025. TRUE COPY.",
+        },
+        83: {
+            "document_part": "Annexure P-11",
+            "text": "SECOND BAIL APPLICATION UNDER SECTION 483 OF BNSS\nAnnexure-A/4 is annexed herewith.",
+        },
+        91: {
+            "document_part": "Application 1",
+            "slot_id": "app",
+            "text": "APPLICATION FOR EXEMPTION ON FILING CERTIFIED COPY\nMOST RESPECTFULLY SHOWETH:\nThe High Court considered Section 483 BNSS.\nPRAYER\nGrant exemption.",
+        },
+    }
+
+
+@pytest.mark.parametrize("code", ["D-228", "D-300"])
+def test_historical_application_does_not_activate_current_application_requirement(code):
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+    )
+
+    layout = _filing_context_fixture()
+    item = response(
+        code,
+        status="defect_found",
+        summary="ANNEXURE-A/4 or the earlier order is absent.",
+    )
+    result = apply_application_scope_policy(
+        get_catalogue().defect(code), item, layout, scope_complete=True
+    )
+    assert result.status == "not_applicable"
+
+
+@pytest.mark.parametrize(
+    "variation",
+    ["current_additional", "outside_range", "no_certificate", "unknown_page"],
+)
+def test_additional_material_scope_preserves_genuine_or_unresolved_exceptions(
+    variation,
+):
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+    )
+
+    layout = _filing_context_fixture()
+    if variation == "current_additional":
+        layout[24]["text"] += (
+            "\nAdditional documents not on the record are relied upon."
+        )
+    if variation == "outside_range":
+        layout[100] = {"document_part": "Annexure P-14", "text": "New document."}
+    if variation == "no_certificate":
+        del layout[35]
+    if variation == "unknown_page":
+        layout[101] = {"text": "Unidentified page."}
+    item = response("D-228", status="defect_found")
+    result = apply_application_scope_policy(
+        get_catalogue().defect("D-228"), item, layout, scope_complete=True
+    )
+    assert result.status == "defect_found"
+
+
+@pytest.mark.parametrize(
+    "variation", ["current_bail", "incomplete_application", "partial_scope"]
+)
+def test_actual_subsequent_application_or_incomplete_scope_is_not_waived(variation):
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_application_scope_policy,
+    )
+
+    layout = _filing_context_fixture()
+    if variation == "current_bail":
+        layout[91]["text"] = (
+            "APPLICATION FOR BAIL UNDER SECTION 483 BNSS\nPRAYER\nGrant bail on this second application."
+        )
+    if variation == "incomplete_application":
+        layout[91]["text"] = "APPLICATION FOR EXEMPTION"
+    item = response("D-300", status="defect_found")
+    result = apply_application_scope_policy(
+        get_catalogue().defect("D-300"),
+        item,
+        layout,
+        scope_complete=variation != "partial_scope",
+    )
+    assert result.status == "defect_found"
+
+
+def test_cause_title_position_aid_reads_roles_without_inventing_a_missing_role():
+    from extraction_review.scrutiny.source_inventories import (
+        party_status_position_context,
+    )
+
+    layout = {
+        24: {
+            "document_part": "Main Petition",
+            "markdown": "Position of parties\n| State of Madhya Pradesh | | |",
+            "words": [
+                {"t": "Respondent", "x": 0.52, "y": 0.63},
+                {"t": "Respondent", "x": 0.72, "y": 0.63},
+            ],
+        }
+    }
+    result = party_status_position_context(get_catalogue().defect("D-223"), layout)
+    assert "x=0.52 Respondent | x=0.72 Respondent" in result
+    assert "not proof of a blank PDF cell" in result
+    assert not party_status_position_context(get_catalogue().defect("D-204"), layout)
+    layout[24]["words"] = []
+    assert not party_status_position_context(get_catalogue().defect("D-223"), layout)
+
+
+def test_historical_excerpt_headers_keep_their_proceeding_ownership():
+    text = _format_evidence(
+        [chunk(87, "Annexure P-11", "Annexure-A/4 is annexed herewith.")]
+    )
+    assert "belong to its own proceeding" in text
+    assert "Annexure-A/4 is annexed herewith." in text
+
+
+@pytest.mark.parametrize("dots", ["...", "…"])
+def test_title_matching_handles_a_role_alone_before_inline_matching(dots):
+    from extraction_review.scrutiny.source_inventories import matches_matter_title
+
+    layout = _filing_context_fixture()
+    text = f"Lakhan Mucchal\n\n{dots}Petitioner\nVersus\nThe State of Madhya Pradesh\n\n{dots} Respondent"
+    assert matches_matter_title(text, layout)
+    assert not matches_matter_title(
+        text.replace("Lakhan Mucchal", "Another Person"), layout
+    )
+
+
+def test_review_reason_keeps_number_after_legal_case_abbreviation():
+    from extraction_review.scrutiny.schema import _compact_review_reason
+
+    text = "The record relationship cannot be decided: MCRC No. 26089/2025 differs from MCRC No. 18029/2025."
+    result = _compact_review_reason(text)
+    assert "26089/2025" in result and "18029/2025" in result
+
+
+def test_reviewed_index_and_refiling_notes_do_not_repeat_a_disproved_obligation():
+    index = get_catalogue().defect("D-58")
+    assert "first seven entries" not in index.requirement.casefold()
+    assert not any("respectively" in v and "A1, A2" in v for v in index.where_to_look)
+    assert "Excluding Notesheet" in index.ai_note
+    assert any("AA, AB" in step and "B–B7" in step for step in index.where_to_look)
+    assert any("Supreme Court cause title" in step for step in index.where_to_look)
+    refiling = get_catalogue().defect("D-153")
+    assert "material changes" in refiling.requirement
+    assert "Equal dates satisfy" in refiling.ai_note
+    assert any(
+        '"VERIFICATION"' in step and '"DRAWN ON"' in step
+        for step in refiling.where_to_look
+    )
+    assert (
+        "unknown filing history" not in refiling.ai_note or "alone" in refiling.ai_note
+    )
+
+
+def _positioned_title_fixture():
+    return {
+        24: {
+            "document_part": "Main Petition",
+            "markdown": "Position of parties\n| | Before High Court | Before this Court |\n| Lakhan Mucchal | Petitioner | Petitioner |\n\n| | Respondent | Respondent |\n| State of Madhya Pradesh | | |",
+            "words": [
+                {"t": "Before", "x": 0.52, "y": 0.36},
+                {"t": "Before", "x": 0.72, "y": 0.36},
+                {"t": "Lakhan", "x": 0.16, "y": 0.42},
+                {"t": "Mucchal", "x": 0.24, "y": 0.42},
+                {"t": "Petitioner", "x": 0.52, "y": 0.46},
+                {"t": "Petitioner", "x": 0.72, "y": 0.46},
+                {"t": "State", "x": 0.16, "y": 0.59},
+                {"t": "of", "x": 0.23, "y": 0.59},
+                {"t": "Madhya", "x": 0.25, "y": 0.59},
+                {"t": "Pradesh", "x": 0.34, "y": 0.59},
+                {"t": "Respondent", "x": 0.52, "y": 0.63},
+                {"t": "Respondent", "x": 0.72, "y": 0.63},
+            ],
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "variation,expected",
+    [
+        ("fragmented", "compliant"),
+        ("missing_role", "defect_found"),
+        ("wrong_row", "defect_found"),
+        ("continuation", "defect_found"),
+        ("real_mismatch", "defect_found"),
+    ],
+)
+def test_original_status_cells_repair_only_proved_markdown_blank_errors(
+    variation, expected
+):
+    from extraction_review.scrutiny.page_evidence import apply_page_evidence_policy
+
+    layout = _positioned_title_fixture()
+    if variation == "missing_role":
+        layout[24]["words"].pop()
+    if variation == "wrong_row":
+        layout[24]["words"][-1]["y"] = 0.9
+    if variation == "continuation":
+        layout[25] = {
+            "document_part": "Main Petition",
+            "text": "| Another Respondent | | |",
+        }
+    item = response(
+        "D-223",
+        status="defect_found",
+        elements=[
+            ElementFinding(
+                name="Status",
+                state="missing",
+                detail="State respondent status cells are blank."
+                if variation != "real_mismatch"
+                else "The stated role contradicts the actual status below.",
+            )
+        ],
+    )
+    result = apply_page_evidence_policy(
+        get_catalogue().defect("D-223"), item, layout, [], None
+    )
+    assert result.status == expected
+    if expected == "compliant":
+        assert "State of Madhya Pradesh: Respondent / Respondent" in result.observed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_refiling_history_recheck_resolves_current_dates_without_waiving_stale_affidavit(
+    monkeypatch, stale
+):
+    from unittest.mock import AsyncMock
+
+    import extraction_review.scrutiny_workflow as workflow
+    from extraction_review.scrutiny.schema import LlmUsage
+
+    layout = {
+        32: {
+            "document_part": "Main Petition",
+            "text": "Lakhan Mucchal ...Petitioner\nState of Madhya Pradesh ...Respondent\nDrawn on: 17.07.2025",
+        },
+        33: {
+            "document_part": "Affidavit",
+            "text": "The accompanying petition facts are true and correct. Verified on "
+            + ("16" if stale else "17")
+            + " July 2025.",
+        },
+    }
+    chunks = [chunk(n, p["document_part"], p["text"]) for n, p in layout.items()]
+    calls = []
+
+    async def call(**kwargs):
+        calls.append(kwargs)
+        return response(
+            "D-153",
+            status="defect_found" if stale else "compliant",
+            confidence=0.99,
+            summary="The affidavit predates the current draft."
+            if stale
+            else "The current affidavit satisfies the date and support requirements.",
+            gap=None,
+            review_reason="",
+            elements=[
+                ElementFinding(
+                    name="Date",
+                    state="incomplete" if stale else "present",
+                    detail="Affidavit dated 16 July precedes draft 17 July."
+                    if stale
+                    else "Both dates are 17 July 2025.",
+                ),
+                ElementFinding(
+                    name="Support",
+                    state="present",
+                    detail="The current affidavit supports the petition facts.",
+                ),
+            ],
+            evidence=[
+                EvidenceRef(page=32, quote="Drawn on: 17.07.2025"),
+                EvidenceRef(page=33, quote=layout[33]["text"]),
+            ],
+        ), LlmUsage(calls=1)
+
+    monkeypatch.setattr(workflow, "call_structured", call)
+    monkeypatch.setattr(
+        workflow, "serve_context_followup", AsyncMock(return_value=None)
+    )
+    prepared = workflow._PreparedDefectEvaluation(
+        defect=get_catalogue().defect("D-153"),
+        catalogue=get_catalogue(),
+        record={},
+        chunks=chunks,
+        layout=layout,
+        check_visual_index=None,
+        model="test",
+        system_prompt="test",
+        user_prompt="test",
+        coverage=Coverage(
+            scope_complete=True,
+            evidence_complete=True,
+            document_found=True,
+            required_scope_found=True,
+        ),
+    )
+    result = await workflow._finalize_defect_evaluation(
+        prepared,
+        response("D-153", review_reason="The refiling history was not supplied."),
+        LlmUsage(),
+    )
+    assert len(calls) == 1 and ":reasoning-recheck" in calls[0]["request_label"]
+    assert result.status == ("defect_found" if stale else "compliant")
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_signed_cure_only_declaration_resolves_refiling_history_without_waiving_date_failure(
+    stale,
+):
+    from extraction_review.scrutiny.supporting_documents import (
+        apply_representation_declaration_policy,
+    )
+
+    layout = _pip_layout()
+    layout[1] = {
+        "document_part": "AOR's Declaration",
+        "text": "All defects have been duly cured. Whatever has been added/modified is the result of curing defects. Except curing the defects, nothing has been done.\nDated: 07.09.2025\nPetitioner-in-Person",
+    }
+    item = response(
+        "D-153",
+        elements=[
+            ElementFinding(
+                name="Current affidavit date",
+                state="incomplete" if stale else "present",
+                detail="The affidavit predates the draft."
+                if stale
+                else "Both dates are 17 July 2025.",
+            ),
+            ElementFinding(
+                name="Supporting facts",
+                state="present",
+                detail="The current affidavit supports the current facts.",
+            ),
+            ElementFinding(
+                name="Refiling status",
+                state="not_visible",
+                detail="The filing history is not shown, so a fresh affidavit cannot be verified.",
+            ),
+        ],
+    )
+    result = apply_representation_declaration_policy(
+        get_catalogue().defect("D-153"),
+        item,
+        layout,
+        _readable_visual([1], 1),
+        scope_complete=True,
+    )
+    assert result.status == ("needs_review" if stale else "compliant")
+    assert result.elements[-1].state == "present"
+    if stale:
+        assert result.elements[0].state == "incomplete"
+
+
+def test_refiling_declaration_context_is_retrieved_and_rendered_but_is_not_a_dependency():
+    from extraction_review.scrutiny_workflow import (
+        _complete_layout_chunks_for_defect,
+        _visual_index_for_defect,
+    )
+    from extraction_review.visual.defect_scope import (
+        plan_defect_images,
+        visual_targets_for_plans,
+    )
+
+    d = get_catalogue().defect("D-153")
+    assert (
+        "AOR's Declaration" in d.context_parts
+        and "AOR's Declaration" not in d.dependency_parts
+    )
+    layout = {
+        1: {
+            "document_part": "AOR's Declaration",
+            "slot_id": "decl",
+            "local_page": 1,
+            "text": "DECLARATION\nExcept curing the defects, nothing has been done.\nDated: 07.09.2025",
+        },
+        32: {
+            "document_part": "Main Petition",
+            "slot_id": "petition",
+            "local_page": 1,
+            "text": "Drawn on: 17.07.2025",
+        },
+        33: {
+            "document_part": "Affidavit",
+            "slot_id": "aff",
+            "local_page": 1,
+            "text": "Verified on 17 July 2025.",
+        },
+    }
+    assert 1 in {c["page"] for c in _complete_layout_chunks_for_defect(d, [], layout)}
+    targets = visual_targets_for_plans(plan_defect_images([d], layout))
+    assert {t.page for t in targets} == {1, 32, 33}
+    index = {
+        "pages": [1, 32, 33],
+        "targets": [t.model_dump() for t in targets],
+        "check_target_pages": {"D-153": [1, 32, 33]},
+        "marks": [],
+    }
+    assert 1 in _visual_index_for_defect(d, index)["pages"]

@@ -285,7 +285,11 @@ def _plan_one(
 ) -> DefectImagePlan:
     chosen: list[tuple[int, DefectImagePage]] = []
     seen: set[int] = set()
-    for name in defect.inspect_parts or []:
+    parts = list(defect.inspect_parts or [])
+    wording = check_requirement(defect).casefold()
+    if re.search(r"re[ -]?filing", wording) and "fresh affidavit" in wording:
+        parts.extend(defect.context_parts or [])
+    for name in dict.fromkeys(parts):
         label = str(name).strip()
         if not label:
             continue

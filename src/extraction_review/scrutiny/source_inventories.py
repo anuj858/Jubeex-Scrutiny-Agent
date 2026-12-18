@@ -1,6 +1,7 @@
 """Source-linked reading aids for multirow Index entries and volume triggers."""
 
 import re
+from itertools import pairwise
 
 from ..document_parts import parts_on_page
 from .citations import excerpt_label
@@ -316,6 +317,8 @@ def matches_matter_title(text, layout):
             name, role = (
                 (labelled[2], labelled[1])
                 if labelled
+                else (previous, role_only[1])
+                if role_only and previous
                 else (match[1], match[2])
                 if match
                 else (previous, role_only[1])
@@ -335,6 +338,136 @@ def matches_matter_title(text, layout):
         and len(parties) >= 2
         and all(len(name) >= 5 and name in corpus for name in parties)
     )
+
+
+def party_status_position_context(defect, layout):
+    """Expose original word positions when Markdown split a cause-title table.
+
+    This is a reading aid, not an invented replacement table or a verdict.
+    Empty cells still need inspection; no role is inferred from a party name.
+    """
+    wording = check_requirement(defect).casefold()
+    if not ("cause title" in wording and "status" in wording):
+        return ""
+    blocks = []
+    for n, p in sorted((layout or {}).items()):
+        text = str(p.get("markdown") or p.get("text") or "")
+        if "Main Petition" not in parts_on_page(
+            p.get("document_part")
+        ) or not re.search(
+            r"position\s+of\s+parties|before.{0,40}court", text, re.IGNORECASE
+        ):
+            continue
+        rows = {}
+        for word in p.get("words") or []:
+            if not isinstance(word, dict) or not all(
+                isinstance(word.get(k), (int, float)) for k in ("x", "y")
+            ):
+                continue
+            rows.setdefault(round(word["y"], 2), []).append(word)
+        lines = [
+            f"y={y:.2f}: "
+            + " | ".join(
+                f"x={w['x']:.2f} {w.get('t', '')}"
+                for w in sorted(words, key=lambda w: w["x"])
+            )
+            for y, words in sorted(rows.items())
+        ]
+        if lines:
+            blocks.append(f"Physical page {n}:\n" + "\n".join(lines))
+    return (
+        (
+            "Original cause-title word positions (normalized page coordinates). "
+            "A parser may put Respondent/Petitioner values in a new table header. "
+            "Read the roles at their original columns beside each party; a Markdown blank is not proof of a blank PDF cell. "
+            "Quote the actual filing words, not this derived aid.\n" + "\n".join(blocks)
+        )[:10000]
+        if blocks
+        else ""
+    )
+
+
+def positioned_party_status_rows(page):
+    """Prove nonempty status cells only when both table and coordinates agree.
+
+    Unknown column/party mapping returns no proof. No role is inferred from
+    the party identity, the impugned order, or another party's row.
+    """
+    text = str(page.get("markdown") or page.get("text") or "")
+    if not re.search(r"position\s+of\s+parties", text, re.IGNORECASE):
+        return []
+    words = [
+        w
+        for w in page.get("words") or []
+        if isinstance(w, dict)
+        and all(isinstance(w.get(k), (int, float)) for k in ("x", "y"))
+    ]
+    headers = [w for w in words if str(w.get("t", "")).casefold() == "before"]
+    if (
+        not 2 <= len(headers) <= 4
+        or max(w["y"] for w in headers) - min(w["y"] for w in headers) > 0.04
+    ):
+        return []
+    columns = sorted(w["x"] for w in headers)
+    if any(b - a < 0.08 for a, b in pairwise(columns)):
+        return []
+    left = [
+        w
+        for w in words
+        if w["x"] < columns[0] - 0.02 and w["y"] > max(h["y"] for h in headers)
+    ]
+    token = lambda value: re.sub(r"\W", "", str(value).casefold())
+    left_tokens = [token(w.get("t", "")) for w in left]
+    names = []
+    for line in text.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cell = line.strip().strip("|").split("|")[0].strip()
+        name = re.split(r"<br\s*/?>", cell, maxsplit=1, flags=re.IGNORECASE)[0]
+        name = re.sub(r"<[^>]+>|[*_#]", "", name).strip()
+        tokens = [token(v) for v in name.split()]
+        if (
+            not tokens
+            or all(re.fullmatch(r"[-:]*", t) for t in tokens)
+            or "before" in tokens
+            or name.casefold() in {"versus", "position of parties"}
+        ):
+            continue
+        found = next(
+            (
+                i
+                for i in range(len(left_tokens) - len(tokens) + 1)
+                if left_tokens[i : i + len(tokens)] == tokens
+            ),
+            None,
+        )
+        if found is None:
+            return []
+        names.append((name, left[found]["y"]))
+    if len(names) < 2 or len({y for _, y in names}) != len(names):
+        return []
+    names.sort(key=lambda item: item[1])
+    result = []
+    for i, (name, top) in enumerate(names):
+        bottom = names[i + 1][1] if i + 1 < len(names) else top + 0.14
+        values = []
+        for x in columns:
+            roles = [
+                w
+                for w in words
+                if top <= w["y"] < bottom
+                and abs(w["x"] - x) < 0.025
+                and re.fullmatch(
+                    r"(?:petitioner|respondent|appellant|applicant|defendant|plaintiff)s?(?:\s+No\.\s*\d+)?",
+                    str(w.get("t", "")),
+                    re.IGNORECASE,
+                )
+            ]
+            if len(roles) != 1:
+                return []
+            values.append(str(roles[0]["t"]))
+        result.append((name, values))
+    return result
 
 
 def application_annexure_scope(defect, layout):

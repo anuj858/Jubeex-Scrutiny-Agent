@@ -9,6 +9,7 @@ from typing import Any
 from ..document_parts import parts_on_page, required_parts_for_defect
 from .rules import check_requirement
 from .schema import DefectResponse, ElementFinding, EvidenceRef, _set_accuracy_outcome
+from .source_inventories import positioned_party_status_rows
 
 
 def _text(page: dict[str, Any]) -> str:
@@ -280,6 +281,60 @@ def apply_page_evidence_policy(
     if not layout or response.status == "not_applicable":
         return response
     decision_confidence = 0.95
+    wording = check_requirement(defect).casefold()
+    failed = [
+        e
+        for e in response.elements
+        if e.state in {"missing", "incomplete", "not_visible"}
+    ]
+    if (
+        "cause title" in wording
+        and "status" in wording
+        and failed
+        and all(
+            re.search(
+                r"blank|empty|missing|not (?:stated|shown)", e.detail, re.IGNORECASE
+            )
+            for e in failed
+        )
+    ):
+        title_pages = [
+            (n, p)
+            for n, p in layout.items()
+            if "Main Petition" in parts_on_page(p.get("document_part"))
+            and re.search(r"position\s+of\s+parties", _text(p), re.IGNORECASE)
+        ]
+        if len(title_pages) == 1:
+            number, page = title_pages[0]
+            # A continuation party page requires a separate full-table read.
+            continuation = any(
+                n != number
+                and "Main Petition" in parts_on_page(p.get("document_part"))
+                and re.search(
+                    r"\|[^\n]*(?:before.{0,40}court|respondent|petitioner)[^\n]*\|",
+                    _text(p),
+                    re.IGNORECASE,
+                )
+                for n, p in layout.items()
+            )
+            rows = positioned_party_status_rows(page) if not continuation else []
+            if rows:
+                response.evidence = [
+                    EvidenceRef(page=number, quote=value)
+                    for _, values in rows
+                    for value in values
+                ][:6]
+                return _set_accuracy_outcome(
+                    response,
+                    status="compliant",
+                    conclusive=True,
+                    summary="The cause-title table states every party's status in the applicable court columns.",
+                    observed=f"Physical page {number}: "
+                    + "; ".join(
+                        name + ": " + " / ".join(values) for name, values in rows
+                    ),
+                    conclusion="Original word positions confirm the nonempty role cells; the Markdown table split is not a missing status.",
+                )
     candidates = filing_index_pages(defect, layout)
     if candidates:
         number = candidates[0]

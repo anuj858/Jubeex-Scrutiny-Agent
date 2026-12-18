@@ -35,7 +35,11 @@ from .rules import (
     normalize_filing_type,
     split_main_categories,
 )
-from .source_inventories import filing_representation_context, format_index_inventory
+from .source_inventories import (
+    filing_representation_context,
+    format_index_inventory,
+    party_status_position_context,
+)
 
 MAX_EVIDENCE_CHARS = 60_000
 
@@ -340,6 +344,11 @@ def _format_evidence(
                 provenance.append(f"chunk {chunk_index}")
             if provenance:
                 place += " | " + " | ".join(provenance)
+            if any(
+                name.startswith("Annexure")
+                for name in parts_on_page(chunk.get("document_part"))
+            ):
+                place += " | annexed record: its application/annexure references belong to its own proceeding unless the current petition expressly adopts them"
             header = f"[{label} | {place}]" if label else f"[{place}]"
         else:
             header = "[Document excerpt]"
@@ -2212,6 +2221,9 @@ def build_defect_prompt(
     representation = filing_representation_context(layout)
     if representation:
         sections.extend(["", "## Current filing representation", representation])
+    positions = party_status_position_context(defect, layout)
+    if positions:
+        sections.extend(["", "## Cause-title table reading aid", positions])
     scrutiny_date = scrutiny_date_prompt(defect)
     if scrutiny_date:
         sections.extend([scrutiny_date, ""])
