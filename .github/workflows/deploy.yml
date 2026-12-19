@@ -37,11 +37,16 @@ jobs:
           uv run ruff format --check
           scripts/render_ecs_task_for_environment.py
           tests/test_render_ecs_task_for_environment.py
+          tests/test_deploy_image_reruns.py
       - run: >-
           uv run ruff check
           scripts/render_ecs_task_for_environment.py
           tests/test_render_ecs_task_for_environment.py
-      - run: uv run pytest -q tests/test_render_ecs_task_for_environment.py
+          tests/test_deploy_image_reruns.py
+      - run: >-
+          uv run pytest -q
+          tests/test_render_ecs_task_for_environment.py
+          tests/test_deploy_image_reruns.py
       - run: uv run python -m compileall -q src
 
   select-environment:
@@ -206,18 +211,35 @@ jobs:
           set -euo pipefail
           registry="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
           repository_uri="${registry}/${REPOSITORY}"
-          docker build -f Dockerfile.api -t "${repository_uri}:api-${GITHUB_SHA}" .
-          docker push "${repository_uri}:api-${GITHUB_SHA}"
-          docker build -f Dockerfile.worker -t "${repository_uri}:worker-${GITHUB_SHA}" .
-          docker push "${repository_uri}:worker-${GITHUB_SHA}"
-          docker build -f Dockerfile -t "${repository_uri}:agent-${GITHUB_SHA}" .
-          docker push "${repository_uri}:agent-${GITHUB_SHA}"
-          api_digest="$(aws ecr describe-images --repository-name "${REPOSITORY}" --image-ids imageTag="api-${GITHUB_SHA}" --query 'imageDetails[0].imageDigest' --output text)"
-          worker_digest="$(aws ecr describe-images --repository-name "${REPOSITORY}" --image-ids imageTag="worker-${GITHUB_SHA}" --query 'imageDetails[0].imageDigest' --output text)"
-          agent_digest="$(aws ecr describe-images --repository-name "${REPOSITORY}" --image-ids imageTag="agent-${GITHUB_SHA}" --query 'imageDetails[0].imageDigest' --output text)"
-          echo "api=${repository_uri}@${api_digest}" >> "$GITHUB_OUTPUT"
-          echo "worker=${repository_uri}@${worker_digest}" >> "$GITHUB_OUTPUT"
-          echo "agent=${repository_uri}@${agent_digest}" >> "$GITHUB_OUTPUT"
+          lookup_error="$(mktemp)"
+          trap 'rm -f "${lookup_error}"' EXIT
+          for component in api worker agent; do
+            tag="${component}-${GITHUB_SHA}"
+            if digest="$(aws ecr describe-images \
+              --repository-name "${REPOSITORY}" --image-ids "imageTag=${tag}" \
+              --query 'imageDetails[0].imageDigest' --output text 2>"${lookup_error}")"; then
+              echo "Reusing published immutable image ${tag}"
+            elif grep -q '(ImageNotFoundException)' "${lookup_error}"; then
+              case "${component}" in
+                api) dockerfile=Dockerfile.api ;;
+                worker) dockerfile=Dockerfile.worker ;;
+                agent) dockerfile=Dockerfile ;;
+              esac
+              docker build -f "${dockerfile}" -t "${repository_uri}:${tag}" .
+              docker push "${repository_uri}:${tag}"
+              digest="$(aws ecr describe-images \
+                --repository-name "${REPOSITORY}" --image-ids "imageTag=${tag}" \
+                --query 'imageDetails[0].imageDigest' --output text)"
+            else
+              cat "${lookup_error}" >&2
+              exit 1
+            fi
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Invalid image digest returned for ${tag}: ${digest}" >&2
+              exit 1
+            fi
+            echo "${component}=${repository_uri}@${digest}" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Render and register task definitions
         id: tasks
