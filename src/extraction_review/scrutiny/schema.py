@@ -7,6 +7,7 @@ onto the finding in Python so they stay aligned with the defect API payload.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
 import re
@@ -14,7 +15,14 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from ..document_parts import (
     _part_match,
@@ -34,11 +42,14 @@ from ..layout_index import (
     quote_body,
     quote_in_text,
 )
+from .citations import excerpt_label, source_quote_in_text
+from .comparison_values import compare_values, value_is_quoted
 from .prompts import (
     compose_reasoning,
     location_for_finding,
     validated_summary,
 )
+from .reasoning_quality import no_prior_petition_proof
 from .rules import (
     Catalogue,
     CatalogueSource,
@@ -47,6 +58,7 @@ from .rules import (
     get_catalogue,
     source_match_tokens,
 )
+from .source_inventories import volume_refs
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +66,6 @@ ResultState = Literal[
     "defect_found",
     "compliant",
     "not_applicable",
-    "not_determined",
     "needs_review",
     "rule_verification_pending",
 ]
@@ -63,7 +74,6 @@ ModelResultState = Literal[
     "defect_found",
     "compliant",
     "not_applicable",
-    "not_determined",
     "needs_review",
 ]
 
@@ -79,6 +89,9 @@ class EvidenceRef(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+    _verified_source: tuple[int, str, tuple[str, ...]] | None = PrivateAttr(
+        default=None
+    )
 
     chunk_id: str | None = Field(
         default=None,
@@ -95,6 +108,17 @@ class EvidenceRef(BaseModel):
         ),
     )
     quote: str = Field(description="Verbatim excerpt supporting the finding")
+    operand_id: str | None = Field(
+        default=None,
+        description=(
+            "For a configured comparison only, copy the matching operand id "
+            "from the evaluation policy. Null for non-comparison evidence."
+        ),
+    )
+    value: str | None = Field(
+        default=None,
+        description="For a comparison operand, its complete literal value copied from the quote, without headings. Null if no single literal value can be extracted. Never calculate or invent a value.",
+    )
 
 
 class BoundingBox(BaseModel):
@@ -276,6 +300,9 @@ class DefectResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Server-owned proof, never exposed in the model's response schema.
+    _conclusive_profile: bool = PrivateAttr(default=False)
+
     check_id: str
     # Governance-only states are assigned after model validation and must not
     # be offered to the model as filing-classification choices.
@@ -325,12 +352,11 @@ class DefectResponse(BaseModel):
         default="",
         max_length=800,
         description=(
-            "Only for needs_review. One short sentence of no more than 20 words "
-            "stating only the core reason a Defect or Compliant decision cannot "
-            "be made. Do not restate what the document contains, explain the "
-            "rule, or say what to check. Do not mention OCR, chunks, excerpts, "
-            "retrieval, prompts, confidence gates, or internal system behaviour. "
-            "Empty for every other status."
+            "Only for needs_review. State the exact unresolved field, its expected "
+            "document, and why the inspected evidence cannot decide it. Name the "
+            "page when known. Do not use generic phrases such as 'decisive fact' "
+            "or mention prompts, confidence gates, retrieval, or internal system "
+            "behaviour. Empty for every other status."
         ),
     )
     conclusion: str = Field(
@@ -338,6 +364,14 @@ class DefectResponse(BaseModel):
         description=(
             "One sentence. Cite a rule only when that citation is written "
             "in the Requirement."
+        ),
+    )
+    comparison_result: Literal["passed", "failed", "not_evaluated"] | None = Field(
+        default=None,
+        description=(
+            "For a configured semantic comparison only: passed when the operator "
+            "is satisfied, failed when it is not, and not_evaluated when a required "
+            "operand is missing or unreadable. Null for non-comparison rules."
         ),
     )
     evidence: list[EvidenceRef]
@@ -377,8 +411,15 @@ class Coverage(BaseModel):
 
     chunks_reviewed: int = 0
     pages_reviewed: list[int] = Field(default_factory=list)
+    # Physical/global page identities; unlike the legacy display list these
+    # must not collapse page 1 of different split documents into one entry.
+    pages_retrieved: list[int] = Field(default_factory=list)
+    text_pages_evaluated: list[int] = Field(default_factory=list)
     structured_record_available: bool = False
-    document_found: bool = False
+    document_found: bool = Field(
+        default=False,
+        description="At least one inspected filing document was available; scope completeness is recorded separately.",
+    )
     required_scope_found: bool = False
     scope_complete: bool = False
     prompt_truncated: bool = False
@@ -659,10 +700,134 @@ _CONFLICT_STATED = re.compile(
 
 def _plain_review_text(text: str) -> str:
     value = " ".join((text or "").split()).strip()
-    value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.I)
-    value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.I)
-    value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.I)
-    value = re.sub(r"\bchunks?\b", "page sections", value, flags=re.I)
+    value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bchunks?\b", "page sections", value, flags=re.IGNORECASE)
+    value = re.sub(
+        r"\bevidence[- ]retrieval contract\b",
+        "required evidence",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\bevidence[- ]contract\b", "required evidence", value, flags=re.IGNORECASE
+    )
+    value = re.sub(
+        r"\bconfigured rendered-page targets?\b",
+        "required PDF pages",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\bconfigured source\b", "required document", value, flags=re.IGNORECASE
+    )
+    value = re.sub(r"\bTechnical detail:\s*", "", value, flags=re.IGNORECASE)
+    return value
+
+
+def _humanize_internal_review_reason(text: str, response: DefectResponse) -> str:
+    """Translate policy diagnostics into language suitable for filing users.
+
+    The detailed policy message remains on ``gap_detail`` for logs and tests.  AORs
+    and clerks should see the missing document/value, not implementation terms such
+    as a grounded operand, evidence contract, configured target or retry.
+    """
+    value = _plain_review_text(text)
+    if not value:
+        return ""
+
+    missing_visual = re.match(
+        r"Rendered-page inspection is missing for (.+?)(?:\s+\(|\.$|$)",
+        value,
+        flags=re.IGNORECASE,
+    )
+    if missing_visual:
+        return (
+            f"The PDF image could not be inspected for {missing_visual.group(1)}. "
+            "The visual feature required by this check remains unverified."
+        )
+
+    missing_value = re.search(
+        r"No grounded value was found for\s+(.+?)(?:\.|$)", value, flags=re.IGNORECASE
+    )
+    if missing_value:
+        subject = missing_value.group(1).strip(" ,;.")
+        return f"The required {subject} could not be verified on the reviewed pages."
+
+    wrong_source = re.search(
+        r"(?:The )?cited value did not come from (?:the )?(?:configured|required) "
+        r"(?:source|document) for\s+(.+?)(?:\.|$)",
+        value,
+        flags=re.IGNORECASE,
+    )
+    if wrong_source:
+        subject = wrong_source.group(1).strip(" ,;.")
+        return f"The required {subject} was not verified in its specified document."
+
+    if re.search(
+        r"(?:required PDF pages|rendered-page inspection|required visual evidence).+"
+        r"(?:not completely inspected|incomplete|missing|failed)",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return "Not every PDF page required for this visual check was available for inspection."
+
+    if re.search(
+        r"(?:required evidence|complete relevant document scope).+"
+        r"(?:incomplete|not inspected|not processed)",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return "Some document pages required for this check were not available for inspection."
+
+    if re.search(
+        r"configured comparison outcome.+not returned", value, flags=re.IGNORECASE
+    ):
+        return "The required values were found, but their comparison could not be completed."
+
+    if re.search(
+        r"mismatch.+not supported by\s+\d+\s+grounded comparison values",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return (
+            "The document values required for this comparison were not both verified."
+        )
+
+    if re.search(
+        r"mismatch.+not supported by two distinct filing sources",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return (
+            "The compared values were not both verified in separate source documents."
+        )
+
+    if re.search(
+        r"complete configured evidence scope.+not inspected",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        return "Some document pages required for this check were not available for inspection."
+
+    if re.search(
+        r"proposed finding.+decisive fact could not be established",
+        value,
+        flags=re.IGNORECASE,
+    ):
+        unresolved = next(
+            (
+                item.name.strip()
+                for item in response.elements
+                if item.state == "not_visible" and item.name.strip()
+            ),
+            "",
+        )
+        if unresolved:
+            return f"The {unresolved} could not be verified on the reviewed pages."
+        return "The fact needed to decide this check could not be verified on the reviewed pages."
+
     return value
 
 
@@ -677,9 +842,7 @@ def _is_mark_label_list(text: str) -> bool:
     label = re.compile(r"^[A-Z][^:]{0,60}:\s*[^:]{1,80}$")
     if not all(label.match(part) for part in parts):
         return False
-    return (
-        _REVIEW_BLOCKER.search(body) is None and _REVIEW_VERB.search(body) is None
-    )
+    return _REVIEW_BLOCKER.search(body) is None and _REVIEW_VERB.search(body) is None
 
 
 def _strip_mark_labels(text: str) -> str:
@@ -697,9 +860,6 @@ def _strip_mark_labels(text: str) -> str:
 
 def _finish_review_sentence(chosen: str) -> str:
     chosen = chosen.strip().rstrip(".!?")
-    words = chosen.split()
-    if len(words) > 25:
-        chosen = " ".join(words[:25]).rstrip(" ,;:")
     if chosen and chosen[0].islower():
         chosen = chosen[0].upper() + chosen[1:]
     if chosen and not chosen.endswith((".", "!", "?")):
@@ -714,7 +874,7 @@ def _compact_review_reason(reason: str) -> str:
         return ""
     clauses = [
         item.strip()
-        for item in re.split(r"(?<=[.!?])\s+", value)
+        for item in re.split(r"(?<!\bNo\.)(?<!\bNos\.)(?<=[.!?])\s+", value)
         if item.strip()
     ]
     substantive = [
@@ -731,7 +891,7 @@ def _compact_review_reason(reason: str) -> str:
         (item for item in candidates if _REVIEW_BLOCKER.search(item)),
         candidates[0],
     )
-    contrast = re.split(r"\s+\bbut\b\s+", chosen, maxsplit=1, flags=re.I)
+    contrast = re.split(r"\s+\bbut\b\s+", chosen, maxsplit=1, flags=re.IGNORECASE)
     if len(contrast) == 2 and len(contrast[1].split()) >= 4:
         head, tail = contrast
         if _REVIEW_BLOCKER.search(tail) and not _REVIEW_BLOCKER.search(head):
@@ -744,11 +904,7 @@ def _publishable_review_reason(text: str) -> str:
     if not cleaned or _is_mark_label_list(cleaned):
         return ""
     compacted = _compact_review_reason(cleaned)
-    if (
-        not compacted
-        or _is_mark_label_list(compacted)
-        or len(compacted.split()) < 4
-    ):
+    if not compacted or _is_mark_label_list(compacted) or len(compacted.split()) < 4:
         return ""
     return compacted
 
@@ -757,7 +913,10 @@ def _with_visible_conflict(fact: str) -> str:
     fact = fact.strip().rstrip(".")
     if _CONFLICT_STATED.search(fact):
         return _finish_review_sentence(fact)
-    sentence = f"{fact}, but a visible mark conflicts with that reading"
+    sentence = (
+        f"{fact}. The conflicting readings have not been identified precisely; "
+        "confirm the disputed field on the original page"
+    )
     return _finish_review_sentence(sentence)
 
 
@@ -766,22 +925,57 @@ def review_reason_for_response(
     coverage: Coverage | None = None,
 ) -> str | None:
     """State only the core reason a review outcome could not be decided."""
-    del coverage
     if response.status not in {"needs_review", "rule_verification_pending"}:
         return None
 
-    model_reason = _plain_review_text(response.review_reason or "")
+    model_reason = _humanize_internal_review_reason(
+        response.review_reason or "", response
+    )
+    if (
+        coverage is not None
+        and coverage.visual_complete
+        and re.search(
+            r"(?:images?|pages?).{0,35}(?:unavailable|not available|not shown)",
+            model_reason,
+            re.IGNORECASE,
+        )
+    ):
+        unresolved = [e.name for e in response.elements if e.state == "not_visible"]
+        fields = (
+            ", ".join(unresolved)
+            or "the particular visual feature required by this check"
+        )
+        return _finish_review_sentence(
+            f"The PDF pages were inspected, but {fields} remains unverified"
+        )
     generic_reason = re.fullmatch(
         r"(?:manual verification (?:is )?required|needs? review|"
         r"the available evidence is (?:insufficient|inconclusive)|"
+        r"the fact needed to decide this check could not be verified on the reviewed pages|"
+        r"at least one required element was not completely inspected|"
         r"compliance cannot be determined)[.! ]*",
         model_reason,
-        flags=re.I,
+        flags=re.IGNORECASE,
     )
     if generic_reason is None:
         published = _publishable_review_reason(model_reason)
         if published:
             return published
+
+    if generic_reason is not None:
+        unresolved = [
+            element for element in response.elements if element.state == "not_visible"
+        ]
+        if unresolved:
+            fields = "; ".join(
+                f"{element.name}: {element.detail}"
+                if element.detail.strip()
+                else element.name
+                for element in unresolved
+            )
+            return _finish_review_sentence(
+                f"The following required fields remain unverified: {fields}"
+            )
 
     if response.gap == "conflict":
         fact = _publishable_review_reason(response.observed or "")
@@ -789,7 +983,9 @@ def review_reason_for_response(
             return _with_visible_conflict(fact)
         return "The extracted text and a visible mark do not agree."
 
-    detail = _publishable_review_reason(response.gap_detail or "")
+    detail = _publishable_review_reason(
+        _humanize_internal_review_reason(response.gap_detail or "", response)
+    )
     if detail and response.gap != "low_confidence":
         return detail
 
@@ -1097,7 +1293,9 @@ def bind_inspected_page_evidence(
         published_page, published_boxes, boxes_status = _publish_local_evidence(
             local_page=local_page,
             boxes=_as_bounding_boxes(boxes),
-            boxes_status=status if status in ("matched", "page_only", "unavailable") else "unavailable",
+            boxes_status=status
+            if status in ("matched", "page_only", "unavailable")
+            else "unavailable",
         )
         bound.append(
             item.model_copy(
@@ -1136,7 +1334,7 @@ def _publish_local_evidence(
 
 
 def _excerpt_label(chunk: dict[str, Any]) -> str:
-    return str(chunk.get("excerpt_id") or "").strip()
+    return excerpt_label(chunk)
 
 
 def _chunk_span(chunk: dict[str, Any]) -> list[int]:
@@ -1154,12 +1352,13 @@ def _chunk_span(chunk: dict[str, Any]) -> list[int]:
 def _choose_evidence_chunk(
     ref: EvidenceRef,
     page_chunks: list[dict[str, Any]],
+    layout: dict[int, dict[str, Any]] | None = None,
+    visual_index: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Pick the sent chunk that owns this citation.
 
-    A matching quote wins over a wrong excerpt id. A known id is kept when
-    the quote is not in any sent chunk, so the document page can still be
-    returned. An unknown id with no quote match returns nothing.
+    A unique matching quote can correct a stale id. A known id with no
+    matching quotation must not assign invented text to its document.
     """
     cited_id = re.sub(r"[\[\]]", "", (ref.chunk_id or "")).split("|")[0].strip().lower()
     cited = None
@@ -1169,20 +1368,72 @@ def _choose_evidence_chunk(
                 cited = chunk
                 break
     quote = (ref.quote or "").strip()
+
+    def visual_quote(page):
+        if page not in ((visual_index or {}).get("pages") or []) or any(
+            isinstance(f, dict) and f.get("page") == page
+            for f in (visual_index or {}).get("failures") or []
+        ):
+            return False
+        for key in ("field_assessments", "marks"):
+            for item in (visual_index or {}).get(key) or []:
+                if not isinstance(item, dict) or item.get("page") != page:
+                    continue
+                try:
+                    confident = float(item.get("confidence", 0)) >= 0.85
+                except (ValueError, TypeError):
+                    confident = False
+                if not confident or (
+                    key == "field_assessments"
+                    and not (
+                        item.get("readable") is True
+                        and item.get("value_present") is True
+                    )
+                ):
+                    continue
+                value = str(item.get("visible_text") or "")
+                label = str(item.get("associated_label") or "")
+                if value and (
+                    source_quote_in_text(quote, value)
+                    or source_quote_in_text(quote, f"{label} {value}")
+                ):
+                    return True
+        return False
+
     quote_hits = [
         chunk
         for chunk in page_chunks
-        if quote and quote_in_text(quote, str(chunk.get("text") or ""))
+        if quote
+        and (
+            source_quote_in_text(quote, str(chunk.get("text") or ""))
+            or source_quote_in_text(
+                quote, _page_text((layout or {}).get(chunk.get("page"), {}))
+            )
+            or visual_quote(chunk.get("page"))
+        )
     ]
     if cited is not None and cited in quote_hits:
         return cited
-    if quote_hits:
-        for chunk in quote_hits:
-            if ref.page is not None and _chunk_page_for_quote(quote, chunk) == ref.page:
-                return chunk
+    page_hits = [
+        chunk
+        for chunk in quote_hits
+        if ref.page is not None and _chunk_page_for_quote(quote, chunk) == ref.page
+    ]
+    if len(page_hits) == 1:
+        return page_hits[0]
+    if len(quote_hits) == 1:
         return quote_hits[0]
-    if cited is not None:
-        return cited
+    if (
+        quote_hits
+        and len(
+            {
+                (c.get("page"), c.get("slot_id"), str(c.get("document_part")))
+                for c in quote_hits
+            }
+        )
+        == 1
+    ):
+        return quote_hits[0]
     return None
 
 
@@ -1190,9 +1441,7 @@ _PARSER_MARK_TAG = re.compile(
     r"\[(?P<kind>signature|seal)\s*:[^\]]*\]",
     re.IGNORECASE,
 )
-_TAG_DATE = re.compile(
-    r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b"
-)
+_TAG_DATE = re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b")
 _SIGNATURE_MARK_TYPES = frozenset({"signature_like_mark"})
 _SEAL_MARK_TYPES = frozenset(
     {
@@ -1234,7 +1483,10 @@ def _boxes_from_visual_marks(
     """Copy stored vision boxes for a signature or seal tag. Never invent one."""
     if not isinstance(visual_index, dict):
         return []
-    kinds = {match.group("kind").casefold() for match in _PARSER_MARK_TAG.finditer(quote or "")}
+    kinds = {
+        match.group("kind").casefold()
+        for match in _PARSER_MARK_TAG.finditer(quote or "")
+    }
     if not kinds:
         return []
     wanted_types: set[str] = set()
@@ -1297,7 +1549,7 @@ def attach_evidence_boxes(
     ]
     for ref in refs:
         try:
-            chunk = _choose_evidence_chunk(ref, page_chunks)
+            chunk = _choose_evidence_chunk(ref, page_chunks, layout, visual_index)
             if chunk is None:
                 attached.append(
                     FindingEvidence(
@@ -1352,7 +1604,9 @@ def attach_evidence_boxes(
                     boxes_status = "matched"
                 else:
                     published_boxes = []
-                    boxes_status = "page_only" if published_page is not None else "unavailable"
+                    boxes_status = (
+                        "page_only" if published_page is not None else "unavailable"
+                    )
             attached.append(
                 FindingEvidence(
                     page=published_page,
@@ -1411,6 +1665,8 @@ def apply_evidence_pages(
     response: DefectResponse,
     chunks: list[dict[str, Any]],
     defect: Defect | None = None,
+    layout: dict[int, dict[str, Any]] | None = None,
+    visual_index: dict[str, Any] | None = None,
 ) -> DefectResponse:
     """Snap evidence.page to retrieved filing pages; drop rulebook / Index noise."""
     if not response.evidence:
@@ -1426,11 +1682,7 @@ def apply_evidence_pages(
     grounded: list[EvidenceRef] = []
     for ref in response.evidence:
         quote = ref.quote or ""
-        matches = [
-            chunk
-            for chunk in page_chunks
-            if _chunk_page_for_quote(quote, chunk) is not None
-        ]
+        matches = list(page_chunks)
         if not allow_index:
             content_matches = [
                 chunk for chunk in matches if _chunk_part_rank(chunk, preferred) >= 0
@@ -1439,23 +1691,27 @@ def apply_evidence_pages(
             if matches and not content_matches:
                 continue
             matches = content_matches
-        page: int | None = None
-        if matches:
-            matches.sort(
-                key=lambda chunk: (
-                    _chunk_part_rank(chunk, preferred),
-                    1 if ref.page == _chunk_page_for_quote(quote, chunk) else 0,
-                ),
-                reverse=True,
+        owner = _choose_evidence_chunk(ref, matches, layout, visual_index)
+        page = owner.get("page") if owner is not None else None
+        # Preserve semantic comparison provenance while snapping the model quote
+        # to a physical filing page.  Dropping ``operand_id`` here made the
+        # comparison policy report that both values were missing even though the
+        # model had returned and cited them correctly.
+        grounded.append(
+            EvidenceRef(
+                page=page,
+                quote=quote,
+                chunk_id=_excerpt_label(owner) if owner is not None else None,
+                operand_id=ref.operand_id,
+                value=ref.value,
             )
-            page = _chunk_page_for_quote(quote, matches[0])
-        elif ref.page in _retrieved_pages(chunks) and _page_allowed_for_evidence(
-            page_chunks, ref.page, preferred, allow_index
-        ):
-            # Keep a retrieved page so layout matching can still box the quote
-            # when Pinecone OCR differs from the model quote.
-            page = ref.page
-        grounded.append(EvidenceRef(page=page, quote=quote, chunk_id=ref.chunk_id))
+        )
+        if owner is not None and page is not None:
+            grounded[-1]._verified_source = (
+                int(page),
+                _excerpt_label(owner),
+                tuple(parts_on_page(owner.get("document_part"))),
+            )
     response.evidence = grounded
     return response
 
@@ -1474,8 +1730,7 @@ def apply_status_policy(response: DefectResponse) -> DefectResponse:
         return response
     if response.status == "defect_found":
         failed = any(
-            element.state in {"missing", "incomplete"}
-            for element in response.elements
+            element.state in {"missing", "incomplete"} for element in response.elements
         )
         grounded = any(
             ref.page is not None and bool(ref.quote.strip())
@@ -1629,8 +1884,26 @@ def apply_scope_coverage_policy(
     scope_complete: bool,
     prompt_truncated: bool = False,
 ) -> DefectResponse:
-    """Do not publish collection-wide compliance from a semantic sample."""
-    if response.status != "compliant" or scope_complete:
+    """Collection-wide compliance and document absence require complete evidence.
+
+    A local blank or mismatch can be proved on one page. Claiming that an
+    attachment does not exist anywhere in the filing cannot.
+    """
+    failure_details = [
+        e.detail for e in response.elements if e.state in {"missing", "incomplete"}
+    ]
+    absence = response.status == "defect_found" and all(
+        re.search(
+            r"\b(?:copy|order|document|application|annexure)\b.{0,120}\b(?:not\s+(?:filed|included|attached|annexed)|missing\s+from)\b|"
+            r"\b(?:no|missing)\s+(?:certified\s+|true\s+)?(?:copy|order|document|application|annexure)\b",
+            detail,
+            re.IGNORECASE,
+        )
+        for detail in (
+            failure_details or [response.summary + " " + response.conclusion]
+        )
+    )
+    if scope_complete or (response.status != "compliant" and not absence):
         return response
     detail = (
         "The complete relevant evidence exceeded the prompt evidence limit."
@@ -1650,6 +1923,7 @@ def apply_element_status_contract_policy(
     scope_complete: bool,
     visual_required: bool = False,
     visual_complete: bool = False,
+    visual_gap_detail: str = "",
 ) -> DefectResponse:
     """Reconcile the published status with the model's element findings.
 
@@ -1659,6 +1933,39 @@ def apply_element_status_contract_policy(
     compliance requires complete scope; unreadable/conflicting evidence stays
     reviewable; and an internally contradictory defect is withheld.
     """
+    # Retrieving a complete scope does not turn "not proved" into a positive
+    # omission. Normalise uncertainty-only failed elements before promotion.
+    unproven = [
+        item
+        for item in response.elements
+        if item.state in {"missing", "incomplete"}
+        and _ADMITTED_UNCERTAINTY.search(item.detail)
+    ]
+    established = [
+        item
+        for item in response.elements
+        if item.state in {"missing", "incomplete"} and item not in unproven
+    ]
+    for item in unproven:
+        item.state = "not_visible"
+    if (
+        unproven
+        and not established
+        and response.status in {"defect_found", "needs_review", "compliant"}
+    ):
+        response.status = "needs_review"
+        response.gap = "ambiguous"
+        response.review_reason = response.gap_detail = (
+            "The cited evidence does not establish the proposed failure for "
+            + ", ".join(item.name for item in unproven)
+            + "."
+        )
+        return response
+    if response._conclusive_profile and response.status in {
+        "compliant",
+        "not_applicable",
+    }:
+        return response
     failed = [
         element
         for element in response.elements
@@ -1673,6 +1980,19 @@ def apply_element_status_contract_policy(
     visual_ready = not visual_required or visual_complete
 
     if response.status == "needs_review":
+        if (
+            response.elements
+            and all(item.state == "present" for item in response.elements)
+            and scope_complete
+            and visual_ready
+            and response.gap == "ambiguous"
+            and not str(response.gap_detail or response.review_reason or "").strip()
+        ):
+            response.status = "compliant"
+            response.gap = None
+            response.review_reason = ""
+            response.conclusion = "Every applicable requirement element was verified from the complete evidence."
+            return response
         material_visual_uncertainty = response.gap in {"unreadable", "conflict"}
         if (
             failed
@@ -1720,9 +2040,17 @@ def apply_element_status_contract_policy(
             response,
             gap="unreadable" if visual_gap else "ambiguous",
             detail=(
-                "A required visual element was not completely inspected."
+                visual_gap_detail
+                if visual_gap and visual_gap_detail
+                else "A required visual element was not completely inspected."
                 if visual_gap
-                else "At least one required element was not completely inspected."
+                else (
+                    "The following required fields remain unverified: "
+                    + ", ".join(element.name for element in unresolved)
+                    + "."
+                    if unresolved
+                    else "The required document text was not fully evaluated."
+                )
             ),
         )
 
@@ -1748,13 +2076,13 @@ def apply_final_evidence_contract_policy(
     *,
     complete_document_retried: bool = True,
 ) -> DefectResponse:
-    """Keep exhausted retrieval failures out of the manual-review queue.
+    """Keep exhausted retrieval failures visible in the manual-review queue.
 
     ``part_not_in_excerpts`` and ``element_page_not_in_excerpts`` are internal
     retry signals.  The workflow expands them to the complete relevant parts
     before this policy runs.  If either signal survives that retry, the check
-    did not complete technically; it is not genuine uncertainty in the filing
-    evidence and must not be presented to an AOR as ``Needs Review``.
+    did not complete technically.  It must remain visible as ``Needs Review``
+    rather than disappearing into a private terminal status.
 
     ``complete_document_retried`` is true only after that retry called the
     model. A context follow-up is not that retry. Leaving the flag false keeps
@@ -1768,10 +2096,10 @@ def apply_final_evidence_contract_policy(
     }:
         return response
     original_detail = response.gap_detail.strip()
-    response.status = "not_determined"
-    response.confidence = 0.0
-    response.gap = None
-    response.gap_detail = ""
+    response.status = "needs_review"
+    response.confidence = min(
+        response.confidence, max(0.0, review_confidence_threshold() - 0.01)
+    )
     response.summary = (
         "This check could not be completed because its required evidence was not "
         "processed."
@@ -1874,7 +2202,9 @@ def apply_internal_contradiction_policy(
             "The inconsistent filing particulars do not satisfy the requirement."
         )
         return response
-    if not any(term in wording for term in ("specify whether", "inconsistent", "correctly")):
+    if not any(
+        term in wording for term in ("specify whether", "inconsistent", "correctly")
+    ):
         return response
     roles = {
         match.group(1).casefold().rstrip("s")
@@ -1905,8 +2235,14 @@ def apply_visual_field_policy(
     wording = f"{defect.defect} {check_requirement(defect)}".casefold()
     simple_date_presence = (
         "date" in wording
-        and any(term in wording for term in ("mention the date", "does not mention", "date is blank"))
-        and not any(term in wording for term in ("same as", "prior date", "earlier than", "later than"))
+        and any(
+            term in wording
+            for term in ("mention the date", "does not mention", "date is blank")
+        )
+        and not any(
+            term in wording
+            for term in ("same as", "prior date", "earlier than", "later than")
+        )
     )
     check_id = re.sub(r"[^A-Z0-9]", "", defect.check_id.upper())
     vakalatnama_date_owner = check_id == "D57"
@@ -1977,7 +2313,9 @@ def apply_visual_field_policy(
         response.status = "defect_found"
         response.confidence = max(response.confidence, 0.9)
         response.summary = "The inspected execution-date field is blank."
-        response.observed = "The complete relevant page shows the date label without an entered value."
+        response.observed = (
+            "The complete relevant page shows the date label without an entered value."
+        )
         response.conclusion = "The required execution date is missing."
     response.gap = None
     response.gap_detail = ""
@@ -2033,7 +2371,9 @@ def apply_margin_layout_policy(
                 continue
             if w <= 0 or h <= 0:
                 continue
-            boxes.append((x, y, x + w, y + h, str(word.get("text") or word.get("t") or "")))
+            boxes.append(
+                (x, y, x + w, y + h, str(word.get("text") or word.get("t") or ""))
+            )
         if not boxes:
             incomplete = True
             continue
@@ -2077,8 +2417,12 @@ def apply_margin_layout_policy(
             "at least one required margin is undersized."
         )
         response.observed = response.summary
-        response.conclusion = "The required 4 cm horizontal and 2 cm vertical margins are not met."
-        response.evidence = [EvidenceRef(page=page, quote=token or "Measured page content boundary")]
+        response.conclusion = (
+            "The required 4 cm horizontal and 2 cm vertical margins are not met."
+        )
+        response.evidence = [
+            EvidenceRef(page=page, quote=token or "Measured page content boundary")
+        ]
     elif not incomplete:
         response.status = "compliant"
         response.confidence = max(response.confidence, 0.95)
@@ -2108,7 +2452,7 @@ def apply_deterministic_postclassification_policy(
     """Resolve complete, field-specific evidence after all retrieval retries."""
     if _normalized_check_id(defect) != "D75" or not scope_complete:
         return response
-    if response.status not in {"needs_review", "not_determined"}:
+    if response.status != "needs_review":
         return response
     text = "\n".join(str(chunk.get("text") or "") for chunk in chunks)
     if _AOR_EXECUTION_ENDORSEMENT.search(text):
@@ -2151,7 +2495,9 @@ def apply_deterministic_postclassification_policy(
     response.observed = response.summary
     response.conclusion = "The required AOR execution endorsement is missing."
     if not response.evidence and page is not None:
-        response.evidence = [EvidenceRef(page=page, quote="Vakalatnama execution block")]
+        response.evidence = [
+            EvidenceRef(page=page, quote="Vakalatnama execution block")
+        ]
     return response
 
 
@@ -2166,9 +2512,7 @@ _D56_PARAGRAPH_FAILURE = re.compile(
     r"(?:blank|incomplete|missing|omitt|leav).{0,120}(?:paragraph|\bpara\b)",
     re.IGNORECASE | re.DOTALL,
 )
-_D56_DROPPED_RANGE = re.compile(
-    r"\bpara(?:graph)?s?\s+to\s+\d{1,3}\b", re.IGNORECASE
-)
+_D56_DROPPED_RANGE = re.compile(r"\bpara(?:graph)?s?\s+to\s+\d{1,3}\b", re.IGNORECASE)
 _D56_BLANK_DATE = re.compile(
     r"\bthis\s+(?:\[(?:_+|\s*)\]|_+)?\s*day\s+of\b",
     re.IGNORECASE,
@@ -2297,10 +2641,14 @@ def apply_affidavit_reference_policy(
             )
             response.summary = "The paragraph range is present, but the remaining D-56 elements are uncertain."
             response.observed = confirmed
-            response.conclusion = "The available representations do not decide every D-56 element."
+            response.conclusion = (
+                "The available representations do not decide every D-56 element."
+            )
             return response
         response.status = "defect_found"
-        response.summary = "The Affidavit has an independently incomplete required reference."
+        response.summary = (
+            "The Affidavit has an independently incomplete required reference."
+        )
         response.observed = confirmed + " However, " + "; ".join(independent) + "."
         response.conclusion = (
             "D-56 remains a defect only for the independently incomplete "
@@ -2342,7 +2690,9 @@ _CHECKLIST_SUBITEM = re.compile(r"^\(?(?P<subitem>[ivxlcdm]+|[a-z])\)?$", re.IGN
 _CHECKLIST_ANSWER = {"YES": "YES", "NO": "NO", "NA": "NA"}
 
 
-def _checklist_unanswered_claims(response: DefectResponse) -> list[tuple[str, str | None]]:
+def _checklist_unanswered_claims(
+    response: DefectResponse,
+) -> list[tuple[str, str | None]]:
     """Return checklist item identifiers the model expressly calls unanswered."""
     text = " ".join(
         part
@@ -2421,11 +2771,7 @@ def _checklist_item_answer(
                     match = _CHECKLIST_SUBITEM.fullmatch(
                         str(word.get("t") or "").strip()
                     )
-                    if (
-                        match
-                        and 0.14 <= x <= 0.24
-                        and segment_start <= y < segment_end
-                    ):
+                    if match and 0.14 <= x <= 0.24 and segment_start <= y < segment_end:
                         subanchors.append((match.group("subitem").casefold(), y))
                 subanchors.sort(key=lambda item: item[1])
                 for subindex, (found_subitem, sub_y) in enumerate(subanchors):
@@ -2575,6 +2921,996 @@ def apply_conditional_manifest_policy(
     )
     response.observed = response.summary
     response.conclusion = "The conditional requirement is not activated."
+    return response
+
+
+_ADMITTED_UNCERTAINTY = re.compile(
+    r"\b(?:cannot|could\s+not|unable\s+to|not\s+possible\s+to)\s+"
+    r"(?:be\s+)?(?:determin(?:e|ed)|establish(?:ed)?|verif(?:y|ied)|"
+    r"compar(?:e|ed)|confirm(?:ed)?|ascertain(?:ed)?|read)|"
+    r"\b(?:not|never)\s+(?:clearly\s+)?(?:established|determined|verified|confirmed)|"
+    r"\b(?:does|do|did)\s+not\s+(?:establish|prove|confirm|verify)\b|"
+    r"\b(?:not\s+enough|insufficient)\s+(?:evidence|proof)\b|"
+    r"\bno\s+(?:reliable\s+)?(?:measurement|assessment|observation|verification)\b|"
+    r"\b(?:unclear|uncertain|undetermined|unresolved|unverified|insufficient\s+evidence|inconclusive|"
+    r"requires?\s+(?:manual\s+)?review)\b",
+    re.IGNORECASE,
+)
+_LATER_VOLUME = re.compile(
+    r"\bvol(?:ume)?\s*[-.:]?\s*(?:ii|iii|iv|v|2|3|4|5)\b", re.IGNORECASE
+)
+_PETITIONER_IN_PERSON = re.compile(
+    r"\b(?:petitioner|party)\s*[- ]?in\s*[- ]?person\b", re.IGNORECASE
+)
+_CERTIFICATION_PRESENT = re.compile(
+    r"\b(?:certified\s+(?:to\s+be\s+)?(?:a\s+)?true\s+copy|"
+    r"true\s+copy\s+certified|copying\s+section|certifying\s+officer)\b",
+    re.IGNORECASE,
+)
+_CERTIFICATION_EXEMPTION = re.compile(
+    r"\b(?:exemption|dispens(?:e|ed|ing))\b.{0,100}\b(?:certified|official)\s+copy\b|"
+    r"\b(?:certified|official)\s+copy\b.{0,100}\b(?:exemption|dispens(?:e|ed|ing))\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_CONDONATION_APPLICATION = re.compile(
+    r"\bapplication\b.{0,120}\bcondonation\b.{0,60}\bdelay\b|"
+    r"\bcondonation\b.{0,80}\bdelay\b.{0,120}\bapplication\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_SURRENDER_EXEMPTION = re.compile(
+    r"\b(?:application\s+for\s+)?exemption\s+from\s+surrender\b",
+    re.IGNORECASE,
+)
+_EXEMPTION_ALLOWED = re.compile(
+    r"\b(?:exemption|application)\b.{0,160}\b(?:allowed|granted|continued)\b|"
+    r"\b(?:allowed|granted|continued)\b.{0,160}\bexemption\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_OFFICIAL_TRANSLATION_EXEMPTION = re.compile(
+    r"\b(?:application\s+(?:seeking|for)\s+)?(?:exemption|dispensation)\b"
+    r".{0,240}\bfil(?:e|ing)\b.{0,80}\bofficial\s+(?:english\s+)?translations?\b|"
+    r"\bexempt\b.{0,160}\bfrom\s+filing\b.{0,80}"
+    r"\bofficial\s+(?:english\s+)?translations?\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_GOVERNMENT_SERVICE_OFFICE = re.compile(
+    r"\bthrough\b.{0,140}\b(?:police\s+station|secretary|chief\s+secretary|"
+    r"ministry|department|collector|commissioner|government\s+office)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_POSTAL_DESTINATION = re.compile(
+    r"\b(?:pin(?:\s*code)?|pincode)\s*[:.-]?\s*\d{6}\b",
+    re.IGNORECASE,
+)
+_MEMO_SIDE_REPRESENTATION = re.compile(
+    r"\b(?:advocate|counsel)\s+for\s+(?:the\s+)?"
+    r"(?:petitioner|appellant|respondent|intervenor)s?\b|"
+    r"\bappearance\s+(?:is\s+)?(?:entered\s+)?(?:on\s+behalf\s+of|for)\s+"
+    r"(?:the\s+)?(?:petitioner|appellant|respondent|intervenor)s?\b",
+    re.IGNORECASE,
+)
+_VAKALATNAMA_IDENTIFICATION_ENDORSEMENT = re.compile(
+    r"\baccepted\s*,?\s*(?:certified\s+and\s+satisfied|"
+    r"satisfied\s+and\s+identified|identified(?:\s+and\s+executed)?)\b|"
+    r"\bidentified\s+by\s+me\b|\bexecuted\s+in\s+my\s+presence\b",
+    re.IGNORECASE,
+)
+_SIGNATURE_MARK = re.compile(
+    r"\[(?:handwritten\s+)?signature(?::[^\]]+)?\]|"
+    r"\bhandwritten\s+signature\b",
+    re.IGNORECASE,
+)
+_CURRENT_SUPREME_COURT_AUTHORITY = re.compile(
+    r"\b(?:Supreme\s+Court\s+Rules?|Supreme\s+Court\s+(?:checklist|circular|"
+    r"practice\s+direction))\b.{0,180}\b(?:requires?|mandatory|must\s+be\s+filed)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _evaluation_config(defect: Defect) -> dict[str, Any]:
+    value = getattr(defect, "evaluation_config", None)
+    return value if isinstance(value, dict) else {}
+
+
+def _evaluation_modes(defect: Defect) -> set[str]:
+    return {
+        str(mode).strip().lower()
+        for mode in (_evaluation_config(defect).get("modes") or [])
+        if str(mode).strip().lower()
+        in {"standard", "comparison", "visual", "conditional"}
+    }
+
+
+def apply_configured_applicability_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+) -> DefectResponse:
+    """Apply Hub-owned document prerequisites before proof enforcement.
+
+    Conditional comparisons often require two optional documents.  When the
+    complete manifest affirmatively shows that a configured prerequisite is
+    absent, the rule is not applicable; it is not an incomplete comparison.
+    The policy is data-driven and deliberately does not contain defect ids.
+    """
+    config = _evaluation_config(defect)
+    if "conditional" not in _evaluation_modes(defect):
+        return response
+    conditional = config.get("conditional") or {}
+    if not isinstance(conditional, dict):
+        return response
+    required = [
+        str(value).strip()
+        for value in conditional.get("required_documents") or []
+        if str(value).strip()
+    ]
+    if not required:
+        return response
+    parts = _manifest_parts(layout)
+    if parts is None:
+        return response
+    manifest_chunks = [{"chunk_kind": "page", "document_part": sorted(parts)}]
+    missing = [
+        document
+        for document in required
+        if not chunks_cover_part(manifest_chunks, document)
+    ]
+    if not missing:
+        return response
+    outcome = str(conditional.get("on_missing") or "needs_review").strip().lower()
+    if outcome != "not_applicable":
+        return response
+    names = ", ".join(missing)
+    return _set_accuracy_outcome(
+        response,
+        status="not_applicable",
+        summary=(
+            "The complete filing manifest does not contain the document"
+            f" prerequisite{'s' if len(missing) != 1 else ''}: {names}."
+        ),
+        observed=(
+            "The configured conditional comparison is activated only when all "
+            "required documents are present."
+        ),
+        conclusion="This conditional requirement is not applicable.",
+    )
+
+
+def _decision_profile(defect: Defect) -> str:
+    return str(getattr(defect, "decision_profile", None) or "").strip().lower()
+
+
+def _response_claim_text(response: DefectResponse) -> str:
+    return " ".join(
+        str(part)
+        for part in (
+            response.summary,
+            response.observed,
+            response.conclusion,
+            response.gap_detail,
+            response.review_reason,
+            *(f"{item.name} {item.detail}" for item in response.elements),
+        )
+        if part
+    )
+
+
+def _layout_text(
+    layout: dict[int, dict[str, Any]] | None, *, part: str | None = None
+) -> str:
+    values: list[str] = []
+    for page in (layout or {}).values():
+        if not isinstance(page, dict):
+            continue
+        names = parts_on_page(page.get("document_part"))
+        if part and not any(name.casefold() == part.casefold() for name in names):
+            continue
+        direct = str(page.get("text") or page.get("markdown") or "").strip()
+        if direct:
+            values.append(direct)
+            continue
+        values.append(
+            " ".join(
+                str(item.get("text") or item.get("t") or "").strip()
+                for item in page.get("words") or []
+                if isinstance(item, dict)
+            )
+        )
+    return "\n".join(values)
+
+
+def _manifest_parts(layout: dict[int, dict[str, Any]] | None) -> set[str] | None:
+    if not layout:
+        return None
+    found: set[str] = set()
+    for page in layout.values():
+        if not isinstance(page, dict):
+            return None
+        names = parts_on_page(page.get("document_part"))
+        if not names:
+            return None
+        found.update(name.casefold() for name in names)
+    return found
+
+
+def _grounded_refs(response: DefectResponse) -> list[EvidenceRef]:
+    return [
+        ref
+        for ref in response.evidence
+        if ref.page is not None and bool(ref.quote.strip())
+    ]
+
+
+def _comparison_operands(defect: Defect) -> list[dict[str, Any]]:
+    comparison = _evaluation_config(defect).get("comparison") or {}
+    raw = comparison.get("operands") or []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _chunk_for_ref(
+    ref: EvidenceRef, chunks: list[dict[str, Any]] | None
+) -> dict[str, Any] | None:
+    return _choose_evidence_chunk(ref, list(chunks or []))
+
+
+def _ref_matches_document(
+    ref: EvidenceRef,
+    document: str,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None,
+) -> bool:
+    verified = ref._verified_source
+    if verified and ref.page == verified[0] and ref.chunk_id == verified[1]:
+        return chunks_cover_part(
+            [{"document_part": verified[2], "chunk_kind": "page"}], document
+        )
+    chunk = _choose_evidence_chunk(ref, list(chunks or []), layout)
+    if chunk is not None and chunks_cover_part([chunk], document):
+        return True
+    page = (layout or {}).get(ref.page or -1)
+    if not isinstance(page, dict):
+        return False
+    return source_quote_in_text(ref.quote, _page_text(page)) and chunks_cover_part(
+        [{"document_part": page.get("document_part"), "chunk_kind": "page"}],
+        document,
+    )
+
+
+def apply_comparison_operand_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None = None,
+) -> DefectResponse:
+    """Require each semantic operand to be grounded in its configured source."""
+    if response._conclusive_profile and response.status in {
+        "compliant",
+        "not_applicable",
+    }:
+        return response
+    operands = _comparison_operands(defect)
+    if not operands or response.status not in {
+        "defect_found",
+        "compliant",
+        "needs_review",
+    }:
+        return response
+    refs_by_operand: dict[str, list[EvidenceRef]] = {}
+    for ref in _grounded_refs(response):
+        operand_id = str(ref.operand_id or "").strip().lower()
+        if operand_id:
+            refs_by_operand.setdefault(operand_id, []).append(ref)
+
+    missing: list[str] = []
+    wrong_source: list[str] = []
+    for operand in operands:
+        if not bool(operand.get("required", True)):
+            continue
+        operand_id = str(operand.get("id") or "").strip().lower()
+        source = str(operand.get("source_document") or "").strip()
+        field_name = str(operand.get("field") or operand_id).replace("_", " ")
+        refs = refs_by_operand.get(operand_id) or []
+        if not refs:
+            missing.append(f"{field_name} from {source}")
+            continue
+        if not any(_ref_matches_document(ref, source, layout, chunks) for ref in refs):
+            wrong_source.append(f"{field_name} from {source}")
+
+    if not missing and not wrong_source:
+        result = response.comparison_result
+        comparison = _evaluation_config(defect).get("comparison") or {}
+        values: list[str] = []
+        for operand in operands:
+            if not bool(operand.get("required", True)):
+                continue
+            refs = refs_by_operand.get(str(operand.get("id") or "").lower()) or []
+            grounded_values = {
+                ref.value
+                for ref in refs
+                if ref.value is not None
+                and value_is_quoted(ref.value, ref.quote)
+                and _ref_matches_document(
+                    ref, str(operand.get("source_document") or ""), layout, chunks
+                )
+            }
+            if len(grounded_values) != 1:
+                values = []
+                break
+            values.append(next(iter(grounded_values)))
+        deterministic = compare_values(
+            values,
+            str(comparison.get("normalization") or "normalized_text"),
+            str(comparison.get("operator") or "equals"),
+        )
+        # Whole cause titles/matter identities include roles and jurisdictions;
+        # raw string inequality cannot settle their semantic correspondence.
+        simple_fields = all(
+            str(operand.get("field") or "")
+            in {
+                "party_name",
+                "petitioner_name",
+                "respondent_name",
+                "order_date",
+                "impugned_order_date",
+                "execution_date",
+                "attestation_date",
+                "page_number",
+            }
+            for operand in operands
+        )
+        if deterministic is not None and simple_fields:
+            result = "passed" if deterministic else "failed"
+            response.comparison_result = result
+            response.observed = "; ".join(
+                f"{operand['field'].replace('_', ' ')} from {operand['source_document']}: {value}"
+                for operand, value in zip(
+                    [item for item in operands if item.get("required", True)],
+                    values,
+                    strict=True,
+                )
+            )
+            response.summary = (
+                "The compared values match."
+                if deterministic
+                else "The compared values differ."
+            )
+            response.conclusion = response.summary
+            response.elements = [
+                ElementFinding(
+                    name="Configured comparison",
+                    state="present" if deterministic else "incomplete",
+                    detail=response.observed,
+                )
+            ]
+        if result in {None, "not_evaluated"}:
+            detail = (
+                "The configured comparison outcome was not returned after all required "
+                "values were grounded."
+            )
+            response = _move_to_review(response, gap="ambiguous", detail=detail)
+            response.review_reason = detail
+            response.evidence_request = None
+            return response
+        outcomes = (_evaluation_config(defect).get("comparison") or {}).get(
+            "outcomes"
+        ) or {}
+        expected = str(
+            outcomes.get("on_pass" if result == "passed" else "on_fail")
+            or ("compliant" if result == "passed" else "defect_found")
+        ).strip()
+        if expected not in {
+            "defect_found",
+            "compliant",
+            "not_applicable",
+            "needs_review",
+        }:
+            expected = "compliant" if result == "passed" else "defect_found"
+        response.status = expected
+        if deterministic is not None and simple_fields:
+            response.elements[0].state = (
+                "incomplete" if expected == "defect_found" else "present"
+            )
+        if expected != "needs_review":
+            response.gap = None
+            response.gap_detail = ""
+            response.review_reason = ""
+            response.evidence_request = None
+        return response
+    details: list[str] = []
+    if missing:
+        details.append("No grounded value was found for " + ", ".join(missing))
+    if wrong_source:
+        details.append(
+            "The cited value did not come from the configured source for "
+            + ", ".join(wrong_source)
+        )
+    detail = ". ".join(details) + "."
+    response = _move_to_review(response, gap="ambiguous", detail=detail)
+    response.review_reason = detail
+    response.evidence_request = None
+    return response
+
+
+def _comparison_value_count(response: DefectResponse) -> int:
+    refs = _grounded_refs(response)
+    count = len({(ref.page, " ".join(ref.quote.casefold().split())) for ref in refs})
+    value_pattern = re.compile(
+        r"\b(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
+        r"\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4}|"
+        r"annexure\s*[-:]?\s*[A-Z]?(?:P\s*)?[-/]?\d+|"
+        r"(?:SLP|C\.A\.|W\.P\.|CRL\.?\s*A\.?)\s*(?:no\.?\s*)?\d+[A-Za-z./-]*)\b",
+        re.IGNORECASE,
+    )
+    for ref in refs:
+        count = max(count, len(set(value_pattern.findall(ref.quote))))
+    return count
+
+
+def _grounded_sources(
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None = None,
+) -> set[str]:
+    """Return stable document identities for grounded comparison evidence.
+
+    Split PDFs restart their local page numbering at one, so a local page is
+    not a document identity.  Prefer the excerpt's stored subtype (for example
+    ``annexure_p3``), then its canonical document part, and use the layout/page
+    fallback only for legacy chunks that do not carry document metadata.
+    """
+    sources: set[str] = set()
+    by_excerpt = {
+        _excerpt_label(chunk).casefold(): chunk
+        for chunk in chunks or []
+        if str(chunk.get("excerpt_id") or "").strip()
+    }
+    for ref in _grounded_refs(response):
+        excerpt_id = (
+            re.sub(r"[\[\]]", "", str(ref.chunk_id or ""))
+            .split("|")[0]
+            .strip()
+            .casefold()
+        )
+        chunk = by_excerpt.get(excerpt_id)
+        if isinstance(chunk, dict):
+            subtype_ids = [
+                str(value).strip().casefold()
+                for value in chunk.get("document_subtype_ids") or []
+                if str(value).strip()
+            ]
+            subtype = str(chunk.get("document_subtype_id") or "").strip().casefold()
+            if subtype and subtype not in subtype_ids:
+                subtype_ids.insert(0, subtype)
+            if subtype_ids:
+                sources.update(f"subtype:{value}" for value in subtype_ids)
+                continue
+
+            part_ids = [
+                str(value).strip().casefold()
+                for value in chunk.get("document_part_ids") or []
+                if str(value).strip()
+            ]
+            part_id = str(chunk.get("document_part_id") or "").strip().casefold()
+            if part_id and part_id not in part_ids:
+                part_ids.insert(0, part_id)
+            if part_ids:
+                sources.update(f"part-id:{value}" for value in part_ids)
+                continue
+
+            chunk_parts = parts_on_page(chunk.get("document_part"))
+            if chunk_parts:
+                sources.update(f"part:{part.casefold()}" for part in chunk_parts)
+                continue
+
+        page = (layout or {}).get(ref.page or -1)
+        parts = (
+            parts_on_page(page.get("document_part")) if isinstance(page, dict) else []
+        )
+        if parts:
+            sources.update(f"part:{part.casefold()}" for part in parts)
+        else:
+            sources.add(f"page:{ref.page}")
+    return sources
+
+
+def _unsupported_finding_review(
+    response: DefectResponse,
+    detail: str,
+    *,
+    gap: GapKind = "ambiguous",
+) -> DefectResponse:
+    """Withhold an unsafe defect while keeping the completed check visible."""
+    response = _move_to_review(response, gap=gap, detail=detail)
+    response.review_reason = detail
+    response.evidence_request = None
+    # Preserve the facts actually observed in the filing. The policy blocker
+    # belongs in review_reason/gap_detail; overwriting observed produced vague,
+    # self-contradictory public reasoning.
+    return response
+
+
+def _set_accuracy_outcome(
+    response: DefectResponse,
+    *,
+    status: Literal["compliant", "not_applicable"],
+    summary: str,
+    observed: str,
+    conclusion: str,
+    conclusive: bool = False,
+) -> DefectResponse:
+    response.status = status
+    response.confidence = max(response.confidence, 0.95)
+    response.gap = None
+    response.gap_detail = ""
+    response.review_reason = ""
+    response.evidence_request = None
+    response.summary = summary
+    response.observed = observed
+    response.conclusion = conclusion
+    if conclusive:
+        response._conclusive_profile = True
+        # The evidenced alternative resolves this row as a whole. Retaining
+        # the model's failed/unresolved branch would contradict that decision.
+        response.elements = [
+            ElementFinding(name=summary, state="present", detail=observed)
+        ]
+    return response
+
+
+def _application_proof(
+    layout: dict[int, dict[str, Any]] | None, pattern: re.Pattern[str]
+) -> list[EvidenceRef]:
+    """An index entry or petition recital cannot prove an application is filed."""
+    for number, page in (layout or {}).items():
+        if not isinstance(page, dict):
+            continue
+        names = parts_on_page(page.get("document_part"))
+        if not any(
+            re.search(r"\bapplication\b", name, re.IGNORECASE) for name in names
+        ):
+            continue
+        text = _layout_text({number: page})
+        # Parsed headings may be '# <u>APPLICATION ...</u>' or bold HTML.
+        # Normalize presentation for heading detection only; the proof quote
+        # below remains an exact passage from the original source.
+        for paragraph in re.split(r"\n\s*\n", text):
+            heading = html.unescape(re.sub(r"<[^>]+>", "", paragraph))
+            if re.match(
+                r"^[ \t#*>_]*APPLICATION\b", heading, re.IGNORECASE
+            ) and pattern.search(heading):
+                return [EvidenceRef(page=number, quote=paragraph)]
+    return []
+
+
+def apply_conclusive_decision_profile_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    *,
+    scope_complete: bool,
+) -> DefectResponse:
+    """Resolve affirmative alternatives and N/A branches before guardrails.
+
+    These profiles are selected by Hub data, not defect ids.  They represent
+    filing facts that are conclusive regardless of whether the model initially
+    called the row compliant, defective or reviewable.  Running them before the
+    comparison and visual proof guards prevents a valid alternative document
+    from being hidden behind an unrelated evidence-gap message.
+    """
+    declaration = no_prior_petition_proof(defect, layout)
+    if declaration:
+        page, quote = declaration
+        response.evidence = [EvidenceRef(page=page, quote=quote)]
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            conclusive=True,
+            summary="The petition contains the required no-prior-petition declaration.",
+            observed="The Rule 3(2) declaration states that the petitioner has not filed any petition in this Court against the impugned decision.",
+            conclusion="The declaration covers the required no-other-petition statement.",
+        )
+    profile = _decision_profile(defect)
+    if not profile or not layout:
+        return response
+    corpus = _layout_text(layout)
+    parts = _manifest_parts(layout)
+    application_patterns = {
+        "condonation_application": _CONDONATION_APPLICATION,
+        "official_translation_exemption": _OFFICIAL_TRANSLATION_EXEMPTION,
+        "certified_copy_endorsement": _CERTIFICATION_EXEMPTION,
+    }
+    application_proof = (
+        _application_proof(layout, application_patterns[profile])
+        if profile in application_patterns
+        else []
+    )
+
+    if profile == "condonation_application" and application_proof:
+        response.evidence = application_proof
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application for condonation of delay is attached.",
+            observed="An application for condonation of delay is attached to the filing.",
+            conclusion="The no-condonation predicate required for this defect is false.",
+            conclusive=True,
+        )
+
+    if profile == "official_translation_exemption" and application_proof:
+        response.evidence = application_proof
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application seeking exemption from official translation is attached.",
+            observed="An application seeking exemption from filing official translations is attached.",
+            conclusion="The attached exemption application satisfies this check's alternative requirement.",
+            conclusive=True,
+        )
+
+    if (
+        profile == "petitioner_in_person_representation"
+        and scope_complete
+        and _PETITIONER_IN_PERSON.search(corpus)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="not_applicable",
+            summary="The filing is expressly made by a petitioner in person.",
+            observed="No appointed advocate activates this representation requirement.",
+            conclusion="The counsel-specific requirement does not apply.",
+            conclusive=True,
+        )
+
+    if profile == "certified_copy_endorsement":
+        impugned = _layout_text(layout, part="Impugned Order")
+        if _CERTIFICATION_PRESENT.search(impugned):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The impugned order contains a certified-copy endorsement.",
+                observed="The complete order includes a certification marker.",
+                conclusion="The certified-copy requirement is satisfied.",
+                conclusive=True,
+            )
+        if application_proof:
+            response.evidence = application_proof
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The filing contains an application seeking certified-copy exemption.",
+                observed="The alternative exemption route is present in the filing.",
+                conclusion="The missing certified copy is covered by the configured alternative route.",
+                conclusive=True,
+            )
+
+    if (
+        profile == "volume_cover_requirement"
+        and scope_complete
+        and parts is not None
+        and not volume_refs(layout)
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="not_applicable",
+            summary="The complete filing contains no second or later volume.",
+            observed="No later-volume marker activates the volume-specific requirement.",
+            conclusion="The multiple-volume requirement does not apply.",
+            conclusive=True,
+        )
+
+    return response
+
+
+def apply_accuracy_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    chunks: list[dict[str, Any]] | None = None,
+    *,
+    scope_complete: bool,
+    visual_required: bool,
+    visual_complete: bool,
+    visual_gap_detail: str = "",
+) -> DefectResponse:
+    """Enforce Hub-owned proof contracts without hard-coded defect-id lists.
+
+    Strong, grounded findings stay defects. Unsupported model conclusions remain
+    visible as ``needs_review`` with an evidence-specific reason.
+    """
+    if response.status != "defect_found":
+        return response
+    config = _evaluation_config(defect)
+    modes = _evaluation_modes(defect)
+    if bool(config.get("require_complete_scope")) and not scope_complete:
+        return _unsupported_finding_review(
+            response,
+            "The complete configured evidence scope was not inspected.",
+            gap="part_not_in_excerpts",
+        )
+    if (
+        "visual" in modes
+        and bool((config.get("visual") or {}).get("require_rendered_pages", True))
+        and visual_required
+        and not visual_complete
+    ):
+        return _unsupported_finding_review(
+            response,
+            visual_gap_detail
+            or "The required rendered-page evidence was not completely inspected.",
+            gap="unreadable",
+        )
+    if "comparison" in modes:
+        comparison = config.get("comparison") or {}
+        minimum = max(2, int(comparison.get("minimum_grounded_values", 2)))
+        if _comparison_value_count(response) < minimum:
+            return _unsupported_finding_review(
+                response,
+                f"The mismatch is not supported by {minimum} grounded comparison values.",
+            )
+        if (
+            bool(comparison.get("require_distinct_sources", True))
+            and len(_grounded_sources(response, layout, chunks)) < 2
+        ):
+            return _unsupported_finding_review(
+                response,
+                "The mismatch is not supported by two distinct filing sources.",
+            )
+
+    profile = _decision_profile(defect)
+    quotes = _grounded_refs(response)
+    quote_text = "\n".join(ref.quote for ref in quotes)
+    corpus = _layout_text(layout)
+    parts = _manifest_parts(layout)
+
+    if profile == "petitioner_in_person_memo" and scope_complete:
+        representation = {"memo of appearance", "vakalatnama", "aor's certificate"}
+        if (
+            parts is not None
+            and _PETITIONER_IN_PERSON.search(corpus)
+            and not (parts & representation)
+        ):
+            return _set_accuracy_outcome(
+                response,
+                status="not_applicable",
+                summary="The filing proceeds through the petitioner-in-person route.",
+                observed="No AOR representation document activates the Memo requirement.",
+                conclusion="The Memo of Appearance requirement does not apply.",
+            )
+
+    if profile == "petitioner_in_person_representation" and scope_complete:
+        if _PETITIONER_IN_PERSON.search(corpus):
+            return _set_accuracy_outcome(
+                response,
+                status="not_applicable",
+                summary="The filing is expressly made by a petitioner in person.",
+                observed="No appointed advocate activates this representation requirement.",
+                conclusion="The counsel-specific requirement does not apply.",
+            )
+
+    if profile == "condonation_application" and _application_proof(
+        layout, _CONDONATION_APPLICATION
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application for condonation of delay is attached.",
+            observed="The complete filing contains the configured alternative document.",
+            conclusion="The no-condonation predicate required for this defect is false.",
+        )
+
+    if profile == "surrender_exemption" and _SURRENDER_EXEMPTION.search(corpus):
+        if _EXEMPTION_ALLOWED.search(corpus):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The filing contains an operative exemption from surrender.",
+                observed="The exemption is recorded as allowed, granted or continued.",
+                conclusion="Proof of surrender is not required while the exemption operates.",
+            )
+        return _unsupported_finding_review(
+            response,
+            "An exemption-from-surrender application is present but its disposition must be reconciled.",
+        )
+
+    if profile == "official_translation_exemption" and _application_proof(
+        layout, _OFFICIAL_TRANSLATION_EXEMPTION
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="An application seeking exemption from official translation is attached.",
+            observed="The filing uses the configured alternative to an official translation.",
+            conclusion="The official-translation requirement is satisfied by the exemption route.",
+        )
+
+    if (
+        profile == "government_service_address"
+        and quotes
+        and all(
+            _GOVERNMENT_SERVICE_OFFICE.search(ref.quote)
+            and _POSTAL_DESTINATION.search(ref.quote)
+            for ref in quotes
+        )
+    ):
+        return _set_accuracy_outcome(
+            response,
+            status="compliant",
+            summary="The government party identifies its service office and postal address.",
+            observed="The cited entry contains a named office, location and six-digit PIN code.",
+            conclusion="No additional unstated street or building field is required by this check.",
+        )
+
+    if profile == "memo_side_representation" and scope_complete:
+        memo_text = "\n".join(
+            value
+            for value in (
+                _layout_text(layout, part="Memo of Appearance"),
+                _layout_text(layout, part="Vakalatnama"),
+            )
+            if value
+        )
+        if _MEMO_SIDE_REPRESENTATION.search(memo_text):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The Memo identifies the side represented by the Advocate.",
+                observed=(
+                    "The complete combined Memo and Vakalatnama contains an "
+                    "Advocate designation naming the represented side."
+                ),
+                conclusion=(
+                    "A generic printed list elsewhere on the Memo does not create "
+                    "a defect when the closing designation identifies the side."
+                ),
+            )
+
+    if profile == "vakalatnama_execution":
+        failures = [
+            f"{item.name} {item.detail}".casefold()
+            for item in response.elements
+            if item.state in {"missing", "incomplete"}
+        ]
+        endorsement_text = f"{quote_text}\n{corpus}"
+        identification_only = bool(failures) and all(
+            any(term in failure for term in ("identif", "endorsement"))
+            for failure in failures
+        )
+        if (
+            identification_only
+            and _VAKALATNAMA_IDENTIFICATION_ENDORSEMENT.search(endorsement_text)
+            and _SIGNATURE_MARK.search(endorsement_text)
+        ):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The signed Vakalatnama contains an accepted identification endorsement.",
+                observed="The Advocate signed the approved equivalent endorsement wording.",
+                conclusion="The claimed missing identification is contradicted by the filing.",
+            )
+
+    if profile == "authority_gated_document_requirement" and not (
+        _CURRENT_SUPREME_COURT_AUTHORITY.search(quote_text)
+    ):
+        return _unsupported_finding_review(
+            response,
+            "No grounded current Supreme Court authority establishes the proposed document requirement.",
+            gap="legal_rule_unverified",
+        )
+
+    if profile == "office_report_delay":
+        failures = " ".join(
+            f"{item.name} {item.detail}".casefold()
+            for item in response.elements
+            if item.state in {"missing", "incomplete"}
+        )
+        delay_only = bool(failures) and all(term in failures for term in ("delay",))
+        no_delay = re.search(
+            r"\b(?:within\s+(?:the\s+prescribed\s+)?(?:time|limitation)|"
+            r"no\s+delay|delay\s*[:\-]?\s*(?:nil|none|zero|n\s*/?\s*a))\b",
+            quote_text,
+            re.IGNORECASE,
+        )
+        if delay_only and no_delay:
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The Office Report affirmatively records no applicable delay.",
+                observed="The applicable within-time branch is complete.",
+                conclusion="An inapplicable alternative delay field is not an omission.",
+            )
+
+    if profile == "affidavit_particulars":
+        failures = [
+            f"{item.name} {item.detail}".casefold()
+            for item in response.elements
+            if item.state in {"missing", "incomplete"}
+        ]
+        if (
+            failures
+            and all("occupation" in item for item in failures)
+            and re.search(
+                r"\boccupation\b\s*[:\-]?\s*(?:nil|none|n\s*/?\s*a|not\s+applicable)\b",
+                quote_text,
+                re.IGNORECASE,
+            )
+        ):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The Affidavit completes the occupation field as not applicable.",
+                observed="The cited field expressly records nil or not applicable.",
+                conclusion="The optional occupation particular is not missing.",
+            )
+
+    if profile == "volume_cover_requirement":
+        later_volumes = volume_refs(layout)
+        if scope_complete and not later_volumes:
+            return _set_accuracy_outcome(
+                response,
+                status="not_applicable",
+                summary="The complete filing contains no second or later volume.",
+                observed="No later-volume marker activates the separate-cover requirement.",
+                conclusion="The later-volume cover requirement does not apply.",
+            )
+        if (
+            not any(_LATER_VOLUME.search(ref.quote) for ref in quotes)
+            and not later_volumes
+        ):
+            return _unsupported_finding_review(
+                response, "No grounded passage establishes a second or later volume."
+            )
+
+    if profile == "paper_book_sequence":
+        terms = re.findall(
+            r"\b(?:index|office\s+report|synopsis|list\s+of\s+dates|"
+            r"impugned\s+(?:judgment|order)|affidavit|appendix|annexure|application)\b",
+            quote_text,
+            re.IGNORECASE,
+        )
+        if not scope_complete or len({term.casefold() for term in terms}) < 2:
+            return _unsupported_finding_review(
+                response,
+                "The proposed sequence defect lacks complete Index evidence for two ordered documents.",
+            )
+
+    if profile == "certified_copy_endorsement":
+        impugned = _layout_text(layout, part="Impugned Order")
+        if _CERTIFICATION_PRESENT.search(impugned):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The impugned order contains a certified-copy endorsement.",
+                observed="The complete order includes a certification marker.",
+                conclusion="The certified-copy requirement is satisfied.",
+            )
+        if _application_proof(layout, _CERTIFICATION_EXEMPTION):
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                summary="The filing contains an application seeking certified-copy exemption.",
+                observed="The alternative exemption route is present in the filing.",
+                conclusion="The missing certified copy is covered by the configured alternative route.",
+            )
+        if not scope_complete:
+            return _unsupported_finding_review(
+                response,
+                "The complete certification and exemption scope was not inspected.",
+                gap="part_not_in_excerpts",
+            )
+
+    claim = _response_claim_text(response)
+    established_failure = any(
+        item.state in {"missing", "incomplete"}
+        and not _ADMITTED_UNCERTAINTY.search(item.detail)
+        and any(ref.page is not None and ref.quote.strip() for ref in response.evidence)
+        for item in response.elements
+    )
+    if _ADMITTED_UNCERTAINTY.search(claim) and not established_failure:
+        return _unsupported_finding_review(
+            response,
+            "The proposed finding states that its decisive fact could not be established.",
+        )
+
     return response
 
 
@@ -2815,6 +4151,23 @@ def apply_visual_conflict_policy(
     evidence_pages = {
         int(ref.page) for ref in response.evidence if ref.page is not None
     }
+    date_context = f"{wording} {missing_claim}"
+    expected_date_terms = {
+        term
+        for term in (
+            "execution",
+            "executed",
+            "attestation",
+            "attested",
+            "verification",
+            "verified",
+            "sworn",
+            "order",
+            "judgment",
+            "filing",
+        )
+        if term in date_context
+    }
     detected_signature_roles: set[str] = set()
     conflicts: list[str] = []
     for mark in visual_index.get("marks") or []:
@@ -2858,12 +4211,35 @@ def apply_visual_conflict_policy(
                 if signature_role in {"executant", "petitioner", "deponent"}
                 else signature_role
             )
-            if expected_signature_roles and normalized_role not in expected_signature_roles:
+            if (
+                expected_signature_roles
+                and normalized_role not in expected_signature_roles
+            ):
                 continue
             detected_signature_roles.add(normalized_role)
         visible = str(mark.get("visible_text") or "").strip()
         label = str(mark.get("associated_label") or "").strip()
         if marking_type in {"handwritten_field_value", "date_field_value"}:
+            # A date elsewhere on the same form (commonly date of birth or a
+            # notarial registration date) is not evidence about the field this
+            # defect checks. Require the same cited page and a semantically
+            # matching field label before treating it as a conflict.
+            if (
+                evidence_pages
+                and mark_page is not None
+                and mark_page not in evidence_pages
+            ):
+                continue
+            label_folded = label.casefold()
+            if not label_folded or re.search(
+                r"\b(?:date of birth|birth date|dob|registration)\b",
+                label_folded,
+            ):
+                continue
+            if expected_date_terms and not any(
+                term in label_folded for term in expected_date_terms
+            ):
+                continue
             # A party side or a closing is not a date written on the Dated line.
             if not re.search(
                 r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|"
@@ -2937,7 +4313,17 @@ def apply_evidence_capability_policy(
     visual_index: dict[str, Any] | None,
 ) -> DefectResponse:
     """Do not publish legibility findings without page-quality evidence."""
-    if _normalized_check_id(defect) != "D81":
+    wording = check_requirement(defect).casefold()
+    whole_page_legibility = bool(
+        re.search(
+            r"clear\s+and\s+legible\s+(?:copy|copies)|(?:dim|illegible).{0,100}(?:clear|typed)\s+cop",
+            wording,
+        )
+        and not re.search(
+            r"margin|paper size|font size|signature|attest|pagination", wording
+        )
+    )
+    if _normalized_check_id(defect) != "D81" and not whole_page_legibility:
         return response
     assessments = (
         visual_index.get("quality_assessments")
@@ -2962,14 +4348,33 @@ def apply_evidence_capability_policy(
             and targets.issubset(assessed)
             and not (visual_index or {}).get("failures")
         )
-        if complete and all(bool(item.get("readable")) for item in assessments):
-            response.status = "compliant"
-            response.confidence = max(response.confidence, 0.9)
-            response.gap = None
-            response.gap_detail = ""
-            response.summary = "Every covered page was visually readable."
-            response.observed = response.summary
-            response.conclusion = "The legibility requirement is satisfied."
+        # A readable page is not proof of a readable signature/date field.
+        # Resolve only whole-copy legibility and preserve specific visual gaps.
+        readable = all(
+            item.get("readable") is True and not str(item.get("issue") or "").strip()
+            for item in assessments
+        )
+        if whole_page_legibility:
+            readable = readable and all(
+                isinstance(item.get("confidence"), (float, int))
+                and item["confidence"] >= 0.85
+                for item in assessments
+            )
+        field_conflicts = any(
+            item.get("readable") is False
+            for item in (visual_index or {}).get("field_assessments") or []
+            if isinstance(item, dict) and _safe_page_number(item.get("page")) in targets
+        )
+        if complete and readable and not field_conflicts:
+            response = _set_accuracy_outcome(
+                response,
+                status="compliant",
+                conclusive=True,
+                summary="Every covered page was visually readable.",
+                observed="Every covered page was visually readable. No dim page activates the requirement for an accompanying clear copy.",
+                conclusion="The legibility requirement is satisfied.",
+            )
+            response.evidence = []
         return response
     if response.status not in ("defect_found", "compliant", "needs_review"):
         return response
@@ -2987,6 +4392,8 @@ def apply_evidence_capability_policy(
 
 
 def _page_text(page: dict[str, Any]) -> str:
+    if not isinstance(page, dict):
+        return ""
     direct = str(page.get("text") or page.get("markdown") or "").strip()
     if direct:
         return direct
@@ -3170,9 +4577,7 @@ def apply_manifest_absence_policy(
         return response
     missing = missing_parts_in_layout(defect, layout) or []
     owned = required_parts_for_defect(defect)
-    sentence = missing_document_sentence(
-        [part for part in missing if part in owned]
-    )
+    sentence = missing_document_sentence([part for part in missing if part in owned])
     response.status = "defect_found"
     response.confidence = 1.0
     response.summary = sentence
@@ -3241,28 +4646,6 @@ def apply_retrieval_policy(
     return response
 
 
-def apply_undetermined_policy(
-    defect: Defect,
-    response: DefectResponse,
-    chunks: list[dict[str, Any]],
-    layout: dict[int, dict[str, Any]] | None = None,
-) -> DefectResponse:
-    """Uncertain evidence must never be promoted into a published defect."""
-    if response.status != "not_determined":
-        return response
-    missing = missing_required_parts(defect, chunks)
-    manifest_missing = missing_parts_in_layout(defect, layout)
-    if manifest_missing is not None:
-        missing = [part for part in missing if part not in manifest_missing]
-    if missing:
-        return _move_to_review(
-            response,
-            gap="part_not_in_excerpts",
-            detail=", ".join(missing),
-        )
-    return _move_to_review(response, gap="unreadable")
-
-
 def finalize_public_response(response: DefectResponse) -> DefectResponse:
     """Preserve an unresolved result and its original evidence-gap reason.
 
@@ -3279,7 +4662,9 @@ class ScrutinySummary(BaseModel):
     compliant: int
     needs_review: int
     rule_verification_pending: int = 0
-    not_determined: int
+    # Kept in the response schema for backward compatibility. New runs never
+    # publish this legacy outcome, so the count is always zero.
+    not_determined: int = 0
     not_applicable: int
     overall_confidence: float
 
@@ -3294,7 +4679,7 @@ class ScrutinyReport(BaseModel):
     model: str | None = None
     index_generation: str | None = None
     vector_schema_version: str | None = None
-    prompt_version: str = "scrutiny-v2-multi-evidence"
+    prompt_version: str = "scrutiny-v3-evidence-coverage"
     generated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     disclaimer: str | None = None
     findings: list[DefectFinding] = Field(default_factory=list)
@@ -3302,6 +4687,9 @@ class ScrutinyReport(BaseModel):
     usage: UsageSummary | None = None
     planned_checks: int | None = None
     stopped_early: bool = False
+    # Normalized check ids this request left out of the defect select.
+    # Present so a later debug can see the exclusion. Callers read findings.
+    completed_checks: list[str] = Field(default_factory=list)
 
 
 def scrutiny_report_is_current(
@@ -3381,6 +4769,7 @@ def build_finding(
         page_parts=page_parts,
         record=record,
     )
+    published_review_reason = review_reason_for_response(response, coverage)
     return DefectFinding(
         check_id=defect.check_id,
         defect=defect.defect,
@@ -3394,6 +4783,7 @@ def build_finding(
             response.status,
             pages=pages,
             evidence_pages=evidence_pages,
+            review_reason=published_review_reason,
         ),
         confidence=response.confidence,
         review_reason_code=(
@@ -3401,13 +4791,15 @@ def build_finding(
             if response.status in {"needs_review", "rule_verification_pending"}
             else None
         ),
-        review_reason=review_reason_for_response(response, coverage),
+        review_reason=published_review_reason,
         reasoning=compose_reasoning(
             defect,
             response,
             chunks=chunks,
             layout=layout,
             evidence=evidence,
+            review_reason=published_review_reason,
+            coverage=coverage,
         ),
         evidence=evidence,
         how_to_cure=cure_from_defect(defect),
@@ -3447,9 +4839,11 @@ def failed_finding(
         requirement=defect.requirement,
         main_category=defect.main_category,
         special_category=defect.special_category,
-        status="not_determined",
+        status="needs_review",
         summary=f"This check could not be completed: {error}",
         confidence=0.0,
+        review_reason_code="ambiguous",
+        review_reason=f"This check could not be completed: {error}",
         reasoning=f"This check did not run: {error}",
         evidence=[],
         visual_localizations=visual_localizations,

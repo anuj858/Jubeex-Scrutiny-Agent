@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-PROMPT_VERSION = "visual-v10-legally-relevant-evidence"
+PROMPT_VERSION = "visual-v13-fields-layout"
 VISUAL_SCHEMA = "visual_index_v1"
 VisualStatus = Literal["ok", "skipped", "error"]
 
@@ -134,6 +134,44 @@ class VisualFieldAssessment(BaseModel):
     local_page: int | None = None
 
 
+class PaginationAssessment(BaseModel):
+    """Complete-page assessment, separate from incidental ink detection."""
+
+    state: Literal["present", "absent", "unreadable", "uncertain"]
+    number: str | None = None
+    number_kind: Literal["filing", "original", "uncertain"] = "uncertain"
+    position: Literal["top", "bottom", "other", "unknown"] = "unknown"
+    bbox: dict[str, float] | None = None
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
+class AnnexureMarkAssessment(BaseModel):
+    state: Literal["present", "absent", "uncertain"]
+    visible_text: str = ""
+    bbox: dict[str, float] | None = None
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
+class BlankFieldAssessment(BaseModel):
+    region: Literal["body", "verification", "cause_title"]
+    state: Literal["blank", "filled", "uncertain"]
+    label: str
+    bbox: dict[str, float] | None = None
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
+class TypographyAssessment(BaseModel):
+    body_font_size_pt: float | None = Field(default=None, gt=0, le=100)
+    line_spacing: Literal["single", "one_and_half", "double", "mixed", "uncertain"] = (
+        "uncertain"
+    )
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
 class VisualQualityAssessment(BaseModel):
     """Vision assessment of whether the page can be read reliably."""
 
@@ -141,6 +179,11 @@ class VisualQualityAssessment(BaseModel):
     document_type: str
     readable: bool
     issue: str = ""
+    pagination: PaginationAssessment | None = None
+    annexure_mark: AnnexureMarkAssessment | None = None
+    blank_fields_inspected: bool = False
+    blank_fields: list[BlankFieldAssessment] = Field(default_factory=list)
+    typography: TypographyAssessment | None = None
     confidence: float = 0.5
     slot_id: str | None = None
     local_page: int | None = None
@@ -163,6 +206,8 @@ class VisualPageTarget(BaseModel):
     file_url: str | None = None
     file_id: str | None = None
     markdown: str = ""
+    native_typography: dict[str, Any] | None = None
+    inspection_features: list[str] = Field(default_factory=list)
 
 
 class VisualIndex(BaseModel):

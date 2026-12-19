@@ -29,13 +29,14 @@ def test_inconclusive_but_evaluated_check_can_complete() -> None:
     require_successful_checks([SimpleNamespace(error=None)], planned=1)
 
 
-@pytest.mark.parametrize("internal_status", ["needs_review", "not_determined"])
-def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant(
-    internal_status: str,
-) -> None:
+def test_excluding_every_check_is_a_successful_empty_run() -> None:
+    require_successful_checks([], planned=0)
+
+
+def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant() -> None:
     response = DefectResponse(
         check_id="D-1",
-        status=internal_status,
+        status="needs_review",
         confidence=0.5,
         summary="Internal uncertainty",
         observed="The evidence did not settle the check.",
@@ -45,7 +46,7 @@ def test_internal_uncertainty_is_preserved_instead_of_becoming_compliant(
 
     final = finalize_public_response(response)
 
-    assert final.status == internal_status
+    assert final.status == "needs_review"
     assert final.summary == "Internal uncertainty"
 
 
@@ -147,8 +148,29 @@ async def test_unverified_rule_is_evaluated_from_filing_evidence(monkeypatch) ->
         defect,
         catalogue=catalogue,
         record={},
-        chunks=[],
+        chunks=[
+            {
+                "page": 1,
+                "text": "Dated this day of: __________",
+                "document_part": "Vakalatnama",
+                "chunk_kind": "page",
+                "complete_part_retry": True,
+            }
+        ],
         filing_type="SLP_CIVIL",
+        layout={
+            1: {
+                "document_part": "Vakalatnama",
+                "text": "Dated this day of: __________",
+            }
+        },
+        visual_index={
+            "status": "ok",
+            "targets": [{"page": 1, "document_types": ["Vakalatnama"]}],
+            "pages": [1],
+            "marks": [],
+            "failures": [],
+        },
         model="google/gemini-test",
     )
 

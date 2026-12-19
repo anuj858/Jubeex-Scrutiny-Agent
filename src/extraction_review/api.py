@@ -54,7 +54,7 @@ from .process_file import workflow as process_file_workflow
 from .queue import enqueue_job, sqs_enabled
 from .s3_artifacts import recorded_artifacts, set_job_context
 from .scrutiny.prompts import ist_calendar_date
-from .scrutiny.rules import special_categories_for_catalog
+from .scrutiny.rules import normalize_completed_checks, special_categories_for_catalog
 from .scrutiny_workflow import ScrutinyAfterIndexError, ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
 from .split_upload import ui_catalog
@@ -322,6 +322,15 @@ class IndexFilingRequest(FilingDocumentsRequest):
             "only the stored matter field, not this request."
         ),
     )
+    completed_checks: list[str] = Field(
+        default_factory=list,
+        examples=[["D-12", "D-44", "D-55"]],
+        description=(
+            "Catalogue check ids to leave out of this run's defect select. "
+            "Several ids is the normal case. [] runs every selected defect. "
+            "The same array is accepted on index, reindex, and scrutiny."
+        ),
+    )
 
     @field_validator("edited", mode="before")
     @classmethod
@@ -361,6 +370,11 @@ class IndexFilingRequest(FilingDocumentsRequest):
     @classmethod
     def _clean_special_categories(cls, value: object) -> list[str]:
         return _special_category_array(value)
+
+    @field_validator("completed_checks", mode="before")
+    @classmethod
+    def _clean_completed_checks(cls, value: object) -> list[str]:
+        return normalize_completed_checks(value)
 
     def selected_special_categories(self) -> list[str]:
         """The array from either request field. Empty means none selected."""
@@ -424,11 +438,24 @@ class CreateScrutinyRequest(BaseModel):
             "catalogue defect that has a special_category."
         ),
     )
+    completed_checks: list[str] = Field(
+        default_factory=list,
+        examples=[["D-12", "D-44", "D-55"]],
+        description=(
+            "Catalogue check ids to leave out of this run's defect select. "
+            "Several ids is the normal case. [] runs every selected defect."
+        ),
+    )
 
     @field_validator("model_tier", mode="before")
     @classmethod
     def _require_model_tier(cls, value: object) -> str:
         return normalize_model_tier(value)
+
+    @field_validator("completed_checks", mode="before")
+    @classmethod
+    def _clean_completed_checks(cls, value: object) -> list[str]:
+        return normalize_completed_checks(value)
 
     @field_validator(
         "file_hash",
@@ -1475,6 +1502,7 @@ async def create_scrutiny(
         special_category=body.special_category,
         court=body.court,
         model_tier=body.model_tier,
+        completed_checks=list(body.completed_checks),
     )
     return _accept_scrutiny(
         event=event,

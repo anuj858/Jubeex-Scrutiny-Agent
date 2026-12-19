@@ -2138,6 +2138,7 @@
     },
     {
       "check_id": "D-55",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The affidavit enclosed with the petition is not of the same or subsequent date to the drafting of the petition",
@@ -2206,6 +2207,7 @@
     },
     {
       "check_id": "D-57",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Vakalatnama is not of the same or prior date to that of drafting the petition",
@@ -2242,20 +2244,13 @@
     },
     {
       "check_id": "D-58",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The page numbers written in the Index of the case file/paper book are not in running pagination order; they restart, skip, overlap or go out of sequence.",
-      "requirement": "The case file/paper book must contain one common index with running pagination corresponding to the documents and/or applications. The first seven entries of the index must be placed in Part II, and all remaining entries must be placed in Part I. The entries in the three columns need not be filled simultaneously; the relevant column may be completed independently, as applicable. The Notesheet is prepared and attached by the Registry and need not be checked by the agent.\n",
+      "requirement": "The case file/paper book must contain one common Index with running pagination corresponding to its actual documents and applications. Read Part I (Contents of Paper Book) and Part II (Contents of file alone) according to document purpose and the applicable Index format. The relevant column may be completed independently; both columns need not be populated simultaneously. Registry-prepared papers, including the Notesheet, must not be treated as applicant omissions.",
       "trigger_words": "Particulars of Document; Page No. of part; Contents of Paper Book; Contents of file alone; PART I; PART II; Remarks",
-      "where_to_look": [
-        "Index: Check the running page numbers for Part I and Part II.",
-        "Check the Index columns titled “Particulars of Document” and “Page No. of part to which it belongs”, including the sub-columns “Part I (Contents of Paper Book)” and “Part II (Contents of file alone)”, on every continuation page.",
-        "Verify that pagination runs continuously, without gaps or overlaps, and that each page range corresponds to the document or application listed against it.",
-        "Verify that there is one common Index for the entire case file, bearing the Supreme Court cause title of the matter.",
-        "First seven entries of the Index: Verify that the first seven entries are marked A1, A2, A3, A4, A5, A6 and A7, respectively.",
-        "Synopsis pagination: Check that the Synopsis is paginated alphabetically, starting from B and continuing through Z. Once Z is reached, pagination must continue as AA, AB and so on through ZZ, followed by the same sequence as required. The Synopsis must not be paginated sequentially as B–B7.",
-        "Check the Index and Synopsis in the context of the complete case file, including all continuation pages, to ensure that the prescribed pagination sequence and document-wise page references are maintained throughout."
-      ],
+      "where_to_look": ["Inspect the complete common Index and all continuation pages, using the original Part I/Part II column headings.", "Compare each applicant-filed document or application with its own actual printed filing-page range. Distinguish printed folios from physical PDF positions.", "Identify Office Report, Listing Proforma, Synopsis, Registry-prepared papers and applications by document purpose, not a fixed row number.", "The Office Report may use A and Listing Proforma may span A1-A3; do not require seven rows to be individually numbered A1-A7. Excluding Notesheet does not promote Synopsis into an earlier administrative row.", "Preserve genuine gaps, overlaps, wrong ranges and placement errors for applicant-filed documents. A blank duplicate column or an unprepared Registry entry alone is not such an error.", "Verify that there is one common Index for the entire case file, bearing the Supreme Court cause title of the matter.", "Synopsis pagination: Check that the Synopsis is paginated alphabetically, starting from B and continuing through Z. Once Z is reached, pagination must continue as AA, AB and so on through ZZ, followed by the same sequence as required. The Synopsis must not be paginated sequentially as B–B7."],
       "inspect_parts": [
         "Index"
       ],
@@ -2274,11 +2269,12 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\nThis defect has three independent limbs. The AI MUST examine all three separately, irrespective of whether a defect has already been detected under another limb.\n\nCommon Index: Verify that the case file/paper book contains one common Index and no competing common Index. An Index within an annexed document does not qualify.\nRunning Pagination: Verify that the Index has continuous, running page numbers corresponding to the actual documents/applications. Check for skipped numbers, gaps, overlaps, repetitions, incorrect or mismatched page ranges and blank ranges.\nIndex-Part Placement: Verify that entries 1 through 7 in the common Index are placed in Part II (Contents of file alone), not Part I. Separately verify that every entry from entry 8 onward is placed in Part I (Contents of Paper Book), not Part II.\n\nEVIDENCE\nExamine the complete Index, including continuation pages. Check the columns “Particulars of Document” and “Page No. of part to which it belongs”, including the sub-columns “Part I (Contents of Paper Book)” and “Part II (Contents of file alone)”. Compare indexed page ranges with actual document pagination. Independently verify that entries 1–7 appear in Part II and that entries 8 onward appear in Part I.\n\nDECISION\nDEFECT: Return Defect Found if any one or more limbs are violated. For the placement limb, return Defect when any entry from 1–7 is placed in Part I, or when any entry from 8 onward is placed in Part II. The AI MUST continue checking the remaining limbs even after detecting a defect under one limb. Report every violation separately, identifying the relevant Index entry, page number and evidence. Do not report only the first defect encountered.\nCOMPLIANT: Return Compliant only when all three limbs have been independently checked and found compliant across the complete Index, including entries 1–7 in Part II and all entries from 8 onward in Part I. Compliance with some limbs does not establish overall compliance.\nN/A: Return Not Applicable only when affirmative evidence establishes that the requirement is outside the filing’s scope or its activating condition is absent.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not use an early-exit approach. All three limbs MUST be assessed independently. Never report entries 1–7 as defective merely because they appear in Part II; Part II is their required location. Never report entries 8 onward as compliant when they appear in Part II; their required location is Part I. The final reasoning MUST state the finding for EACH limb (Defective, Compliant, or unresolved), even if another limb has already established a defect. Multiple violations must all appear in the same scrutiny result.\n\nRECORD\nFor each limb, record the finding, physical filing page, decisive quotation/observation and relevant comparison. For the placement limb, record the entry number and whether it appears in Part I or Part II. Specify the incorrect page numbers and Index entries wherever applicable.",
+      "ai_note": "SCOPE\nApply to the common Index of the current filing.\n\nTEST\n1. Identify one common Index and every continuation page.\n2. Map entries by document identity and purpose, not a fixed count of seven rows. Excluding Notesheet from checking never makes the next entry an administrative entry.\n3. Compare actual applicant-filed document ranges in their applicable column. Allow Office Report A, a multi-page Listing Proforma such as A1-A3, and alphabetic Synopsis ranges such as B-M. Do not prescribe A1-A7 one number per row.\n4. Check genuine running-page gaps, overlaps, document-range mismatches and applicable placement failures independently. Do not demand simultaneous completion of Part I and Part II.\n\nEVIDENCE\nComplete common Index and the corresponding actual document pagination; original column headings and word positions when extraction splits a table. Use the approved Index format, including the distinction between Registry/file-only papers and paper-book documents.\n\nDECISION\nDEFECT: A positively established applicant-side pagination, document-range or applicable placement failure. Identify the exact document, source column, entered value and correct value.\nCOMPLIANT: All applicable Index limbs pass on the complete relevant evidence.\nN/A: The complete filing is affirmatively outside this Index requirement.\nNEED REVIEW: Retrieve and inspect the complete relevant evidence before deciding. Use Needs Review only for a specific decisive region that remains unreadable after visual inspection, a genuine controlling conflict, or a factual prerequisite that cannot be established after inspecting its available sources. Name the exact field, source and physical page. A missing excerpt, failed keyword search or OCR silence does not justify assuming absence or inventing a failed field.\n\nGUARDRAILS\nRegistry-owned papers are not applicant omissions. A blank duplicate column does not itself prove misplacement. Never replace the excluded Notesheet with Synopsis in a first-seven-entry test. Preserve a real applicant-side error even if other entries are correct.\n\nRECORD\nRecord actual document/proceeding identity, physical pages, source quotations and observed values. Use plain language for an AOR or clerk. Explain the particular failure or remaining uncertainty without internal retrieval jargon or a Next step section.",
       "legal_verification_status": "needs_verification"
     },
     {
       "check_id": "D-59",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "AoR has not certified on the Advocate's Checklist that he has personally verified the petition & it is in conformity with the Supreme Court Rules, 2013.",
@@ -2346,6 +2342,7 @@
     },
     {
       "check_id": "D-61",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "AoR has not filed the requisite checklist in the prescribed format along with the Petition/Appeal.",
@@ -2377,6 +2374,8 @@
     },
     {
       "check_id": "D-62",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "office_report_delay",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Complete Office Report of Limitation not filed",
@@ -2406,6 +2405,7 @@
     },
     {
       "check_id": "D-63",
+      "decision_profile": "government_service_address",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The Petition, etc., does not contain the complete residential/ office addresses of the parties.",
@@ -2433,7 +2433,7 @@
       "notes": "Ivan's comment: Depends on the I.A for instance I.A for impleadment includes full address so does I.A for intervention and for bringing LRs on record, Substituion, for other I.As it is not necessarry",
       "ivan_comment": "If you are filing I.A in already pending matter- Fresh Memo of parties is not required. \nBut for every fresh matter be it petition or I.A a fresh memo of parties will be filed",
       "notes_2": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) every party in the array and (b) for each, a complete residential or office address (locality, city, district, state and PIN as applicable).\n\nEVIDENCE\nPrimary documents: Main Petition.\nPrimary dependency: Main Petition.\nFocus: Main Petition: address of each party in the array of parties The parties listed below \"IN THE MATTER OF\" up to \"MOST RESPECTFULLY SHOWETH\" or the line addressing the Chief Justice of India and His Companion Judges, or a Memo of Parties in the same form.\n\nDECISION\nDEFECT: Return Defect Found when a shown party entry gives a name but leaves out an address element, such as locality, city, district, state or PIN. Quote that entry and name the missing element. A complete relevant page suffices for a local defect.\nCOMPLIANT: Return Compliant when the shown array lists every party with a complete address.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not use the memo of parties reproduced in the Impugned Order or the cause title of the courts below.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply within the configured petition scope to the current Main Petition's complete array of parties, including continuation pages.\n\nTEST\n1. Identify every current Supreme Court party and read that party's entire address block up to the next party, including table cells, parentage/address lines and any continuation page.\n2. Check for a usable complete residential or office address using the address type actually shown: premises or named residence/office where applicable, village/locality, town/city/district, state and postal code as applicable. Do not impose a numbered house, building, plot or street on every village/locality address solely because that particular type of identifier is not printed.\n3. A named public service office plus its stated place, state and postal code can identify an office address; assess the proper service office under its applicable requirement. Do not infer an unstated state solely from the city or PIN.\n4. Resolve \"address as above\" from the referenced address in the same array. R/o, Resident of and Address are labels, not mandatory words; absence of such a prefix does not mean absence of an address.\n\nEVIDENCE\nThe complete Main Petition Supreme Court party array and actual continuation pages; a current Memo of Parties in that form where applicable. Inspect rendered address blocks where OCR/table order is uncertain. Exclude a lower-court party array, short cover title and another person's address.\n\nDECISION\nDEFECT: The affected party has no address, or a specific required address component is proved absent after reading that complete block. Quote that party's address and identify the missing applicable component. An address must not be called absent when address lines are printed.\nCOMPLIANT: All party entries provide complete applicable addresses. A locality/village address must not fail merely because it lacks a house number not otherwise established to be necessary.\nN/A: The configured filing scope affirmatively excludes this requirement.\nNEED REVIEW: Inspect the complete relevant documents and rendered regions first. Use need_review only when the exact decisive region cannot be retrieved, remains unreadable after visual inspection, or controlling evidence conflicts. Identify the affected party/field, source document and physical page. OCR silence, a rejected quotation or a missing excerpt is not proof that a field is absent.\n\nGUARDRAILS\nDo not add Aadhaar, mobile number, age or parentage requirements to this address check. Do not use the State respondent's quotation as evidence of an omission in the private petitioner's address. A failed citation/source binding does not establish an address defect: re-read the actual affected block and return a short contiguous quote with its source id. If address adequacy genuinely remains uncertain, explain the exact uncertainty; do not invent missing premises or print an internal grounding error as the user's reason.\n\nRECORD\nFor every party: name, complete address as printed, applicable address type, source physical page, specific proven missing component or complete result. Explain the actual finding in plain language for an AOR/clerk without a Next step section.",
       "parent_check_id": null
     },
     {
@@ -2472,6 +2472,7 @@
     },
     {
       "check_id": "D-68",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Translations of vernacular documents/portions/lines are not filed",
@@ -2503,6 +2504,8 @@
     },
     {
       "check_id": "D-69",
+      "evaluation_config": {"version": 1, "modes": ["conditional"], "require_complete_scope": true},
+      "decision_profile": "official_translation_exemption",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Official Translation is not filed. An application for exemption from filing the official translation also not filed",
@@ -2579,6 +2582,14 @@
     },
     {
       "check_id": "D-72",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "visual",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Main Petition is not endorsed with name of the Court appealed from, full title, AOR name/petitioner-in-person name, registered address & e-mail",
@@ -2592,6 +2603,7 @@
       ],
       "inspect_parts": [
         "Main Petition",
+        "Cover Page",
         "Vakalatnama"
       ],
       "dependency_parts": [
@@ -2616,11 +2628,13 @@
       "notes": "For Petitoner -in-person, you can look for endorsement in Memo of parties \n\nIvan's Additional Comment:- \n1. If all details of parties are given in the impugned order, there is no need for separate Memo of parties",
       "ivan_comment": null,
       "notes_2": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) the name of the Court appealed from, (b) the full title, (c) the name, (d) the registered address and (e) the e-mail address of the Advocate-on-Record or petitioner-in-person.\n\nEVIDENCE\nPrimary documents: Main Petition, Cover Page, Vakalatnama.\nPrimary dependency: Main Petition.\nFocus: Main Petition: court appealed from, full title and case number Cover Page: Advocate-on-Record's name, registered address and e-mail\n\nDECISION\nDEFECT: Return Defect Found when a shown endorsement positively leaves a required particular blank or states it inconsistently between the shown documents. Quote that line and name the failed particular.\nCOMPLIANT: Return Compliant when the shown excerpts establish every particular.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not use the cause title or case number of the courts below, or an e-mail address of a court. Do not report a composite defect when only one particular is proved; name the particular that failed.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, Cover Page, Vakalatnama, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply to filings within the catalogue scope for the Main Petition endorsement requirement.\n\nTEST\n1. Read the current Main Petition endorsement and relevant cover/execution details. Verify the court appealed from, full title and the name, registered address and email address of the Advocate-on-Record or petitioner-in-person, as applicable.\n2. Establish the current filing representation; do not demand an AOR's particulars merely because a template uses that label in a petitioner-in-person filing.\n3. Compare court identity semantically. \"High Court of Judicature at Madhya Pradesh\", \"High Court of Madhya Pradesh\" and a supported MP abbreviation can identify the same High Court. An omitted bench is unspecified; explicitly different benches or courts require investigation.\n\nEVIDENCE\nMain Petition and its continuation pages; Cover Page and Vakalatnama/current representation material where relevant. Inspect the actual endorsement and rendered pages for handwritten particulars.\n\nDECISION\nDEFECT: A complete relevant endorsement positively omits a required particular or states a proven conflicting particular. Identify the exact missing field or quote the conflicting entries.\nCOMPLIANT: All applicable endorsement particulars are established.\nN/A: The filing is affirmatively outside this requirement's configured scope.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nAn unallotted Supreme Court case/diary number such as \"No. ____ of 2026\" is not a failed particular in a fresh filing. Do not substitute a lower court case number or court email for the filer's particulars. Preserve genuine address/email omissions and explicit court/bench conflicts. Do not create a second defect solely for equivalent court-name wording.\n\nRECORD\nPhysical pages, current signer route, each required endorsement particular, and the decisive quotation or visual observation.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
       "parent_check_id": null
     },
     {
       "check_id": "D-73",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "petitioner_in_person_representation",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Vakalatnama not duly executed by the petitioner(s) and/or the same is not accepted by AOR",
@@ -2650,10 +2664,12 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to every filing requiring a Vakalatnama. This is the presence-owner check: a complete manifest proving the Vakalatnama absent establishes Defect.\n\nTEST\nInspect the complete rendered Vakalatnama. (1) Match every petitioner in the cause title/party array to the executant named after “I/We” and before “do hereby appoint and retain”; the later name is the appointed advocate. (2) Confirm a signature stroke for every petitioner in the petitioner/appellant/executant signature block. (3) Confirm an acceptance endorsement and a separate AOR signature attributable through the adjacent name/code block.\n\nEVIDENCE\nPrimary document: Vakalatnama. Use the rendered page, opening formula, executant and petitioner signature blocks, acceptance endorsement, AOR signature and name/code block. OCR is only a locator.\n\nDECISION\nDEFECT: Return Defect if the complete manifest proves the Vakalatnama absent, any petitioner is not identified as an executant, any identified petitioner lacks a visible signature stroke, the AOR acceptance endorsement is absent, or the endorsement lacks an attributable AOR signature. Identify the petitioner or missing element and page.\nCOMPLIANT: Return Compliant only when every petitioner is identified and has a visible signature stroke, and an acceptance endorsement with an attributable AOR signature is visible.\nN/A: Return N/A only when affirmative filing evidence establishes that this requirement does not apply; absence of the Vakalatnama is Defect, not N/A.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not use a Memo of Appearance or a Vakalatnama from a lower court. Do not confuse petitioner and AOR signatures. A handwritten executant name is a completed field but does not replace the petitioner's signature. A cursive or unspellable visible stroke is still a signature. A blank intervenor/respondent line is irrelevant. Acceptance wording need not reproduce “Satisfied, Certified, Identified and Accepted” exactly; equivalent acceptance wording is sufficient. A signature below or beside the endorsement with the advocate's name/code is not missing. Never call a visible mark absent because OCR is silent.\n\nRECORD\nRecord the physical page, each petitioner/executant match, location of each petitioner signature, exact acceptance wording, and location and attribution of the AOR signature."
+      "ai_note": "SCOPE\nApply to a current filing requiring a Vakalatnama. This check owns document presence and execution/acceptance; apply any established petitioner-in-person exception without assuming it from a missing document.\n\nTEST\n1. Locate the actual current-filing instrument, including pages stored under combined labels such as \"Memo of Appearance + Vakalatnama\" or \"Memo of Appearance & Vakalatnama\". A combined storage label does not prove absence.\n2. Read the appointment formula and party/executant block. The person appointing counsel appears before \"do hereby appoint and retain\"; the person appointed after that phrase is the advocate.\n3. Match every petitioner to an executant and confirm the appropriate visible signature stroke. For a company or other body, a named authorised representative can execute for that petitioner; establish the link from the instrument, party array or authority document.\n4. Confirm an acceptance endorsement and a separate attributable AOR signature using the adjacent name/code block. Equivalent endorsements such as \"Accepted, Verified & Identified\" are acceptable.\n\nEVIDENCE\nComplete rendered Vakalatnama, its opening/execution and acceptance blocks; Main Petition party array and authority material where needed. Use OCR as a locator, not proof that a signature is absent.\n\nDECISION\nDEFECT: The complete filing manifest and actual relevant pages establish that the required instrument is absent, a petitioner is not represented by an identified executant, an executant's signature is absent, or AOR acceptance/an attributable acceptance signature is absent. Identify the party or element and page.\nCOMPLIANT: Every petitioner is accounted for and execution plus AOR acceptance are visibly established.\nN/A: A proven filing/representation exception makes the instrument unnecessary.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nA Memo of Appearance alone is not proof of a Vakalatnama; inspect the operative appointment/execution text. A lower-court Vakalatnama is not the current instrument. Do not reject a valid instrument because of its combined split label, mistake the advocate for the appointing petitioner, treat a company representative as a missing petitioner, or count a typed name as a signature. Capacity is checked separately under D-107.\n\nRECORD\nPhysical pages, each petitioner/executant and representative link, signature observations and the AOR acceptance/signature attribution.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section."
     },
     {
       "check_id": "D-74",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "petitioner_in_person_memo",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Memo of Appearance is not filed",
@@ -2683,6 +2699,7 @@
     },
     {
       "check_id": "D-75",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The AOR has neither: (i) certified that the Vakalatnama was executed in his presence, nor (ii) Made an endorsement that he has satisfied himself about its due execution",
@@ -2713,6 +2730,8 @@
     },
     {
       "check_id": "D-76",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "affidavit_particulars",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The affidavit is not drawn up in the first person, not divided into paragraphs numbered consecutively, or does not state the description, occupation (if any) and true place of abode of the deponent",
@@ -2744,6 +2763,7 @@
     },
     {
       "check_id": "D-77",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Affidavit contains matters beyond deponent's personal knowledge",
@@ -2837,6 +2857,7 @@
     },
     {
       "check_id": "D-81",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Document filed is not clear, sharp and legible and is not accompanied by clearly typed/ written copy certified as true copy by AOR or party-in-person",
@@ -2870,6 +2891,7 @@
     },
     {
       "check_id": "D-82",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Annexures filed by petitioner/appellant not marked P-1, P-2, P-3 or A-1, A-2, A-3 etc.; by Respondent No. 1 not marked as R-I/1, 2, 3; by Respondent No. 2 not marked as R-II/1, 2, 3; and so on",
@@ -3048,6 +3070,20 @@
     },
     {
       "check_id": "D-94",
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison"],
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "petition_cause_title", "source_document": "Main Petition", "field": "cause_title", "required": true},
+            {"id": "impugned_order_cause_title", "source_document": "Impugned Order", "field": "cause_title", "required": true}
+          ],
+          "normalization": "party_name",
+          "operator": "equals"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Cause title does not correspond to impugned judgment and names of the parties therein",
@@ -3083,6 +3119,8 @@
     },
     {
       "check_id": "D-95",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"], "require_complete_scope": true},
+      "decision_profile": "government_service_address",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The petitioner fails to specify the proper department and address of the Union of India or the State Govt. on and through whom the notice is required to be served, when they are party to the case",
@@ -3306,7 +3344,8 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global. Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement exactly as written; do not add an unstated requirement.\n\nEVIDENCE\nPrimary documents: Application, Affidavit.\nPrimary dependency: Application.\nFocus: Application: substitution, condonation or abatement application Affidavit: supporting statement on the contents of that application\n\nDECISION\nDEFECT: Return Defect Found when the available evidence positively establishes: Application for bringing LRs on record, application for condonation of delay in seeking substitution and/or application involving setting aside abatement not filed along with affidavit.\nCOMPLIANT: Confirm the actual item, not merely an Index entry or reference.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nAn Index or List of Documents entry is not proof that a document has been filed, and a failed search of partial material is not proof of absence.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Application, Affidavit, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply only when the current proceeding has an application for bringing legal representatives on record, condonation of delay in seeking substitution, or setting aside abatement, within the configured petition scope.\n\nTEST\n1. Establish the actual deceased-party/substitution/abatement trigger from the current party array, Main Petition, Impugned Order and filed applications, including continuations. Inspect relevant supporting evidence if a real trigger is indicated.\n2. A medical history, hypothetical mention of death, unrelated deceased person or generic \"interlocutory applications\" statement does not establish the trigger. An ordinary certified-copy/translation exemption or unrelated COD application does not activate this check.\n3. For each triggered application, verify an accompanying supporting affidavit, or a matter-matched Main Petition affidavit expressly affirming the contents of that accompanying application.\n\nEVIDENCE\nComplete relevant applications through the prayer, current Main Petition/party array and Impugned Order for applicability; supporting Affidavit and any application-specific affidavit.\n\nDECISION\nDEFECT: A qualifying application/trigger is established and complete evidence proves the required supporting affirmation is absent. Name the application and missing support.\nCOMPLIANT: Each qualifying application is covered by the required supporting affidavit/affirmation.\nN/A: Complete current-filing evidence establishes no qualifying substitution/abatement application or trigger. No statement that \"nobody died\" is required.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nDo not infer applicability from the mere existence of an Application label. Do not turn no-trigger cases into Compliant: they are N/A. An incomplete application packet or failed keyword search cannot prove trigger absence. Confirm the actual affidavit, not just an Index reference.\n\nRECORD\nExact trigger or complete scope establishing no trigger; each qualifying application, support paragraph and physical pages.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
+      "context_parts": ["Main Petition", "Impugned Order"]
     },
     {
       "check_id": "D-102",
@@ -3374,6 +3413,7 @@
     },
     {
       "check_id": "D-104",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Columns Nos.6 and 7 of Listing Proforma/Proforma for First Listing not duly filled in",
@@ -3405,6 +3445,7 @@
     },
     {
       "check_id": "D-105",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Despite the petition being time-barred, an application seeking condonation of delay has not been filed aling with an affidavit.",
@@ -3505,6 +3546,7 @@
     },
     {
       "check_id": "D-108",
+      "evaluation_config": {"version": 1, "modes": ["comparison"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Particulars of impugned judgment not uniformly written in all documents",
@@ -3541,10 +3583,25 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) the same name of the court, (b) the same date, (c) the same case number and (d) the same cause title of the impugned judgment in every document shown.\n\nEVIDENCE\nPrimary documents: Main Petition, Memo of Parties, Impugned Order, Index, Cover Page, Synopsis, AOR's Certificate, Application, Affidavit, Listing Proforma.\nPrimary dependency: Main Petition.\nFocus: Main Petition: court, date, case number and title of the impugned judgment Cover Page: particulars of the impugned judgment in the \"ARISING OUT OF\" line\n\nDECISION\nDEFECT: Return Defect Found when two shown documents give a different court, date, case number or cause title for the impugned judgment; quote both lines.\nCOMPLIANT: Return Compliant when every shown document gives identical particulars and the Main Petition and at least one other document are shown.\nN/A: Return Not Applicable when the matter challenges no judgment or order, such as an original writ petition. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat the dates or case numbers of other orders of the courts below, such as the trial court's order or an order in review, as the impugned judgment's particulars. A difference only in abbreviation or spacing, such as \"W.P.\" and \"Writ Petition\", is not a mismatch.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, Memo of Parties, Impugned Order, Index, Cover Page, Synopsis, AOR's Certificate, Application, Affidavit, Listing Proforma, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply within the configured scope when the filing challenges an identified judgment/order.\n\nTEST\n1. Identify the challenged decision from the actual Impugned Order and the Main Petition's challenge recital.\n2. Compare court identity, judgment/order date, case number and cause title across applicable documents. Compare particulars actually stated or required in each document; do not require every document to repeat all four particulars. In particular, do not demand the impugned-order case number from the Listing Proforma solely for this comparison.\n3. Read cause-title continuations. Compare references to the same challenged decision, not the Supreme Court party ordering against lower-court party ordering. A role reversal on appeal is not itself a mismatch.\n4. Quote short contiguous passages from each real source separately and return configured comparison operands/results when requested.\n\nEVIDENCE\nMain Petition, actual Impugned Order and relevant Cover Page, Memo of Parties, Index, Synopsis/List of Dates, certificate, Application, Affidavit or Listing Proforma where applicable particulars are stated. Read opening and continuation pages together.\n\nDECISION\nDEFECT: Two applicable sources establish a substantive conflicting court/bench identity, date, case number or cause title for the same challenged decision. State both values and their pages.\nCOMPLIANT: All applicable compared particulars are consistent, with the Main Petition and at least one other relevant source inspected.\nN/A: The proceeding affirmatively challenges no judgment/order, such as an original proceeding outside this comparison.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nAbbreviation, punctuation, spacing or equivalent court descriptions alone do not establish a mismatch. An omitted bench is unspecified; preserve explicitly different benches/courts and real date/case conflicts. Do not compare another lower-court, interim or review order as if it were the impugned decision. A particular not required to appear in a document is not a missing comparison value. A source-binding failure is not proof of a filing mismatch.\n\nRECORD\nEach compared field, both literal values, source documents and physical pages; the substantive conflict or exact unresolved field.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section."
     },
     {
       "check_id": "D-109",
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison", "visual"],
+        "comparison": {
+          "minimum_grounded_values": 3,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "indexed_annexure_reference", "source_document": "Index", "field": "annexure_reference", "required": true},
+            {"id": "listed_annexure_reference", "source_document": "List of Dates & Events", "field": "annexure_reference", "required": true},
+            {"id": "filed_annexure_reference", "source_document": "Annexures", "field": "annexure_reference", "required": true}
+          ],
+          "normalization": "normalized_text",
+          "operator": "matches_filing"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Annexures referred in Index / List of Dates do not match actual annexures",
@@ -3647,6 +3704,15 @@
     },
     {
       "check_id": "D-112",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "standard",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
+      "decision_profile": "petitioner_in_person_representation",
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -3682,6 +3748,8 @@
     },
     {
       "check_id": "D-113",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"], "require_complete_scope": true},
+      "decision_profile": "vakalatnama_execution",
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -3807,6 +3875,38 @@
       "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a date on which the Memo of Appearance is executed or signed.\n\nEVIDENCE\nPrimary documents: Vakalatnama.\nPrimary dependency: Vakalatnama.\nFocus: Memo of Appearance: date of execution next to the Advocate's signature The lines just above or beside the Advocate-on-Record's name and signature, such as \"Date:\" and \"Place: New Delhi\".\n\nDECISION\nDEFECT: Return Defect Found when the shown date line of the memo is printed with no date after it and the visual detections show no handwritten date; quote that line.\nCOMPLIANT: Return Compliant when a date of execution is shown on the memo.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not take the date of the Vakalatnama, the Advocate's acceptance date on it, or a date in the cause title as the memo's date. Handwritten dates are often missing from OCR; check the visual detections for a handwritten date near the signature.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Vakalatnama, and every compared value used in the decision."
     },
     {
+      "check_id": "D-117",
+      "decision_profile": "memo_side_representation",
+      "main_category": "General/Global",
+      "special_category": null,
+      "legal_verification_status": "needs_verification",
+      "defect": "The Memo of Appearance does not specify whether the Advocate is appearing for the Petitioner(s), Appellant(s), Respondent(s), or Intervenor(s).",
+      "requirement": "The Memo of Appearance must specify whether the Advocate is appearing for the Petitioner(s), Appellant(s), Respondent(s), or Intervenor(s).",
+      "trigger_words": "Please enter my appearance; on behalf of the; Advocate for the Petitioner; Advocate for the Respondent; for the Appellant; Intervenor",
+      "where_to_look": [
+        "Memo of Appearance: side for which the Advocate enters appearance",
+        "The body line 'Please enter my appearance on behalf of the …' and the description below the Advocate's name and signature at the end of the memo.",
+        "A valid entry names the side represented in full; a blank after 'on behalf of the', or a printed list of sides with none selected, does not comply."
+      ],
+      "inspect_parts": [
+        "Vakalatnama"
+      ],
+      "dependency_parts": [
+        "Vakalatnama"
+      ],
+      "how_to_cure": [
+        "1. Option for Jubeex to prompt the User to select the party on whose behalf the Advocate is appearing and automatically insert the appropriate designation, e.g., 'Advocate for Petitioner', below the Advocate's name/signature.",
+        "2. Option for the User to upload the Memo of Appearance with Jubeex."
+      ],
+      "applicable_rule": null,
+      "location_source": "Official source not recorded",
+      "notes": null,
+      "ivan_comment": null,
+      "notes_2": null,
+      "parent_check_id": null,
+      "ai_note": "SCOPE\nApply to: General/Global when a Memo of Appearance is filed.\n\nTEST\n1. Read the Memo of Appearance line stating on whose behalf appearance is entered.\n2. Check the designation below the Advocate's name and signature.\n3. Confirm that at least one side is expressly identified: Petitioner(s), Appellant(s), Respondent(s), or Intervenor(s).\n\nEVIDENCE\nPrimary document: Memo of Appearance. Inspect both the body line and the Advocate's closing designation.\n\nDECISION\nDEFECT: Return Defect Found only when the complete Memo positively shows a blank representation field or an unselected printed list and no closing designation identifies the represented side.\nCOMPLIANT: Return Compliant when either location clearly identifies the represented side.\nN/A: Return Not Applicable when the complete filing establishes that no Memo of Appearance is required for the applicable representation route.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required field is absent, return Defect, not Need Review. Use Need Review only when the rendered evidence remains genuinely unreadable after visual inspection or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not raise a defect merely because one location is blank if the other clearly states the represented side. Do not infer a blank field from OCR silence; inspect the rendered page for handwritten or marked selections.\n\nRECORD\nRecord the physical filing page and quote or visual observation identifying the representation field and closing designation."
+    },
+    {
       "check_id": "D-118",
       "main_category": "General/Global",
       "special_category": null,
@@ -3864,7 +3964,7 @@
       "notes": null,
       "ivan_comment": null,
       "notes_2": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) no blank portion in the body of the Affidavit and (b) no blank portion in the affirmation or verification clause.\n\nEVIDENCE\nPrimary documents: Affidavit.\nPrimary dependency: Affidavit.\nFocus: Affidavit: blank spaces in the body and in the affirmation clause The deponent's description \"I, … aged about … years, resident of …\", the numbered paragraphs, and the \"VERIFICATION\" or affirmation clause with its date and place.\n\nDECISION\nDEFECT: return Defect Found when a shown line of the affidavit has an unfilled blank and the visual detections show no value there; quote that line.\nCOMPLIANT: Return Compliant when the shown body and verification carry no unfilled blank.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nA dated notary or oath commissioner stamp, or a handwritten value written in the blank, is evidence that the field was completed. Handwritten entries and stamps are often missing from OCR; never call a field blank from OCR alone when the visual detections show a value.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Affidavit, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply within the configured scope to unfilled portions in the current Affidavit's body and affirmation/verification clause. The cause title and an unallotted case number are outside this check.\n\nTEST\n1. Read all Affidavit body paragraphs and the affirmation/verification through their continuation and execution pages.\n2. Locate any proposed empty field, including genuinely unfilled page ranges, paragraph references, deponent particulars or verification particulars. Confirm that exact field on the rendered image.\n3. Parsing may convert a complete paragraph into a label followed by \": [___]\". Such synthetic suffixes are not printed blanks. Only image-confirmed unfilled fields can support this defect. Handwriting and dated stamps can complete an apparently empty extracted field.\n4. Use the stored body/verification blank-field observations, with page and region. A readable page or a visible notary seal alone does not show that every body field was checked.\n\nEVIDENCE\nComplete current Affidavit, including body and verification images. Read nearby source words as locators and inspect each alleged blank region independently; the parser's formatting is not proof of a blank.\n\nDECISION\nDEFECT: A specific body/verification field is visibly unfilled. Name the actual field, paragraph and physical page. Report all confirmed fields but do not extend the conclusion to complete neighbouring paragraphs.\nCOMPLIANT: Complete relevant rendered-page field inspection confirms no unfilled body/verification fields.\nN/A: The filing is affirmatively outside this configured requirement.\nNEED REVIEW: Inspect the complete relevant documents and rendered regions first. Use need_review only when the exact decisive region cannot be retrieved, remains unreadable after visual inspection, or controlling evidence conflicts. Identify the affected party/field, source document and physical page. OCR silence, a rejected quotation or a missing excerpt is not proof that a field is absent.\n\nGUARDRAILS\nDo not flag a fresh filing's unallotted Supreme Court case number in the cause title. Do not treat ordinary whitespace, paragraph spacing or a parser-added placeholder as a blank. Preserve actual unfilled page/paragraph reference ranges in the Affidavit body, even where other paragraphs and the verification date are complete. Status and reasoning must describe only the image-confirmed fields, without invented [___] endings.\n\nRECORD\nPhysical page, paragraph/field label, exact surrounding source words and rendered blank-field location; whether that particular field is blank, filled or unreadable. Explain any unresolved field precisely without a Next step section.",
       "parent_check_id": null,
       "legal_verification_status": "needs_verification"
     },
@@ -3978,6 +4078,7 @@
         "The executant's description in the opening paragraph and below the signature on the Vakalatnama, such as \"through his General Power of Attorney holder\".",
         "The annexed power of attorney, its grantor read against the person on whose behalf the Vakalatnama is executed and its holder against the executant."
       ],
+      "context_parts": ["PoA/BR"],
       "inspect_parts": [
         "Vakalatnama",
         "Annexures"
@@ -4031,6 +4132,20 @@
     },
     {
       "check_id": "D-125",
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison"],
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "petition_matter_identity", "source_document": "Main Petition", "field": "matter_identity", "required": true},
+            {"id": "affidavit_matter_identity", "source_document": "Affidavit", "field": "matter_identity", "required": true}
+          ],
+          "normalization": "normalized_text",
+          "operator": "equals"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Affidavit not filed in the respective cause, appeal or matter for which it is sworn.",
@@ -4059,7 +4174,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) the Affidavit filed in the cause, appeal or matter for which it is sworn, with (b) a cause title, (c) a case number and (d) a matter type matching the Main Petition.\n\nEVIDENCE\nPrimary documents: Main Petition, Affidavit.\nPrimary dependency: Affidavit.\nFocus: Affidavit: cause title, case number and matter type at its head Main Petition: cause title, case number and matter type\n\nDECISION\nDEFECT: Return Defect Found when a shown Affidavit names a different court, matter type, case number or set of names from the Main Petition; quote both lines.\nCOMPLIANT: Return Compliant when the head of every shown Affidavit matches the Main Petition.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat an affidavit of the courts below reproduced in the record as this filing's affidavit. A case number left as \"No. ____ of …\" is the normal form before registration and is not a mismatch.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, Affidavit, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to each affidavit sworn for this current filing under the configured scope; exclude affidavits merely reproduced as lower-court record.\n\nTEST\n1. Compare each current affidavit's matter identity with the Main Petition: cause-title parties, matter type and case number.\n2. Read title tables and continuations without splicing non-contiguous passages. Use separate short exact quotations for parties, matter type and number; cite the actual source page for each.\n3. Return the configured operand ids and explicit semantic comparison result. Bind petition values to Main Petition pages and affidavit values to that affidavit, retaining physical source identity when split PDFs restart page numbering.\n4. Normalise harmless spacing, case and abbreviations while preserving substantive party, matter-type and number differences. Equivalent unallotted registration placeholders do not create a mismatch.\n\nEVIDENCE\nActual Main Petition and every relevant current Affidavit, including title continuations. A matching line from a Filing Memo or another document does not substitute for the required affidavit source.\n\nDECISION\nDEFECT: Grounded, source-correct evidence establishes that an affidavit belongs to a different cause/matter or has a substantively conflicting party, matter type or case number. State both values.\nCOMPLIANT: Every current affidavit is shown to relate to the same cause/matter on all applicable identity fields.\nN/A: The check is affirmatively outside scope.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nIf an available source quote was not successfully bound, re-read and quote the actual passage rather than calling the document missing. Do not invent a conflict from a placeholder, table extraction order, harmless name spacing or a missing excerpt. Preserve actual different-matter affidavits and real identity conflicts.\n\nRECORD\nFor each affidavit and identity field, source-specific contiguous quotations, physical pages, comparison result and any precise unresolved field.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section."
     },
     {
       "check_id": "D-126",
@@ -4096,6 +4211,21 @@
     },
     {
       "check_id": "D-127",
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison"],
+        "comparison": {
+          "minimum_grounded_values": 3,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "listed_annexure_chronology", "source_document": "List of Dates & Events", "field": "annexure_chronology", "required": true},
+            {"id": "indexed_annexure_chronology", "source_document": "Index", "field": "annexure_chronology", "required": true},
+            {"id": "filed_annexure_chronology", "source_document": "Annexures", "field": "annexure_chronology", "required": true}
+          ],
+          "normalization": "legal_date",
+          "operator": "chronological_order"
+        }
+      },
       "main_category": "General/Global",
       "special_category": null,
       "legal_verification_status": "verified",
@@ -4135,7 +4265,7 @@
       "main_category": "General/Global",
       "special_category": null,
       "defect": "Complete Listing proforma/Proforma for First Listing has not been filled in or signed or not included altogether",
-      "requirement": "The Listing Proforma (Proforma for First Listing) must be complete, with every column filled in, and signed and dated by the Advocate-on-Record. ",
+      "requirement": "The Listing Proforma (Proforma for First Listing) must be complete, with every applicable column filled in, and signed and dated by the Advocate-on-Record or petitioner-in-person, as applicable.",
       "trigger_words": "Nature of matter; Main category classification; Sub classification; Not to be listed before; Similar disposed of matter; Criminal Matters; Registration No.",
       "where_to_look": [
         "Listing Proforma: Locate the Proforma for First Listing in the case file, generally placed after the Office Report on Limitation.",
@@ -4162,7 +4292,8 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) every column filled in, with no blank among columns 1 to 6, (b) no \"N.A.\" in columns 1 to 3 or column 6, (c) no \"N.A.\" in column 7 where the matter is criminal and (b) the Advocate-on-Record's signature with the date at the end of the form. “N.A.” is an acceptable response in any column and must not, by itself, be treated as a defect.\n\nEVIDENCE\nPrimary documents: Listing Proforma.\nThis is the presence-owner check: a complete manifest proving the required document absent establishes the defect.\nFocus: Listing Proforma: Locate the Proforma for First Listing in the case file, generally placed after the Office Report on Limitation. Completeness: Check that all applicable columns and fields in the Listing Proforma have been duly filled in.\n\nDECISION\nDEFECT: Return Defect Found when the shown Listing Proforma leaves a column blank (including a row that lists its other fields but shows no value for a column), or the closing block lacks the Advocate-on-Record’s signature or date, or the Proforma is not included altogether (absence proved from the complete manifest). A typed name is not a signature.\nCOMPLIANT: Return Compliant when the shown excerpts establish every column as required and the signed, dated block. Verify every covered page, item, annexure or execution block; a compliant sample is insufficient.\nN/A: N/A only when the filing type or activating factual condition is affirmatively outside this check; document absence belongs to this Defect check.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nA blank cell is not printed: a row listing other fields but not a column's value shows that column was left blank. A typed name is not a signature; signatures and handwritten dates are often missing from OCR, so check the visual detections.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Listing Proforma, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to the current matter's Listing Proforma. Establish from current-filing evidence whether the filer is an AOR or petitioner-in-person.\n\nTEST\n1. Confirm that the Proforma for First Listing is actually filed.\n2. Inspect every page and every applicable labelled response column/sub-item in the form. Confirm that each required response cell has an entry; an unselected alternative checkbox is not a separate unanswered column.\n3. Confirm an actual signature and date in the closing block by the AOR or, for an established petitioner-in-person filing, that petitioner.\n4. Inspect rendered images for blank cells, handwriting, date and signature. A typed name alone is not a signature.\n\nEVIDENCE\nComplete Listing Proforma through its execution block, current Main Petition signature/representation evidence and any contradictory current representation material.\n\nDECISION\nDEFECT: The complete filing proves the required proforma absent, a required response cell is visibly blank, or the applicable filer signature/date is absent. Name each exact blank column/sub-item or execution element and page.\nCOMPLIANT: The form is filed, every applicable response cell has an entry, and the appropriate filer has signed and dated it.\nN/A: Only when the configured filing scope affirmatively excludes this form requirement; petitioner-in-person status alone does not make the form unnecessary.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nFor this completeness check, a written response such as \"N.A.\", \"NA\", \"Nil\", \"No\" or \"None\" counts as an entry. Do not both permit and prohibit N.A. Do not test the factual accuracy of those responses under this check; use the relevant substantive defect for a proven incorrect entry. Unselected alternatives in a tick-one block are not missing responses. Do not require a separate AOR signature for an established petitioner-in-person route. Preserve genuinely blank cells, missing dates and missing signature strokes.\n\nRECORD\nForm pages, each genuinely empty response column/sub-item, current filer route and signature/date observations.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
+      "requirement_ai": "The Listing Proforma (Proforma for First Listing) must be complete, with every applicable column filled in, and signed and dated by the Advocate-on-Record or petitioner-in-person, as applicable."
     },
     {
       "check_id": "D-129",
@@ -4910,7 +5041,7 @@
       "main_category": "Re-filing defect",
       "special_category": null,
       "defect": "In case of re-filing, the advocate on-record fails to give a declaration that the defects communicated have been removed and no addition or alteration in the case, as originally filed, has been made. In case of material changes, such as, facts, paragraphs or page numbers, fresh affidavit not filed.",
-      "requirement": "In case of re-filing, the AOR's Declaration must state that the defects communicated have been removed and that no addition or alteration has been made in the case as originally filed. In case of material changes, such as facts, paragraphs or page numbers, a fresh Affidavit must be filed.",
+      "requirement": "In case of re-filing, the declaration signed by the Advocate-on-Record or petitioner-in-person, as applicable, must state that the communicated defects have been cured and that no changes beyond curing those defects have been made. Where material changes in facts, paragraphs or page numbers activate the fresh-affidavit requirement, a fresh Affidavit must be filed.",
       "trigger_words": "defects have been removed; no addition or alteration; as originally filed; curing defects; re-filing; defects pointed out",
       "where_to_look": [
         "AOR's Declaration: statement that defects are cured without alteration",
@@ -4934,11 +5065,14 @@
       "ivan_comment": "ASK THIS : ask what all details do you get in the email from the registry, what all things are there in that email\n\nIvan's comment:- Defects are not recieved on the mail, they are only uploaded on the website",
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: Re-filing defect. Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a statement that the defects communicated have been removed, (b) a statement that no addition or alteration has been made in the case as originally filed and (c) where there are material changes in facts, paragraphs or page numbers, a fresh Affidavit.\n\nEVIDENCE\nPrimary documents: AOR's Declaration.\nPrimary dependency: AOR's Declaration.\nFocus: AOR's Declaration: statement that defects are cured without alteration The declaration text, such as \"the defects pointed out have been removed\" and \"no addition or alteration has been made\", signed by the Advocate-on-Record.\n\nDECISION\nDEFECT: return Defect Found when the shown declaration omits either statement, or records material changes in facts, paragraphs or page numbers while the only Affidavit shown predates the re-filing; quote the declaration.\nCOMPLIANT: Return Compliant when the shown declaration makes both statements and either records no material change or a fresh Affidavit is shown. Verify every covered page, item, annexure or execution block; a compliant sample is insufficient. Confirm the actual item, not merely an Index entry or reference.\nN/A: Return Not Applicable when the excerpts show the matter is a fresh filing, not a re-filing. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat the Affidavit sworn for the original filing as the fresh Affidavit, and do not read a declaration of another matter. Signatures are often missing from OCR; check the visual detections.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from AOR's Declaration, and every compared value used in the decision.",
-      "legal_verification_status": "needs_verification"
+      "ai_note": "SCOPE\nApply to actual re-filing. Establish re-filing applicability from filing evidence; the mere presence of a blank declaration template does not establish a re-filing event.\n\nTEST\n1. Read the complete current declaration. Verify statements that communicated defects have been cured and that no changes beyond curing those defects have been made.\n2. Accept semantically equivalent wording: \"All defects have been cured\" and \"Whatever has been added/modified is the result of curing defects and nothing else\" or \"Except curing the defects, nothing has been done\".\n3. Confirm execution by the AOR or the established petitioner-in-person, with the required visible signature/date observations.\n4. Require a fresh affidavit only where actual material changes in facts, paragraphs or page numbers activate that requirement. Identify those changes; cure-only wording is not an admission of unrelated alterations. If triggered, inspect the actual fresh affidavit and its relation to re-filing.\n\nEVIDENCE\nCurrent re-filing declaration, relevant changed filing material where a material alteration is asserted, fresh/original Affidavit as applicable and current representation evidence.\n\nDECISION\nDEFECT: In an applicable re-filing, a required declaration statement/execution element is proven absent, or established material changes require a fresh affidavit and complete evidence proves none is filed. State the precise failure.\nCOMPLIANT: The declaration has both required meanings and valid execution, and either no material-change trigger exists or a required fresh affidavit is filed.\nN/A: The evidence establishes an original/fresh filing rather than re-filing.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nDo not require literal words. Read the qualification \"only to cure defects\" before treating added/modified as a material-change admission. A petitioner-in-person declaration must not fail solely for lacking an AOR signature. Do not count the original affidavit as a fresh one when a fresh affidavit is actually required. Preserve independent signature/date failures and real material-change failures.\n\nRECORD\nApplicability evidence, both declaration statements, signer/date observations, any specific material change and fresh-affidavit proof or established absence.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
+      "legal_verification_status": "needs_verification",
+      "requirement_ai": "In case of re-filing, the declaration signed by the Advocate-on-Record or petitioner-in-person, as applicable, must state that the communicated defects have been cured and that no changes beyond curing those defects have been made. Where material changes in facts, paragraphs or page numbers activate the fresh-affidavit requirement, a fresh Affidavit must be filed.",
+      "context_parts": ["Affidavit"]
     },
     {
       "check_id": "D-152",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
       "main_category": "Refiling Defects",
       "special_category": null,
       "defect": "\n\nApplicant has not cured the defect within period not exceeding 28 days in aggregate (calculated from the date of reciept of notice under Order VIII Rule 6(3) and (4))",
@@ -4974,19 +5108,14 @@
       "main_category": "Refiling Defects",
       "special_category": null,
       "defect": "AOR has not filed a fresh affidavit of same or subsequent date supporting refiling material facts, paras or pages",
-      "requirement": "On refiling, the Advocate-on-Record must file a fresh Affidavit, of the same date as or a later date than the date of drafting of the Main Petition, supporting the material facts, paragraphs or pages as refiled.",
+      "requirement": "Where refiling introduces material changes to facts, paragraphs or pages, a fresh Affidavit supporting the material as refiled must be filed. The current supporting Affidavit must bear the same date as or a later date than the date of drafting of the current Main Petition.",
       "trigger_words": "VERIFICATION; DEPONENT; solemnly affirm and state; Verified at; DRAWN ON; Drawn & Filed by",
-      "where_to_look": [
-        "Affidavit: date on which the fresh affidavit was sworn",
-        "Main Petition: date of drafting below the prayer",
-        "The \"VERIFICATION\" and the deponent's date at the foot of the Affidavit, and the \"DRAWN ON\" or \"Drawn & Filed by\" line below the prayer.",
-        "Affidavit paragraphs stating that the material facts, paragraphs or pages as refiled are true, and the Affidavit's date compared with the date of drafting.",
-        "The Affidavit bearing this matter's Supreme Court cause title, not one sworn for the original filing or for the courts below."
-      ],
+      "where_to_look": ["Compare the current Main Petition drafting date with the matter-matched current Affidavit verification date. Equal dates satisfy the date requirement.", "Read the Affidavit supporting-facts clause against the current draft and any identified material changes.", "Read the AOR's Declaration or petitioner-in-person cure declaration, including its actual signature and date, for whether changes are limited to curing defects.", "Do not require a different Affidavit solely because an original affidavit is reused on cure-only refiling. Preserve a proven material change not covered by that affidavit.", "The \"VERIFICATION\" and the deponent's date at the foot of the Affidavit, and the \"DRAWN ON\" or \"Drawn & Filed by\" line below the prayer."],
       "inspect_parts": [
         "Main Petition",
         "Affidavit"
       ],
+      "context_parts": ["AOR's Declaration"],
       "dependency_parts": [
         "Affidavit"
       ],
@@ -5001,10 +5130,11 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: Refiling Defects.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a fresh Affidavit filed on refiling, (b) its date being the same as or later than the date of drafting of the Main Petition and (c) its statements supporting the material facts, paragraphs or pages as refiled.\n\nEVIDENCE\nPrimary documents: Main Petition, Affidavit.\nPrimary dependency: Affidavit.\nFocus: Affidavit: date on which the fresh affidavit was sworn Main Petition: date of drafting below the prayer\n\nDECISION\nDEFECT: Return Defect Found when the shown Affidavit is dated before the date of drafting, or does not support the refiled material facts, paragraphs or pages; quote its date line or verification.\nCOMPLIANT: Return Compliant when the excerpts establish all three elements.\nN/A: Return Not Applicable when the excerpts show a first filing, not a refiling. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not use an Affidavit from the original filing that predates the refiled material, or the notary's registration date in place of the deponent's date. Signatures, seals and handwritten dates are often missing from OCR; check the visual detections.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, Affidavit, and every compared value used in the decision."
+      "ai_note": "SCOPE\nRefiling-related affidavit check. A special-category label routes the check; it is not proof of a material change.\n\nTEST\n1. Read the current matter-matched Main Petition and its supporting Affidavit, including drafting date, affidavit verification, relevant supporting clause and execution.\n2. Compare the actual affidavit date with the current draft date. Equal dates satisfy the date branch. Do not compare against a scrutiny rerun date or an unrelated filing-date typo.\n3. Require a newly sworn affidavit for material changes on refiling. Read any refiling declaration and concrete changed material; curing defects alone does not prove material changes.\n4. When the current affidavit already covers the current draft and all applicable date/support requirements pass, do not invent an unmet requirement solely because earlier filing history is unavailable. Do not assert freshness where a proven later material change is not covered.\n\nEVIDENCE\nCurrent Main Petition, matter-matched current Affidavit and, where available, refiling declaration, changed draft or explicit filing-history context. Identify material changes rather than treating every re-run of scrutiny as court refiling.\n\nDECISION\nDEFECT: The affidavit predates the current draft, does not support the relevant current material, or proven material changes on refiling require a fresh affidavit that is not filed. Quote the actual failed branch.\nCOMPLIANT: The current affidavit meets all applicable date/support requirements and no evidenced material change requires a different affidavit.\nN/A: Affirmative first-filing or cure-only evidence establishes that the fresh-refiling-affidavit branch is not activated; independent affidavit rules remain applicable.\nNEED REVIEW: Retrieve and inspect the complete relevant evidence before deciding. Use Needs Review only for a specific decisive region that remains unreadable after visual inspection, a genuine controlling conflict, or a factual prerequisite that cannot be established after inspecting its available sources. Name the exact field, source and physical page. A missing excerpt, failed keyword search or OCR silence does not justify assuming absence or inventing a failed field.\n\nGUARDRAILS\nDo not raise review merely to obtain historical filing records when every applicable current-document element is already satisfied. Preserve genuine unreadable dates, conflicting current drafts and proved later material changes. An Index entry for Rechecking Letter or blank refiling-delay boilerplate does not by itself prove a material change.\n\nRECORD\nRecord actual document/proceeding identity, physical pages, source quotations and observed values. Use plain language for an AOR or clerk. Explain the particular failure or remaining uncertainty without internal retrieval jargon or a Next step section.\n\nCURE-ONLY EVIDENCE\nRetrieve the current signed and dated AOR's Declaration (including a petitioner-in-person cure declaration) as context. A statement that defects were cured and nothing else was changed addresses the material-change trigger. Do not report filing history unavailable while this declaration is present. It does not waive a genuinely earlier affidavit date or an unsupported current fact."
     },
     {
       "check_id": "D-154",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
       "main_category": "Refiling Defects",
       "special_category": null,
       "defect": "Defects not removed within 90 days from the date of communication of the defects",
@@ -5551,6 +5681,7 @@
     },
     {
       "check_id": "D-173",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "Page numbers of Annexures not indicated",
@@ -5580,7 +5711,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Civil).\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) each Annexure being paginated and (b) its page numbers being indicated on its pages.\n\nEVIDENCE\nPrimary documents: Annexures.\nPrimary dependency: Annexures.\nFocus: Annexures: page number printed on each page of every Annexure The page number at the top or bottom corner of each Annexure page, and the \"ANNEXURE P-1\" marking on its first page.\n\nDECISION\nDEFECT: Return Defect Found when shown pages of an Annexure carry no page number in either the text or the visual detections; quote the Annexure marking.\nCOMPLIANT: Return Compliant when every Annexure shown carries page numbers. Verify every covered page, item, annexure or execution block; a compliant sample is insufficient.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not count the original page numbers of a record of the courts below, printed in its own header, as the Annexure's page numbers, and do not count a page reference in the Main Petition's text as pagination of the Annexure.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Annexures, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to: SLP (Civil).\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) each Annexure being paginated and (b) its page numbers being indicated on its pages.\n\nEVIDENCE\nPrimary documents: Annexures.\nPrimary dependency: Annexures.\nFocus: Annexures: page number printed on each page of every Annexure The page number at the top or bottom corner of each Annexure page, and the \"ANNEXURE P-1\" marking on its first page.\n\nDECISION\nDEFECT: Return Defect Found only when complete-page visual inspection positively establishes a specific Annexure page has no filing page number. Identify the physical page, Annexure and inspected margins. OCR silence, omitted visual detections or an incomplete batch summary are not proof of absence.\nCOMPLIANT: Return Compliant when every Annexure shown carries page numbers. Verify every covered page, item, annexure or execution block; a compliant sample is insufficient.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nAccept printed or handwritten filing pagination. Keep a separate page-number assessment for every required physical page across all batches. Displayed citations are examples, not the full inspection inventory. Do not count the original page numbers of a record of the courts below, printed in its own header, as the Annexure's page numbers, and do not count a page reference in the Main Petition's text as pagination of the Annexure.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Annexures, and every compared value used in the decision."
     },
     {
       "check_id": "D-174",
@@ -5787,6 +5918,14 @@
     },
     {
       "check_id": "D-181",
+      "evaluation_config": {
+        "version": 1,
+        "modes": [
+          "visual",
+          "conditional"
+        ],
+        "require_complete_scope": true
+      },
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "SLP is not accompanied by affidavit in support of the statement of facts contained in the petition",
@@ -5820,6 +5959,7 @@
     },
     {
       "check_id": "D-182",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "SLP (Civil)",
       "special_category": null,
       "defect": "Annexures to SLP filed with the petition are neither certified copies of documents forming part of the record of the court sought to be appealed from nor uncertified copies affirmed to be true copies by affidavit.",
@@ -5852,7 +5992,7 @@
       "ivan_comment": null,
       "notes_2": "All affidavits should have this line, which says that annexures are true copies.",
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Civil). Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test, for every Annexure, either (a) a certified copy of a document forming part of the record of the court appealed from, or (b) a copy marked true copy with (c) an affirmation in the Affidavit attached with the main petition that the uncertified Annexures are true copies, under Order XXI, Rule 5.\n\nEVIDENCE\nPrimary documents: Affidavit, Annexures.\nPrimary dependency: Affidavit.\nFocus: Annexures: certified copy mark or true copy mark on each Annexure Affidavit: averment that the uncertified Annexures are true copies\n\nDECISION\nDEFECT: Return Defect Found when a shown Annexure bears neither a court certification nor a true copy mark, or the shown Affidavit has no affirmation covering uncertified Annexures; quote the marker or paragraph.\nCOMPLIANT: Return Compliant when every shown Annexure is certified, or is marked true copy and the Affidavit's affirmation is shown.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nThis applies to every Annexure, including letters and e-mails. The Affidavit's verification of facts alone is not an affirmation that the annexures are true copies.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Affidavit, Annexures, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to: SLP (Civil). Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test, for every Annexure, either a certified copy forming part of the courts-below record, or an uncertified copy covered by the attached Affidavit affirming the annexed documents to be true copies of that record. Do not additionally require individual certification or a TRUE COPY stamp on every Annexure when the affidavit alternative is established.\n\nEVIDENCE\nPrimary documents: Affidavit, Annexures.\nPrimary dependency: Affidavit.\nFocus: Annexures: certified copy mark or true copy mark on each Annexure Affidavit: averment that the uncertified Annexures are true copies\n\nDECISION\nDEFECT: Return Defect Found only when the complete evidence establishes that neither the certification route nor the attached-affidavit affirmation route covers a specific Annexure. Identify that Annexure and the failed alternative.\nCOMPLIANT: Return Compliant when the Annexures are certified or the attached signed Affidavit expressly affirms all annexed documents as true copies forming part of the courts-below record. Evaluate the alternatives as OR, not AND.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nThis applies to every Annexure, including letters and e-mails. The Affidavit's verification of facts alone is not an affirmation that the annexures are true copies.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Affidavit, Annexures, and every compared value used in the decision."
     },
     {
       "check_id": "D-183",
@@ -6505,7 +6645,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Civil), SLP (Criminal), Civil Appeal, Criminal Appeal, Writ Petition (Civil),Writ Petition (Criminal), Transfer Petition (Civil), Transfer Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Original Suit (Civil), Contempt Petition (Civil), Contempt Petition (Criminal), Election Petition (Civil), Arbitration Petition, Curative Petition (Civil), Curative Petition (Criminal). Special category: Interlocutory Applications.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) the date of each Annexure to the Application, (b) their order as marked in the Index, (c) their order as marked in the body of the Application and (d) both orders running from the earlier date to the later.\n\nEVIDENCE\nPrimary documents: Index, Annexures, Application.\nPrimary dependency: Application.\nFocus: Annexures: date of each document annexed to the Application Application: order in which its Annexures are marked in the body\n\nDECISION\nDEFECT: Return Defect Found when the shown Annexures or Index lines show a later-dated Annexure marked ahead of an earlier-dated one; quote both lines.\nCOMPLIANT: Return Compliant when the shown material establishes all the Application's Annexures in chronological order in both the Index and the body.\nN/A: Return Not Applicable when the shown Application and its Index entry show that it has no Annexures. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not mix in the Annexures to the Main Petition, which carry their own P-series, and do not take an Index line's position as the document's date. <--PLEASE CHECK THESE TWO LINES.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Index, Annexures, Application, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply to: SLP (Civil), SLP (Criminal), Civil Appeal, Criminal Appeal, Writ Petition (Civil),Writ Petition (Criminal), Transfer Petition (Civil), Transfer Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Original Suit (Civil), Contempt Petition (Civil), Contempt Petition (Criminal), Election Petition (Civil), Arbitration Petition, Curative Petition (Civil), Curative Petition (Criminal). Special category: Interlocutory Applications.\n\nTEST\n1. Identify each actual filed Application and the annexures belonging to that application, using its body, prayer, Index references and actual attachments.\n2. Read the complete application through its prayer before deciding whether it has its own annexure set. Main Petition annexures do not automatically belong to an exemption application.\n3. For each application's own annexures, identify the annexure/document date from its face or a source that explicitly identifies that document's date. Compare the complete filed sequence against the application's Index/body references. Earlier dates must precede later dates; equal dates alone are not a chronology failure.\n4. Do not substitute dates of earlier events narrated inside a document for that document's own date.\n\nEVIDENCE\nComplete Application(s), their Index/body references and their own actual annexures with continuation pages. Preserve ownership and physical page identity.\n\nDECISION\nDEFECT: An application's own annexures have a demonstrated reversed chronological sequence. Identify the application, both annexures, their dates and filed positions.\nCOMPLIANT: All annexures belonging to each applicable application are in chronological order.\nN/A: Complete application evidence establishes that no application has an annexure set requiring this comparison, or the configured scope excludes the filing.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nDo not mix Main Petition annexures or another application's attachments into this check. An application cover alone, incomplete parsed evidence or a failed search does not establish absence of attachments. A missing extract is not proof of an unavailable application body.\n\nRECORD\nApplication identity, annexure ownership, complete dated sequence, source pages and any actual reversed pair.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
       "legal_verification_status": "needs_verification"
     },
     {
@@ -6545,7 +6685,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Civil), SLP (Criminal), Civil Appeal, Criminal Appeal, Writ Petition (Civil),Writ Petition (Criminal), Transfer Petition (Civil), Transfer Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Original Suit (Civil), Contempt Petition (Civil), Contempt Petition (Criminal), Election Petition (Civil), Arbitration Petition, Curative Petition (Civil), Curative Petition (Criminal). Special category: Interlocutory Applications.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) clear and sharp text, (b) legible contents, (c) proper font size, (d) double line spacing , for the Application and for every Annexure.\n\nEVIDENCE\nPrimary documents: Annexures, Application.\nPrimary dependency: Annexures.\nFocus: Application: clarity, legibility, font size and line spacing of its text Annexures: clarity and legibility of each annexed copy\n\nDECISION\nDEFECT: Return Defect Found when a shown page of the Application or an Annexure is blurred, faded or unreadable, or the layout detections show single spacing, a very small font quote the affected text or name the detection.\nCOMPLIANT: Return Compliant when the shown pages read clearly and the layout detections show proper font size and double spacing.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat a single OCR slip in otherwise clean text as illegibility. A handwritten portion of an Annexure that OCR misses is not by itself unclear; check the visual detections.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Annexures, Application, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply to the Application and its own Annexures within the configured petition/special-category scope. Establish which annexures actually belong to each Application before checking their layout.\n\nTEST\n1. Locate each complete Application through its prayer and any attachments. Read explicit application references and parent/ownership metadata. Main Petition annexures do not become an exemption application's own annexures merely because they occur in the same compiled filing.\n2. If complete application evidence establishes that it has no own annexure set, inspect the Application itself for this rule; absence of optional application annexures is not a missing dependency or an independent defect.\n3. Inspect every relevant Application/owned-annexure page for clarity, sharpness and legibility, body font size and the required double line spacing. Keep these as separate observations.\n4. Use visible native-PDF body-font measurements where reliable; hidden OCR overlay fonts are not physical font evidence. Use explicit rendered paragraph-layout observations for spacing; a baseline distance alone is not an authored spacing setting. Do not infer typography compliance solely from readability.\n5. Complete oversized evidence in bounded batches. A truncated prompt or a missing typography observation is an inspection limitation, not proof of bad formatting.\n\nEVIDENCE\nComplete actual Application pages and only positively linked own-annexure pages. Read source text, visible-PDF measurements and corresponding rendered-page typography observations together. If ownership is unresolved, retain relevant candidate evidence but do not assert that Main Petition annexures belong to the Application without proof.\n\nDECISION\nDEFECT: An applicable page visibly fails clarity/legibility or reliable layout evidence establishes a failure of the prescribed body typography. Name the exact page, requirement and observed measurement/region. Do not invent a numerical font threshold absent an applicable configured standard.\nCOMPLIANT: Complete applicable evidence establishes readability and all required typography elements for the Application and its own attachments.\nN/A: The configured scope excludes this requirement or complete evidence establishes no applicable Application.\nNEED REVIEW: Inspect the complete relevant documents and rendered regions first. Use need_review only when the exact decisive region cannot be retrieved, remains unreadable after visual inspection, or controlling evidence conflicts. Identify the affected party/field, source document and physical page. OCR silence, a rejected quotation or a missing excerpt is not proof that a field is absent.\n\nGUARDRAILS\nAn application without its own annexures still requires its own layout check. Do not test every Main Petition annexure automatically. Do not call readable images unavailable, treat OCR disorder as illegibility, or claim full text evaluation after truncation. If typography remains uncertain, identify the exact missing font-size or spacing observation and page rather than describing a generic reading failure.\n\nRECORD\nApplication identity, ownership evidence, relevant page inventory, readability and separate font/spacing observations, applied standard and any precise failure or unresolved region. Explain the result in plain language without a Next step section.\n\nVALIDATION\nNo measurement supplied, unresolved spacing or inability to recover an authored setting is an unverified observation, never a failed typography element. Inspect the relevant image region directly. Preserve an actual observed font/spacing violation; readable content alone does not prove every typography requirement.",
       "legal_verification_status": "needs_verification"
     },
     {
@@ -7050,11 +7190,13 @@
       "ivan_comment": "Applicable in both, civil and criminal case",
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test, for every party in the cause title, (a) its status in each identified court or tribunal below and (b) its status before this Court.\n3. Treat a cause-title table as one continuous table across page breaks. Carry the most recent column headings forward to continuation rows on the following page before deciding that a status is missing.\n\nEVIDENCE\nPrimary documents: Main Petition.\nPrimary dependency: Main Petition.\nInspect the complete cause-title table under \"IN THE MATTER OF\", \"Versus\" or \"POSITION OF PARTIES\", including its header page and every continuation page. Map each party's row to the stated columns, such as \"BEFORE TRIBUNAL\", \"BEFORE HIGH COURT\" and \"BEFORE THIS COURT\".\n\nDECISION\nDEFECT: Return Defect only when the complete cause-title table is shown and a party's cell under a required court or tribunal column is blank, absent, or materially contradicts the party's established status. Identify the party, column heading, page and blank or contradictory cell.\nCOMPLIANT: Return Compliant when every party has a non-blank status under every applicable court or tribunal column and before this Court. Values such as Appellant, Respondent No. 2, Petitioner, Plaintiff, Defendant, Applicant or Non-Applicant satisfy the corresponding status field.\nN/A: Return Not Applicable only when affirmative filing evidence establishes that this cause-title requirement does not apply.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not evaluate a continuation row without its header page. Do not call a status missing when a non-blank role appears in the corresponding carried-forward column; for example, in a table headed \"BEFORE TRIBUNAL | BEFORE HIGH COURT | BEFORE THIS COURT\", the row \"Sh. Atul Gupta | Appellant | Respondent No. 2 | Respondent No. 2\" states all three statuses. Do not use the cause title of the Impugned Order as this Court's cause title; use it only to verify the actual status below.\n\nRECORD\nRecord the physical pages containing the table header and party row, the exact column heading, the mapped status value, and any comparison used in the decision.",
+      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test, for every party in the cause title, (a) its status in each identified court or tribunal below and (b) its status before this Court.\n3. Treat a cause-title table as one continuous table across page breaks. Carry the most recent column headings forward to continuation rows on the following page before deciding that a status is missing.\n\nEVIDENCE\nPrimary documents: Main Petition.\nPrimary dependency: Main Petition.\nInspect the complete cause-title table under \"IN THE MATTER OF\", \"Versus\" or \"POSITION OF PARTIES\", including its header page and every continuation page. Map each party's row to the stated columns, such as \"BEFORE TRIBUNAL\", \"BEFORE HIGH COURT\" and \"BEFORE THIS COURT\".\n\nDECISION\nDEFECT: Return Defect only when the complete cause-title table is shown and a party's cell under a required court or tribunal column is blank, absent, or materially contradicts the party's established status. Identify the party, column heading, page and blank or contradictory cell.\nCOMPLIANT: Return Compliant when every party has a non-blank status under every applicable court or tribunal column and before this Court. Values such as Appellant, Respondent No. 2, Petitioner, Plaintiff, Defendant, Applicant or Non-Applicant satisfy the corresponding status field.\nN/A: Return Not Applicable only when affirmative filing evidence establishes that this cause-title requirement does not apply.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not evaluate a continuation row without its header page. Do not call a status missing when a non-blank role appears in the corresponding carried-forward column; for example, in a table headed \"BEFORE TRIBUNAL | BEFORE HIGH COURT | BEFORE THIS COURT\", the row \"Sh. Atul Gupta | Appellant | Respondent No. 2 | Respondent No. 2\" states all three statuses. Do not use the cause title of the Impugned Order as this Court's cause title; use it only to verify the actual status below.\n\nRECORD\nRecord the physical pages containing the table header and party row, the exact column heading, the mapped status value, and any comparison used in the decision.\n\nTABLE RECONSTRUCTION\nA parser may promote a respondent row's role values to the header of a second Markdown table. Read the original word coordinates and rendered cause-title page before alleging a blank cell. Roles beside the party remain values even if extraction places them above that row. A derived Markdown blank cannot override visible Respondent/Petitioner values. Quote the exact party and role words; preserve a genuinely missing or contradictory status.",
       "legal_verification_status": "needs_verification"
     },
     {
       "check_id": "D-225",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
+      "decision_profile": "paper_book_sequence",
       "main_category": "SLP (Civil)/SLP (Criminal)",
       "special_category": null,
       "defect": "\n\n\nPetition not arranged as: (1)  Index (2) Office Report on Limitation (3) Synopsis and List of Dates (4) Impugned Judgment (5) SLP with Affidavit and Certificate (6)Appendix (if any) (7) Annexures referred to in the SLP (10) Applications.",
@@ -7127,6 +7269,7 @@
     },
     {
       "check_id": "D-227",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Civil)/SLP (Criminal)",
       "special_category": null,
       "defect": "The Advocate-on-Record failed to certify that the SLP is confined only to the pleadings before the Court/Tribunal whose order is challenged and the documents relied upon therein; that no additional facts, documents or grounds have been taken or relied upon; and that the annexures are necessary to answer the question of law raised. The certificate fails to add that it is given on the basis of the petitioner's instructions",
@@ -7190,7 +7333,7 @@
       "ivan_comment": null,
       "notes_2": "Ivan's comment:- \nWe will check whether there are documents additional to the documents presnented in HC and any document post the date of impugned order date",
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Civil)/SLP (Criminal). Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) whether any Annexure or ground relied upon is additional and, where one is, (b) an Application seeking permission to file or rely upon it.\n\nEVIDENCE\nPrimary documents: Main Petition, Annexures, Impugned Order, Application.\nPrimary dependency: Application.\nFocus: Annexures: documents not on the record of the court below Application: permission to file or rely on additional documents or grounds\n\nDECISION\nDEFECT: Return Defect Found when a shown Annexure or ground is positively additional and the shown Application headings include no permission Application; quote the Annexure's description.\nCOMPLIANT: Return Compliant when an additional document or ground is shown with a permission Application covering it.\nN/A: Return Not Applicable when the shown Annexures and grounds are all part of the record below. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat a document referred to in the Impugned Order or forming part of the record below as additional, and do not count an application for exemption or condonation of delay as the permission Application.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, Annexures, Impugned Order, Application, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to: SLP (Civil)/SLP (Criminal). Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) whether any Annexure or ground relied upon is additional and, where one is, (b) an Application seeking permission to file or rely upon it.\n\nEVIDENCE\nPrimary documents: Main Petition, Annexures, Impugned Order, Application.\nPrimary dependency: Application.\nFocus: Annexures: documents not on the record of the court below Application: permission to file or rely on additional documents or grounds\n\nDECISION\nDEFECT: Return Defect Found when a shown Annexure or ground is positively additional and the shown Application headings include no permission Application; quote the Annexure's description.\nCOMPLIANT: Return Compliant when an additional document or ground is shown with a permission Application covering it.\nN/A: Return Not Applicable when the shown Annexures and grounds are all part of the record below. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat a document referred to in the Impugned Order or forming part of the record below as additional, and do not count an application for exemption or condonation of delay as the permission Application.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Main Petition, Annexures, Impugned Order, Application, and every compared value used in the decision.\n\nPROCEEDING OWNERSHIP\nAn A/1, A/2 or A/4 reference inside an annexed High Court application belongs to that historical proceeding. It does not become an additional Supreme Court annexure. Read the current Main Petition's Rule 5 record declaration and matching filing certificate; require affirmative current-filing evidence contradicting their coverage before alleging additional material. A missing permission application alone never proves that additional material is relied upon."
     },
     {
       "check_id": "D-229",
@@ -8201,6 +8344,8 @@
     },
     {
       "check_id": "D-260",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "certified_copy_endorsement",
       "main_category": "SLP (Civil)/Writ Petition (Civil)/Civil Appeal/SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Eviction Matters",
       "defect": "Certified copy of impugned order/judgement is not filed",
@@ -8395,6 +8540,8 @@
     },
     {
       "check_id": "D-266",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "certified_copy_endorsement",
       "main_category": "SLP (Criminal)",
       "special_category": null,
       "defect": "SLP (Criminal) is not accompanied by certified copy of judgment/order",
@@ -8409,6 +8556,9 @@
       "inspect_parts": [
         "Impugned Order"
       ],
+      "context_parts": [
+        "Application"
+      ],
       "dependency_parts": [
         "Impugned Order"
       ],
@@ -8421,10 +8571,13 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Criminal).\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a copy of the impugned judgment/order accompanying the SLP (Criminal) and (b) that copy being a certified copy.\n\nEVIDENCE\nPrimary documents: Impugned Order.\nPrimary dependency: Impugned Order.\nFocus: Impugned Order: copying-section certificate on the judgment/order The certifying stamp, often \"Certified to be true copy\" with the Copying Section's dates and the officer's signature, on the first or last page of the impugned judgment/order.\n\nDECISION\nDEFECT: Return Defect Found when the shown first and last pages of the impugned judgment/order carry no certification in either the text or the visual detections, such as a page ending in a website footer; quote that footer or last line.\nCOMPLIANT: Return Compliant when a certifying endorsement on the impugned judgment/order is shown; quote it. Confirm the actual item, not merely an Index entry or reference.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nA copy marked \"TRUE COPY\" by the Advocate-on-Record, a print from the High Court website with a download footer, or a typed copy is not certified; nor is a certified copy of the trial court's judgment when the High Court's order is under challenge.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Impugned Order, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to SLP (Criminal) within the configured scope. Certified copy and a filed application for exemption from filing that certified copy are alternative compliance routes.\n\nTEST\n1. Identify the actual challenged order by substantive court identity, case number and date from the Main Petition and the order itself.\n2. Inspect the rendered first/last pages and any certification continuation for the issuing court's certified-copy endorsement.\n3. If certification is not established, inspect actual application pages, including their title and prayer, for exemption from filing the certified copy of that same challenged order.\n4. Recognise formatted headings such as HTML-underlined or Markdown APPLICATION titles. Preserve exact original source quotations. An Index listing alone does not prove the application is filed.\n\nEVIDENCE\nActual Impugned Order, Main Petition challenge recital and complete relevant exemption application. The exemption application is an alternative route, not an unconditional mandatory dependency.\n\nDECISION\nDEFECT: Complete relevant evidence establishes neither an issuing-court certified copy nor the corresponding filed certified-copy exemption application. State that both alternatives failed and the supporting pages.\nCOMPLIANT: Either the certified copy is established OR the corresponding filed exemption application is established. Do not fail the unchosen alternative.\nN/A: The filing is outside SLP (Criminal)/this configured scope. Absence of an optional exemption application alone is not N/A or a defect.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nCounsel's TRUE COPY mark, a website download/footer or digital signature alone does not establish issuing-court certified-copy status. A trial-court certification cannot certify a different challenged High Court order. A translation exemption, another matter's application or an application about another document does not satisfy this route. Confirm substantive order identity without demanding identical court-name spelling or inventing a conflicting bench. This alternative does not waive independent defects in the application itself.\n\nRECORD\nChallenged decision identity; certified-copy observation or exact exemption title/prayer and physical pages; why the selected alternative passes or both fail.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
+      "requirement_ai": "The SLP (Criminal) must be accompanied by a certified copy of the impugned judgment/order, or by an application seeking exemption from filing that certified copy."
     },
     {
       "check_id": "D-267",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "certified_copy_endorsement",
       "main_category": "SLP (Criminal)",
       "special_category": null,
       "defect": "SLP (Criminal) filed without the certified copy of the impugned judgment/order and without an application for exemption from filing the certified copy.",
@@ -8453,7 +8606,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Criminal). Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) the certified copy of the impugned judgment/order or, if that copy is not filed, (b) an application for exemption from filing it.\n\nEVIDENCE\nPrimary documents: Impugned Order, Application.\nPrimary dependency: Application.\nFocus: Impugned Order: whether the copy filed is a certified copy Application: Crl.M.P. or I.A. seeking exemption from the certified copy\n\nDECISION\nDEFECT: Return Defect Found when the shown impugned judgment/order is positively uncertified, such as a website print or a copy marked only \"TRUE COPY\", and the applications shown in this matter seek other relief; quote the uncertified copy's endorsement or footer.\nCOMPLIANT: Return Compliant when a certified endorsement or the exemption application is shown; quote it.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nCounsel's \"TRUE COPY\" mark, a website print and a typed copy are not certification. An application for exemption from filing official translations is not this exemption.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Impugned Order, Application, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to SLP (Criminal). Test the certified-copy OR certified-copy-exemption alternative as one requirement.\n\nTEST\n1. Identify the order actually challenged in the current Main Petition.\n2. Establish whether an issuing-court certified copy is filed.\n3. If not, inspect the actual title, continuation and prayer of an application seeking exemption from filing that order's certified copy. Recognise HTML/Markdown heading formatting and retain exact source quotations.\n4. Resolve alternatives before setting element states and final status. A passed exemption route means absent certification is not a failed element of this check.\n\nEVIDENCE\nImpugned Order and corresponding certified-copy exemption application; Main Petition/Index for location and order identity only. The Index alone is not proof of filing.\n\nDECISION\nDEFECT: Neither permitted route is present after complete relevant inspection.\nCOMPLIANT: A certified copy OR the corresponding filed exemption application is established.\nN/A: The petition is outside this configured scope.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nAn unrelated translation exemption does not count. Do not require both alternatives or treat a filed exemption as proof that permission has already been granted. Do not publish defect_found with a conclusion that this requirement is satisfied. Keep status, element states and conclusion consistent. Preserve independent defects in the exemption application under their own checks.\n\nRECORD\nThe selected compliance route, exact certified-copy or exemption evidence, challenged order identity and physical pages.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section."
     },
     {
       "check_id": "D-268",
@@ -8488,7 +8641,8 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Criminal). Establish the stated factual trigger from filing evidence before applying the check.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) each Annexure being a certified copy of a document forming part of the record of the Court or Tribunal sought to be appealed from or, (b) for any Annexure that is uncertified, an affirmation that it is a true copy.\n\nEVIDENCE\nPrimary documents: Affidavit, Annexures.\nPrimary dependency: Annexures.\nFocus: Annexures: certification or true-copy mark on each Annexure Affidavit supporting the Main Petition: affirmation that the uncertified Annexures are true copies\n\nDECISION\nDEFECT: Return Defect Found when a shown Annexure is uncertified and the shown Affidavit's averments run to its verification without any true-copy affirmation; quote the Annexure heading and the Affidavit's closing averment.\nCOMPLIANT: Return Compliant when the Affidavit affirms the Annexures to be true copies, or every Annexure is shown certified.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nCounsel's \"TRUE COPY\" mark is not certification. A statement that the petition's facts are true does not affirm the Annexures as true copies.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Affidavit, Annexures, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to SLP (Criminal) annexures within the configured scope. Establish the relevant courts-below record and certification/true-copy alternatives.\n\nTEST\n1. Identify the annexures actually filed and their relationship to the record of the Court/Tribunal appealed from.\n2. For each uncertified annexure, inspect the matter-matched supporting Affidavit for an affirmation that the annexures are true copies. \"True and correct copies of their respective originals\" can establish the true-copy meaning when it clearly covers those annexures.\n3. Establish record membership separately from the matching filing certificate, affidavit or other relevant evidence. Do not infer record membership from a true-copy statement alone.\n4. Read cause-title names and roles across line breaks, role-before-name bullets and harmless formatting differences; these are not different matters. Confirm both sides against the current Main Petition rather than relying on a single-line title pattern.\n5. Evaluate certified copies OR the applicable true-copy affirmation before aggregating failed elements. Inspect the required execution/formalities rather than assuming them from typed text.\n\nEVIDENCE\nActual Annexures, complete current supporting Affidavit through verification/execution, and the matching AOR certificate or other evidence establishing record membership. Read related sources together.\n\nDECISION\nDEFECT: Complete evidence establishes an uncertified annexure without a covering true-copy affirmation, or another proven failure of the stated record requirement. Identify the annexure, missing covering clause or actual record conflict.\nCOMPLIANT: The certification or permitted true-copy affirmation route covers all relevant annexures and the required record relationship is established.\nN/A: The configured scope excludes the filing or complete evidence establishes no applicable annexures.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nA statement that the petition's facts are true is not automatically a true-copy affirmation for its annexures. Counsel's TRUE COPY mark is not issuing-court certification. Do not demand a separate certified/TRUE COPY stamp on every annexure when the permitted affidavit route is established. Do not disregard a clear true-and-correct-copies clause merely because its wording differs. A date on one annexure differing from a date mentioned in another does not by itself show that either document was outside the lower-court record. Read the petition's record declaration and matching filing certificate with the true-copy affirmation before alleging a record-membership failure. Require source-supported evidence of an actual exclusion or different matter; preserve genuine such conflicts and independent affidavit-formality failures.\n\nRECORD\nAnnexures covered, exact affirmation and record-membership evidence, relevant execution observations and physical pages.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
+      "context_parts": ["AOR's Certificate"]
     },
     {
       "check_id": "D-269",
@@ -8524,6 +8678,20 @@
     },
     {
       "check_id": "D-270",
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison", "visual"],
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": false,
+          "operands": [
+            {"id": "accused_execution_date", "source_document": "Vakalatnama", "field": "accused_execution_date", "required": true},
+            {"id": "jail_attestation_date", "source_document": "Vakalatnama", "field": "jail_superintendent_attestation_date", "required": true}
+          ],
+          "normalization": "legal_date",
+          "operator": "same_or_after"
+        }
+      },
       "main_category": "SLP (Criminal)/Criminal Appeal/Writ Petition (Criminal)/Transfer Petition (Criminal)/Review Petition (Criminal)/Contempt Petition (Criminal)/Curative Petition (Criminal)",
       "special_category": null,
       "defect": "The date of attestation on the vakalatnama by the Jail Superintendent is not of the same or subsequent to the date on which it was executed by the accused person.",
@@ -8555,6 +8723,8 @@
     },
     {
       "check_id": "D-271",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "surrender_exemption",
       "main_category": "SLP (Criminal)/Criminal Appeal/Writ Petition (Criminal)/Transfer Petition (Criminal)/Review Petition (Criminal)/Contempt Petition (Criminal)/Curative Petition (Criminal)",
       "special_category": null,
       "defect": "A proof of surrender i.e. the certified copy of the order of the Court in which Petitioner has surrendered or a certificate of competent officer of the jail in which he is undergoing the sentence- has not been filed",
@@ -8714,6 +8884,8 @@
     },
     {
       "check_id": "D-276",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "authority_gated_document_requirement",
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "\nCopy of FIR/Quashing order under Section 528 Bharatiya Nagarik Suraksha Sanhita (BNSS), 2023 is not filed",
@@ -8835,7 +9007,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal. Special category: Bail Applications/Bail Matters.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a clear and legible Synopsis and (b) a clear and legible List of Dates & Events.\n\nEVIDENCE\nPrimary documents: Synopsis.\nPrimary dependency: Synopsis.\nFocus: Synopsis: legibility of the narrative text List of Dates & Events: legibility of each date and event entry\n\nDECISION\nDEFECT: Return Defect Found when shown pages of either document are largely unreadable; quote the garbled text.\nCOMPLIANT: Return Compliant when the shown pages of both documents read clearly.\nN/A: Return Not Applicable only when affirmative evidence establishes that the document or factual condition that activates this requirement is absent, or that the filing is outside its scope.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nDo not treat a few OCR misreadings in otherwise readable text as illegibility, and do not judge either document by the legibility of the facts in the petition. Check the visual detections for blurred, faded or cut-off pages before relying on OCR quality.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Synopsis, and every compared value used in the decision."
+      "ai_note": "SCOPE\nApply to: SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal. Special category: Bail Applications/Bail Matters.\n\nTEST\n1. Locate the complete relevant Synopsis and List of Dates/Events, including continuations.\n2. Inspect the rendered PDF pages for actual legibility of narrative, dates and event text. Use completed relevant page-quality/field observations.\n3. An extracted Markdown table whose dates and events interleave is not proof that the underlying PDF is unreadable. Resolve the table from the rendered page before deciding.\n4. Check all relevant pages for a clean result. A specific confirmed unreadable passage can support a local failure without pretending that unrelated missing observations establish another failure.\n\nEVIDENCE\nComplete Synopsis and List of Dates/Events rendered pages; parsed text is a locator and supplement. Distinguish actual image unreadability from missing/failed inspection.\n\nDECISION\nDEFECT: A rendered relevant page positively shows an unreadable/illegible date, event or narrative passage required by this check. Name the page and region and describe the observed problem.\nCOMPLIANT: Complete relevant rendered-page inspection establishes readable Synopsis and List of Dates/Events.\nN/A: The filing is affirmatively outside the configured petition/special-category scope.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nDo not classify a readable PDF as illegible because of Markdown/OCR reading order. Do not claim images are unavailable when completed stored inspection exists. Missing rendering is an inspection gap, not proof that a page is dim. A page that is actually blurred must not be made compliant merely because some OCR text exists.\n\nRECORD\nEach required page inspected, exact unreadable region if any, visual observation and whether the remaining uncertainty is page access or actual readability.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section."
     },
     {
       "check_id": "D-280",
@@ -8901,6 +9073,7 @@
     },
     {
       "check_id": "D-282",
+      "evaluation_config": {"version": 1, "modes": ["visual"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Clear and Legible copy of Annexures is not filed",
@@ -9200,6 +9373,7 @@
     },
     {
       "check_id": "D-292",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Where the number of accused is more than one, the affidavit fails to state that, no bail application has been moved by any of the co-accused persons and, if such an application has been moved, it's details fail to provide the Serial No. for the accused persons",
@@ -9316,6 +9490,7 @@
     },
     {
       "check_id": "D-295",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Where the number of accused is more than one, the affidavit fails to state that, no bail application has been moved by any of the co-accused persons and, if such an application has been moved, it's details fail to disclose the Case Number of the impugned order",
@@ -9392,6 +9567,7 @@
     },
     {
       "check_id": "D-297",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal",
       "special_category": "Bail Applications/Bail Matters",
       "defect": "Where the number of accused is more than one, the affidavit fails to state that, no bail application has been moved by any of the co-accused persons and, if such an application has been moved, it's details fail to disclose the Bench of the impugned order",
@@ -9528,7 +9704,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal. Special category: Bail Applications/Bail Matters.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a subsequent application under Section 430, 482 or 483 BNSS, (b) identification of each earlier application and the order deciding it and (c) a certified or true copy of each such order.\n\nEVIDENCE\nPrimary documents: Annexures, Application.\nPrimary dependency: Application.\nFocus: Annexures: certified or true copy of each order on an earlier application Application: earlier applications and the orders deciding them\n\nDECISION\nDEFECT: return Defect Found when the application names an earlier order and a shown passage positively shows no copy of it is annexed; quote the line naming it.\nCOMPLIANT: Return Compliant when a copy of every earlier order named is shown. Confirm the actual item, not merely an Index entry or reference.\nN/A: Return Not Applicable when the excerpts show the application is the first of its kind. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nA typed or quoted summary of the earlier order inside the application is not a copy. A copy of the order presently challenged does not stand for the order on an earlier application unless it is that very order.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Annexures, Application, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply to: SLP (Criminal)/Writ Petition (Criminal)/Criminal Appeal. Special category: Bail Applications/Bail Matters.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a subsequent application under Section 430, 482 or 483 BNSS, (b) identification of each earlier application and the order deciding it and (c) a certified or true copy of each such order.\n\nEVIDENCE\nPrimary documents: Annexures, Application.\nPrimary dependency: Application.\nFocus: Annexures: certified or true copy of each order on an earlier application Application: earlier applications and the orders deciding them\n\nDECISION\nDEFECT: return Defect Found when the application names an earlier order and a shown passage positively shows no copy of it is annexed; quote the line naming it.\nCOMPLIANT: Return Compliant when a copy of every earlier order named is shown. Confirm the actual item, not merely an Index entry or reference.\nN/A: Return Not Applicable when the excerpts show the application is the first of its kind. Missing, illegible or undeterminable evidence is not Not Applicable; where applicability cannot be determined from the supplied material, return Needs Review and name the missing evidence.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nA typed or quoted summary of the earlier order inside the application is not a copy. A copy of the order presently challenged does not stand for the order on an earlier application unless it is that very order.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Annexures, Application, and every compared value used in the decision.\n\nCURRENT APPLICATION AND ORDER CHAIN\nFirst establish a current subsequent application under the stated provisions. A historical second bail application reproduced as an Annexure does not by itself activate this requirement for a present SLP or certified-copy exemption application. Map earlier orders within the correct proceeding, applicant and application chain; do not substitute a Sessions Court order for the identified earlier High Court application order without establishing why it falls within the applicable requirement. A complete readable copy marked TRUE COPY can satisfy the permitted true-copy route. Claim a required order is absent only after all relevant pages have been evaluated in bounded batches. Truncated evidence cannot prove whole-file absence.",
       "legal_verification_status": "needs_verification"
     },
     {
@@ -10255,6 +10431,8 @@
     },
     {
       "check_id": "D-324",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
+      "decision_profile": "petitioner_in_person_representation",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "AOR Certificate has not been filed",
@@ -10314,7 +10492,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: SLP (Civil)/SLP (Criminal).\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a copy of a judgment or order of the court below and (b) its court, case number and date matching the judgment or order challenged in this Special Leave Petition.\n\nEVIDENCE\nPrimary documents: Impugned Order.\nThis is the presence-owner check: a complete manifest proving the required document absent establishes the defect.\nFocus: Impugned Order: copy of the judgment or order under challenge Main Petition: court, case number and date of the impugned order\n\nDECISION\nDEFECT: A complete manifest proving the required document absent is Defect. return Defect Found when the shown copy is legible and its court, case number or date differs from the judgment or order the petition says it challenges; quote both.\nCOMPLIANT: Return Compliant when a shown copy matches the challenged judgment or order; quote its heading and date. Confirm the actual item, not merely an Index entry or reference.\nN/A: N/A only when the filing type or activating factual condition is affirmatively outside this check; document absence belongs to this Defect check.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nAn order of a lower forum that the challenged judgment merely affirmed is not the impugned order unless the petition challenges it. A quotation of the impugned order inside the petition, or an interim order in the same case, is not a copy of it.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Impugned Order, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply to SLP (Civil)/SLP (Criminal) within the configured scope. This check owns the presence/identity of the challenged-order copy.\n\nTEST\n1. Identify the decision challenged in the Main Petition by court identity, case number and order/judgment date.\n2. Locate the actual attached decision, including pages with combined/generic split labels, and read its heading, case number and date.\n3. Compare substantive identity. Equivalent court descriptions or an omitted bench do not establish a different decision; preserve explicit different courts/benches, cases or dates.\n4. For absence, inspect the complete manifest and actual relevant documents. A failed label/name lookup or a quotation within the petition alone does not settle whether the copy is filed.\n\nEVIDENCE\nActual Impugned Order and Main Petition challenge recital, complete manifest/Index for location and coverage. Use continuation pages to resolve court/case/date identity.\n\nDECISION\nDEFECT: Complete filing evidence proves the challenged-order copy absent, or the actual filed copy is demonstrably a different court/case/date decision. State the missing copy or both conflicting identities and pages.\nCOMPLIANT: The attached actual decision is the one challenged in the petition.\nN/A: The filing is affirmatively outside the configured scope or does not require a challenged decision.\nNEED REVIEW: First inspect the complete relevant evidence. Use need_review only for an exact decisive page/region that cannot be retrieved, remains unreadable after visual inspection, or contains unresolved controlling conflicts. Name the document, page/region and unresolved item. A failed search, OCR silence, a missing excerpt or an unrelated uninspected page is not sufficient.\n\nGUARDRAILS\nAnother lower-forum order affirmed by the challenged decision is not automatically the challenged order. A petition quotation or an interim/review order is not a substitute for the actual challenged copy. Do not report missing merely for court-name wording or split-label differences. Certified-copy/exemption status belongs to the relevant separate checks and does not itself establish that the challenged order is missing.\n\nRECORD\nActual order pages and identity, petition challenge values, matching result or exact conflict/established absence.\n\nREASONING\nExplain the specific finding in plain language for an AOR or clerk. Name the affected document, party, field or annexure and physical filing page. State the actual values or observations that decide the check. Do not claim a document was fully inspected unless that coverage is established. A failed quotation/source binding does not mean the document is missing. If review remains necessary, identify the exact unresolved item and why it prevents a decision; do not use generic internal messages such as \"no grounded value\". Do not include a \"Next step\" section.",
       "legal_verification_status": "needs_verification"
     },
     {
@@ -10345,7 +10523,7 @@
       "ivan_comment": null,
       "notes_2": null,
       "parent_check_id": null,
-      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a Filing Memo or Filing Index (b) for this matter.\n\nEVIDENCE\nPrimary documents: Filing Memo.\nThis is the presence-owner check: a complete manifest proving the required document absent establishes the defect.\nFocus: Filing Memo: memo or filing index of the papers filed The heading \"FILING INDEX\" or \"MEMO OF FILING\", its table with columns such as \"Sl. No.\", \"Particulars of Documents\" and \"No. of Pages\", and the \"Filed by\" line.\n\nDECISION\nDEFECT: A complete manifest proving the required document absent is Defect. return Defect Found when the page offered as the Filing Memo is fully shown and is plainly another document; quote its heading.\nCOMPLIANT: Return Compliant when a shown page is a Filing Memo or Filing Index for this matter; quote its heading. Confirm the actual item, not merely an Index entry or reference.\nN/A: N/A only when the filing type or activating factual condition is affirmatively outside this check; document absence belongs to this Defect check.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nThe main paper-book Index, which lists every document with page numbers, is not the Filing Memo unless it is headed as a filing index. A list of documents inside an Appendix or Application is not the Filing Memo.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Filing Memo, and every compared value used in the decision.",
+      "ai_note": "SCOPE\nApply to: General/Global.\n\nTEST\n1. Apply every element stated in the Requirement.\n2. Test (a) a Filing Memo or Filing Index (b) for this matter.\n\nEVIDENCE\nPrimary documents: Filing Memo.\nThis is the presence-owner check: a complete manifest proving the required document absent establishes the defect.\nFocus: Filing Memo: memo or filing index of the papers filed A heading such as \"INDEX\", \"FILING INDEX\" or \"MEMO OF FILING\", its table with columns such as \"Sl. No.\", \"Particulars of Documents\" and \"No. of Pages\", and the \"Filed by\" line.\n\nDECISION\nDEFECT: A complete manifest proving the required document absent is Defect. return Defect Found when the page offered as the Filing Memo is fully shown and is plainly another document; quote its heading.\nCOMPLIANT: Return Compliant when a shown page is a Filing Memo or Filing Index for this matter; quote its filing-table and Filed by details. Confirm the actual item, not merely an Index entry or reference.\nN/A: N/A only when the filing type or activating factual condition is affirmatively outside this check; document absence belongs to this Defect check.\nNEED REVIEW: Inspect all available material and retrieve the complete evidence scope declared above before using Need Review. If a complete manifest or complete relevant document shows that a required document, paragraph, page, field, signature, date, certificate, translation or other element is absent, return Defect, not Need Review. Use Need Review only when the item may exist in the filing but the exact decisive page or region cannot be retrieved, the rendered evidence remains genuinely unreadable after visual inspection, or material controlling evidence conflicts. Identify the exact evidence, page or region attempted and why the uncertainty prevents Defect, Compliant or N/A. A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review.\n\nGUARDRAILS\nAssess purpose and contents, not an exact heading. A page headed INDEX that identifies this matter, inventories the papers/copies/court fees being filed and carries a Filed by endorsement is a Filing Index. Distinguish it from the main paper-book Index by its contents. A heading alone cannot establish or disprove presence. A list of documents inside an Appendix or Application is not the Filing Memo.\n\nRECORD\nRecord the physical filing page, decisive quotation or visual observation from Filing Memo, and every compared value used in the decision.",
       "legal_verification_status": "needs_verification"
     },
     {
@@ -10417,6 +10595,7 @@
     },
     {
       "check_id": "D-332",
+      "evaluation_config": {"version": 1, "modes": ["conditional"]},
       "main_category": "General/Global",
       "special_category": null,
       "defect": "The petition has not been filed within the prescribed period of limitation.",
@@ -12019,6 +12198,8 @@
     },
     {
       "check_id": "D-360",
+      "evaluation_config": {"version": 1, "modes": ["comparison", "conditional"]},
+      "decision_profile": "condonation_application",
       "main_category": "Special Leave Petition (Criminal)",
       "special_category": null,
       "defect": "The petition is filed after the expiry of the prescribed period of ninety days from the date of the impugned order, in a case not involving a sentence of death, and is not accompanied by an application for condonation of delay.",
@@ -12075,6 +12256,24 @@
     },
     {
       "check_id": "D-361",
+      "evaluation_config": {
+        "version": 2,
+        "modes": [
+          "comparison",
+          "conditional"
+        ],
+        "require_complete_scope": true,
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "independently_calculated_delay", "source_document": "Impugned Order", "field": "calculated_delay_days", "required": true},
+            {"id": "cod_stated_delay", "source_document": "Application for Condonation of Delay", "field": "stated_delay_days", "required": true}
+          ],
+          "normalization": "integer",
+          "operator": "equals"
+        }
+      },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Civil Appeal, Criminal Appeal, Review Petition (Civil), Review Petition (Criminal), Arbitration Petition, Contempt Petition (Civil), Contempt Petition (Criminal)",
       "special_category": null,
       "defect": "The number of days of  delay stated in the Application for Condonation of Delay does not match the delay independently calculated from the relevant date  up to the Scrutiny Date.",
@@ -12144,6 +12343,21 @@
     },
     {
       "check_id": "D-362",
+      "evaluation_config": {
+        "version": 2,
+        "modes": ["comparison", "conditional"],
+        "require_complete_scope": true,
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "independently_calculated_delay", "source_document": "Impugned Order", "field": "calculated_delay_days", "required": true},
+            {"id": "office_report_delay", "source_document": "Office Report on Limitation", "field": "recorded_delay_days", "required": true}
+          ],
+          "normalization": "integer",
+          "operator": "equals"
+        }
+      },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Civil Appeal, Criminal Appeal, Review Petition (Civil), Review Petition (Criminal), Arbitration Petition, Contempt Petition (Civil), Contempt Petition (Criminal)",
       "special_category": null,
       "defect": "The delay recorded in the Office Report on Limitation does not match the delay independently calculated from the relevant date up to the Scrutiny Date.",
@@ -12157,15 +12371,7 @@
         "Application for Condonation of Delay: the number of days of delay stated in it",
         "The Scrutiny Date is the actual date on which scrutiny is run, fetched dynamically on every run; it is not a date shown in any document."
       ],
-      "inspect_parts": [
-        "Listing Proforma",
-        "Synopsis",
-        "List of Dates and Events",
-        "Main Petition",
-        "Annexures",
-        "Impugned Order",
-        "Office Report on Limitation"
-      ],
+      "inspect_parts": ["Listing Proforma", "Synopsis", "List of Dates and Events", "Main Petition", "Annexures", "Impugned Order", "Office Report on Limitation"],
       "dependency_parts": [
         "Office Report on Limitation"
       ],
@@ -12213,6 +12419,31 @@
     },
     {
       "check_id": "D-363",
+      "evaluation_config": {
+        "version": 2,
+        "modes": [
+          "comparison",
+          "conditional"
+        ],
+        "require_complete_scope": true,
+        "comparison": {
+          "minimum_grounded_values": 2,
+          "require_distinct_sources": true,
+          "operands": [
+            {"id": "office_report_delay", "source_document": "Office Report on Limitation", "field": "recorded_delay_days", "required": true},
+            {"id": "cod_stated_delay", "source_document": "Application for Condonation of Delay", "field": "stated_delay_days", "required": true}
+          ],
+          "normalization": "integer",
+          "operator": "equals"
+        },
+        "conditional": {
+          "required_documents": [
+            "Office Report on Limitation",
+            "Application for Condonation of Delay"
+          ],
+          "on_missing": "not_applicable"
+        }
+      },
       "main_category": "Special Leave Petition (Civil), Special Leave Petition (Criminal), Review Petition (Civil), Review Petition (Criminal), Contempt Petition (Civil), Contempt Petition (Criminal), Arbitration Petition, Civil Appeal, Criminal Appeal",
       "special_category": null,
       "defect": "The delay recorded in the Office Report on Limitation does not match the number of days of delay stated in the Application for Condonation of Delay.",
@@ -12357,6 +12588,8 @@
     },
     {
       "check_id": "D-365",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "volume_cover_requirement",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "A separate cover page has not been placed at the beginning of each volume in case the matter consists of more than one volume.",
@@ -12370,6 +12603,7 @@
         "5. Do not treat an ordinary separator sheet, volume label or Index as a substitute for a cover page.",
         "The relevant evidence must relate to the present Supreme Court filing and not a cover page reproduced from the record of the courts below."
       ],
+      "context_parts": ["Index"],
       "inspect_parts": [
         "Cover Page"
       ],
@@ -12428,6 +12662,8 @@
     },
     {
       "check_id": "D-366",
+      "evaluation_config": {"version": 1, "modes": ["visual", "conditional"]},
+      "decision_profile": "volume_cover_requirement",
       "main_category": "General/Global",
       "special_category": null,
       "defect": "A separate Index of each volume has not been placed after the cover page of the respective volume. In the first volume, the separate Index of Volume I has not been placed after the Master/Common Index.",
@@ -12450,6 +12686,7 @@
         "- Subsequent volumes are not required to contain the Master/Common Index.",
         "The relevant Index must pertain to the present Supreme Court filing and not an Index reproduced from the records of the courts below."
       ],
+      "context_parts": ["Cover Page"],
       "inspect_parts": [
         "Index"
       ],

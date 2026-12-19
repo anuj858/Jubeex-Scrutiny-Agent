@@ -26,6 +26,241 @@ CASE_TYPES_FILENAME = "sci_case_types.v1.json"
 
 DEFAULT_ENABLED_DEFECTS: tuple[str, ...] = ()
 
+EVALUATION_MODES = frozenset({"standard", "comparison", "visual", "conditional"})
+COMPARISON_NORMALIZATIONS = frozenset(
+    {
+        "normalized_text",
+        "legal_date",
+        "integer",
+        "case_number",
+        "party_name",
+        "page_number",
+        "document_sequence",
+    }
+)
+COMPARISON_OPERATORS = frozenset(
+    {
+        "equals",
+        "all_equal",
+        "same_or_after",
+        "same_or_before",
+        "running_sequence",
+        "chronological_order",
+        "matches_filing",
+    }
+)
+COMPARISON_OUTCOMES = frozenset(
+    {"defect_found", "compliant", "not_applicable", "needs_review"}
+)
+DECISION_PROFILES = frozenset(
+    {
+        "office_report_delay",
+        "petitioner_in_person_memo",
+        "affidavit_particulars",
+        "paper_book_sequence",
+        "certified_copy_endorsement",
+        "volume_cover_requirement",
+        "petitioner_in_person_representation",
+        "condonation_application",
+        "surrender_exemption",
+        "official_translation_exemption",
+        "government_service_address",
+        "memo_side_representation",
+        "vakalatnama_execution",
+        "authority_gated_document_requirement",
+    }
+)
+
+
+def default_evaluation_config() -> dict[str, Any]:
+    """Safe, non-restrictive evaluation policy for an ordinary defect."""
+    return {
+        "version": 1,
+        "modes": [],
+        "require_complete_scope": False,
+        "comparison": {
+            "minimum_grounded_values": 2,
+            "require_distinct_sources": True,
+            "operands": [],
+            "normalization": "normalized_text",
+            "operator": "equals",
+            "outcomes": {
+                "on_missing": "needs_review",
+                "on_pass": "compliant",
+                "on_fail": "defect_found",
+            },
+        },
+        "visual": {"require_rendered_pages": True},
+        "conditional": {
+            "required_documents": [],
+            "on_missing": "needs_review",
+        },
+    }
+
+
+def _strict_bool(value: object, *, field: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value in (0, 1):
+        return bool(value)
+    raise ValueError(f"{field} must be a boolean")
+
+
+def _comparison_operands(value: object) -> list[dict[str, Any]]:
+    if value in (None, []):
+        return []
+    if not isinstance(value, list):
+        raise TypeError("evaluation_config.comparison.operands must be a list")
+    normalized: list[dict[str, Any]] = []
+    ids: set[str] = set()
+    for index, raw in enumerate(value):
+        if not isinstance(raw, dict):
+            raise TypeError(f"comparison operand {index + 1} must be an object")
+        operand_id = str(raw.get("id") or "").strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", operand_id):
+            raise ValueError(f"comparison operand {index + 1} id must be snake_case")
+        if operand_id in ids:
+            raise ValueError(f"duplicate comparison operand id: {operand_id}")
+        ids.add(operand_id)
+        source_document = str(raw.get("source_document") or "").strip()
+        field_name = str(raw.get("field") or "").strip().lower()
+        if not source_document:
+            raise ValueError(
+                f"comparison operand {operand_id} requires source_document"
+            )
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,79}", field_name):
+            raise ValueError(
+                f"comparison operand {operand_id} field must be snake_case"
+            )
+        normalized.append(
+            {
+                "id": operand_id,
+                "source_document": source_document,
+                "field": field_name,
+                "required": _strict_bool(
+                    raw.get("required", True),
+                    field=f"comparison operand {operand_id}.required",
+                ),
+            }
+        )
+    if normalized and len(normalized) < 2:
+        raise ValueError("comparison operands must contain at least two entries")
+    return normalized
+
+
+def _comparison_outcomes(value: object) -> dict[str, str]:
+    defaults = {
+        "on_missing": "needs_review",
+        "on_pass": "compliant",
+        "on_fail": "defect_found",
+    }
+    if value in (None, {}):
+        return defaults
+    if not isinstance(value, dict):
+        raise TypeError("evaluation_config.comparison.outcomes must be an object")
+    result: dict[str, str] = {}
+    for key, default in defaults.items():
+        outcome = str(value.get(key) or default).strip().lower()
+        if outcome not in COMPARISON_OUTCOMES:
+            raise ValueError(f"comparison.outcomes.{key} is not a valid status")
+        result[key] = outcome
+    if result["on_missing"] != "needs_review":
+        raise ValueError("comparison.outcomes.on_missing must be needs_review")
+    return result
+
+
+def normalize_evaluation_config(value: object) -> dict[str, Any]:
+    """Validate the Hub-owned policy without inferring modes from defect ids."""
+    if value is None or value == {}:
+        return default_evaluation_config()
+    if not isinstance(value, dict):
+        raise TypeError("evaluation_config must be an object")
+    raw_modes = value.get("modes") or []
+    if not isinstance(raw_modes, list):
+        raise TypeError("evaluation_config.modes must be a list")
+    modes: list[str] = []
+    for raw in raw_modes:
+        mode = str(raw).strip().lower()
+        if mode not in EVALUATION_MODES:
+            raise ValueError(
+                "evaluation_config supports only standard, comparison, visual and conditional"
+            )
+        if mode not in modes:
+            modes.append(mode)
+    comparison = value.get("comparison") or {}
+    visual = value.get("visual") or {}
+    conditional = value.get("conditional") or {}
+    if (
+        not isinstance(comparison, dict)
+        or not isinstance(visual, dict)
+        or not isinstance(conditional, dict)
+    ):
+        raise TypeError("evaluation_config mode settings must be objects")
+    required_documents_raw = conditional.get("required_documents") or []
+    if not isinstance(required_documents_raw, list):
+        raise TypeError("conditional.required_documents must be a list")
+    required_documents = list(
+        dict.fromkeys(
+            str(item).strip() for item in required_documents_raw if str(item).strip()
+        )
+    )
+    on_missing = str(conditional.get("on_missing") or "needs_review").strip().lower()
+    if on_missing not in {"needs_review", "not_applicable"}:
+        raise ValueError(
+            "conditional.on_missing must be needs_review or not_applicable"
+        )
+    try:
+        minimum = int(comparison.get("minimum_grounded_values", 2))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("minimum_grounded_values must be an integer") from exc
+    if not 2 <= minimum <= 6:
+        raise ValueError("minimum_grounded_values must be between 2 and 6")
+    operands = _comparison_operands(comparison.get("operands"))
+    normalization = (
+        str(comparison.get("normalization") or "normalized_text").strip().lower()
+    )
+    if normalization not in COMPARISON_NORMALIZATIONS:
+        raise ValueError(
+            "comparison.normalization must be one of: "
+            + ", ".join(sorted(COMPARISON_NORMALIZATIONS))
+        )
+    operator = str(comparison.get("operator") or "equals").strip().lower()
+    if operator not in COMPARISON_OPERATORS:
+        raise ValueError(
+            "comparison.operator must be one of: "
+            + ", ".join(sorted(COMPARISON_OPERATORS))
+        )
+    return {
+        "version": 2 if operands else 1,
+        "modes": modes,
+        "require_complete_scope": _strict_bool(
+            value.get("require_complete_scope", False),
+            field="require_complete_scope",
+        ),
+        "comparison": {
+            "minimum_grounded_values": max(minimum, len(operands)),
+            "require_distinct_sources": _strict_bool(
+                comparison.get("require_distinct_sources", True),
+                field="require_distinct_sources",
+            ),
+            "operands": operands,
+            "normalization": normalization,
+            "operator": operator,
+            "outcomes": _comparison_outcomes(comparison.get("outcomes")),
+        },
+        "visual": {
+            "require_rendered_pages": _strict_bool(
+                visual.get("require_rendered_pages", True),
+                field="require_rendered_pages",
+            )
+        },
+        "conditional": {
+            "required_documents": required_documents,
+            "on_missing": on_missing,
+        },
+    }
+
+
 _DRIVE_FILE_MARKER = "/file/d/"
 
 
@@ -322,6 +557,8 @@ class Defect(_Strict):
     ] = "not_required"
     how_to_cure: list[str]
     remediation_config: dict[str, Any] = Field(default_factory=dict)
+    evaluation_config: dict[str, Any] = Field(default_factory=default_evaluation_config)
+    decision_profile: str | None = None
     applicable_rule: str | None = None
     location_source: str
     notes: str | None = None
@@ -359,6 +596,7 @@ class Defect(_Strict):
         "ai_note",
         "requirement_ai",
         "court_code",
+        "decision_profile",
         mode="before",
     )
     @classmethod
@@ -366,6 +604,24 @@ class Defect(_Strict):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("evaluation_config", mode="before")
+    @classmethod
+    def _validated_evaluation_config(cls, value: object) -> dict[str, Any]:
+        return normalize_evaluation_config(value)
+
+    @field_validator("decision_profile", mode="after")
+    @classmethod
+    def _validated_decision_profile(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        profile = value.strip().lower()
+        if profile not in DECISION_PROFILES:
+            raise ValueError(
+                "decision_profile must be one of: "
+                + ", ".join(sorted(DECISION_PROFILES))
+            )
+        return profile
 
     @field_validator("main_category", mode="before")
     @classmethod
@@ -400,6 +656,37 @@ class Defect(_Strict):
     @property
     def title(self) -> str:
         return self.defect
+
+
+def normalize_check_id(value: object) -> str:
+    """Canonical catalogue code.
+
+    ``D- 12``, ``d-12``, and ``D-012`` all become ``D-12``. Any other id is
+    the trimmed text in uppercase. A blank value becomes an empty string.
+    """
+    raw = value.strip() if isinstance(value, str) else str(value or "").strip()
+    if not raw:
+        return ""
+    match = re.fullmatch(r"D-\s*(\d+)", raw, flags=re.IGNORECASE)
+    if match:
+        return f"D-{int(match.group(1))}"
+    return raw.upper()
+
+
+def normalize_completed_checks(value: object) -> list[str]:
+    """Normalize a request array of check ids. A non-array is rejected."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("completed_checks must be an array")
+    chosen: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        normalized = normalize_check_id(item)
+        if normalized and normalized not in chosen:
+            chosen.append(normalized)
+    return chosen
 
 
 def check_requirement(defect: object) -> str:
@@ -464,8 +751,7 @@ class Catalogue(_Strict):
         seen: dict[str, str] = {}
         for defect in self.defects:
             raw = defect.check_id.strip()
-            match = re.fullmatch(r"D-\s*(\d+)", raw, flags=re.IGNORECASE)
-            normalized = f"D-{int(match.group(1))}" if match else raw.upper()
+            normalized = normalize_check_id(raw)
             prior = seen.get(normalized)
             if prior is not None:
                 raise ValueError(
@@ -699,8 +985,10 @@ def _load_file_catalogue() -> Catalogue:
 
 
 def get_catalogue() -> Catalogue:
-    source = "file" if _use_json_catalogue() else (
-        (os.getenv("SCRUTINY_CATALOGUE_SOURCE") or "db").strip().lower()
+    source = (
+        "file"
+        if _use_json_catalogue()
+        else ((os.getenv("SCRUTINY_CATALOGUE_SOURCE") or "db").strip().lower())
     )
     if _catalogue_cache.value is None or _catalogue_cache.source != source:
         return refresh_catalogue()
@@ -713,6 +1001,14 @@ get_catalogue.cache_clear = _catalogue_cache.clear  # type: ignore[attr-defined]
 def _use_json_catalogue() -> bool:
     """The word local, and only that word, selects the checked-in JSON catalogue."""
     return (os.getenv("CATALOGUE_DATABASE_URL") or "").strip().casefold() == "local"
+
+
+def catalogue_uses_database() -> bool:
+    """True when this process loads defects from Postgres."""
+    if _use_json_catalogue():
+        return False
+    source = (os.getenv("SCRUTINY_CATALOGUE_SOURCE") or "db").strip().lower()
+    return source == "db"
 
 
 def refresh_catalogue() -> Catalogue:
@@ -736,9 +1032,7 @@ def refresh_catalogue() -> Catalogue:
         _catalogue_cache.revision = None
         return catalogue
     if source != "db":
-        raise ValueError(
-            "SCRUTINY_CATALOGUE_SOURCE must be 'db' or 'json'"
-        )
+        raise ValueError("SCRUTINY_CATALOGUE_SOURCE must be 'db' or 'json'")
     from .catalogue_db import fetch_catalogue_revision, load_catalogue_from_db
 
     try:
@@ -1109,6 +1403,7 @@ def defects_for_filing_type(
     filing_type: str | None,
     special_category: str | None = None,
     court: str | None = None,
+    defects: list[Defect] | None = None,
 ) -> list[Defect]:
     from .applicability import defect_applies, derive_applicability
 
@@ -1118,9 +1413,10 @@ def defects_for_filing_type(
     court_code = normalize_court(court) or (
         "sci" if catalogue.schema_version == "db" else ""
     )
+    pool = catalogue.defects if defects is None else defects
 
     selected = []
-    for defect in catalogue.defects:
+    for defect in pool:
         if defect.check_id.upper() not in allowed:
             continue
         if defect.selection_source == "db":

@@ -1316,17 +1316,42 @@ def annexure_label_from_text(text: str) -> str | None:
 def page_starts_application(text: str) -> bool:
     if _looks_like_lower_court_exhibit_list(text):
         return False
+    heading = _heading_window(text, lines=20)
+    # Form-28 petitions contain a numbered declaration saying that a separate
+    # application is being filed.  That sentence describes another document;
+    # it is not the opening of that document.  Keep the declaration inside the
+    # petition unless this page also prints an actual application title.
+    declaration_page = bool(
+        re.search(
+            r"(?mi)^\s*(?:\d+[.)]?\s*)?declaration\s+in\s+terms\s+of\s+rule\b",
+            heading,
+        )
+    )
+    explicit_title = bool(
+        re.search(
+            r"(?mi)^\s*(?:"
+            r"A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|"
+            r"(?:AN\s+)?APPLICATION\b|"
+            r"I\.?\s*A\.?\s*(?:NO\.?\s*)?|"
+            r"INTERLOCUTORY\s+APPLICATION\b|"
+            r"CRL\.?\s*M\.?P\.?\b"
+            r")",
+            heading,
+        )
+    )
+    if declaration_page and not explicit_title:
+        return False
     if _is_sci_application_start(text):
         return True
-    head = "\n".join((text or "").splitlines()[:20])[:2000]
+    head = heading[:2000]
     if re.search(
-        r"(?m)^(?:A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|APPLICATION)\b",
+        r"(?m)^\s*(?:A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|(?:AN\s+)?APPLICATION)\b",
         head,
     ):
         return True
-    if re.search(r"\bcrl\.?\s*m\.?p\.?\b", head, re.I):
+    if re.search(r"(?mi)^\s*crl\.?\s*m\.?p\.?\b", head):
         return True
-    if re.search(r"application seeking exemption", head, re.I):
+    if re.search(r"(?m)^\s*APPLICATION\s+SEEKING\s+EXEMPTION\b", head):
         return True
     return bool(
         _APPLICATION_CAUSE_RE.search(head) and re.search(r"(?m)^APPLICATION\b", head)
@@ -1339,8 +1364,10 @@ def _heading_window(text: str, lines: int = 12) -> str:
 
 
 def _is_sci_application_start(text: str) -> bool:
-    head = _fold(_heading_window(text, lines=20))
-    window = _fold((text or "")[:2000])
+    # Keep line boundaries for title detection. ``_fold`` intentionally
+    # flattens whitespace and would turn an I.A. title into an arbitrary body
+    # occurrence, defeating the page-opening requirement below.
+    head = _heading_window(text, lines=20)
     if not _APPLICATION_CAUSE_RE.search(text[:2000] or ""):
         return False
     # Paper-book covers list pending I.A.s; that is not an application start.
@@ -1360,12 +1387,10 @@ def _is_sci_application_start(text: str) -> bool:
     ):
         return False
     return bool(
-        re.search(r"(?m)^application\b", head)
-        or re.search(r"\bi\.?\s*a\.?\b", head)
-        or "interlocutory application" in head
-        or "crl. mp" in head
-        or "crl mp" in head
-        or "application seeking" in window
+        re.search(r"(?mi)^\s*(?:an\s+)?application\b", head)
+        or re.search(r"(?mi)^\s*i\.?\s*a\.?(?:\s+no\.?)?(?:\s|$)", head)
+        or re.search(r"(?mi)^\s*interlocutory\s+application\b", head)
+        or re.search(r"(?mi)^\s*crl\.?\s*m\.?p\.?\b", head)
     )
 
 
@@ -2063,20 +2088,32 @@ def _strip_landmark_clauses(text: str) -> str:
 def _normalize_part_list(names: list[str] | None) -> list[str]:
     found: list[str] = []
     for raw in names or []:
-        part = normalize_part_name(str(raw or "").strip())
-        if part and part not in found:
-            found.append(part)
+        for part in parts_on_page(str(raw or "").strip()):
+            if part not in found:
+                found.append(part)
     return found
 
 
 def catalogue_inspect_parts(defect: Defect) -> list[str]:
-    """Explicit inspect_parts from the catalogue, if authored."""
-    return _normalize_part_list(getattr(defect, "inspect_parts", None))
+    """Configured inspection targets plus sources of required comparison operands."""
+    comparison = (getattr(defect, "evaluation_config", None) or {}).get("comparison") or {}
+    operands = comparison.get("operands") or []
+    return _normalize_part_list([
+        *(getattr(defect, "inspect_parts", None) or []),
+        *(str(item["source_document"]) for item in operands
+          if isinstance(item, dict) and item.get("source_document") and item.get("required", True)),
+    ])
 
 
 def catalogue_context_parts(defect: Defect) -> list[str]:
     """Explicit context_parts from the catalogue, if authored."""
-    return _normalize_part_list(getattr(defect, "context_parts", None))
+    parts = _normalize_part_list(getattr(defect, "context_parts", None))
+    profile = getattr(defect, "decision_profile", None)
+    if profile == "volume_cover_requirement":
+        parts = _normalize_part_list([*parts, "Index", "Cover Page"])
+    if re.search(r"\bpower[- ]of[- ]attorney\b", check_requirement(defect), re.IGNORECASE):
+        parts = _normalize_part_list([*parts, "PoA/BR"])
+    return parts
 
 
 def catalogue_exclude_parts(defect: Defect) -> list[str] | None:
@@ -2527,7 +2564,13 @@ def allows_index_evidence(defect: Defect) -> bool:
 
 def chunks_cover_part(chunks: list[dict[str, Any]], part: str) -> bool:
     pages = [c for c in chunks if c.get("chunk_kind") != "summary"]
-    return any(_part_match(c, [part]) for c in pages)
+    # A combined catalogue label and the same label on a filing page must
+    # resolve to the same components. Require every component for presence;
+    # retrieval, by contrast, may select a page containing either component.
+    required = parts_on_page(part)
+    return bool(required) and all(
+        any(_part_match(c, [component]) for c in pages) for component in required
+    )
 
 
 def missing_required_parts(defect: Defect, chunks: list[dict[str, Any]]) -> list[str]:
@@ -2715,7 +2758,7 @@ def _part_match(chunk: dict[str, Any], preferred: list[str]) -> bool:
     names = parts_on_page(chunk.get("document_part"))
     if not names or not preferred:
         return False
-    preferred_l = [p.lower() for p in preferred]
+    preferred_l = [name.lower() for p in preferred for name in parts_on_page(p)]
     return any(
         name.lower() == needle
         or needle in name.lower()

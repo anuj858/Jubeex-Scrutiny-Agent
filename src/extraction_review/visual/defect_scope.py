@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..document_parts import family_split_name, parts_on_page
-from ..scrutiny.rules import Defect
+from ..scrutiny.rules import Defect, check_requirement
+from ..scrutiny.source_inventories import application_annexure_scope
 from .pages import (
     PageSource,
     _selected_for_document,
@@ -79,6 +80,7 @@ class DefectImagePage:
     file_id: str | None = None
     file_url: str | None = None
     text: str = ""
+    inspection_features: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -111,7 +113,10 @@ def _needs_page_date(text: str) -> bool:
             window = words[max(0, index - 8) : index + 9]
             if any(item in _DATE_ROLE_WORDS for item in window):
                 return True
-            if any(item in {"state", "states", "stated"} for item in words[max(0, index - 3) : index]):
+            if any(
+                item in {"state", "states", "stated"}
+                for item in words[max(0, index - 3) : index]
+            ):
                 return True
     return False
 
@@ -124,7 +129,24 @@ def defect_needs_ink(defect: Defect) -> bool:
     Generic Need Review boilerplate is intentionally excluded because only the
     defect title and requirement are examined here.
     """
-    text = _LANDMARK_RE.sub(" ", f"{defect.defect or ''}\n{defect.requirement or ''}")
+    config = getattr(defect, "evaluation_config", None)
+    modes = (
+        {str(mode).strip().lower() for mode in (config or {}).get("modes") or []}
+        if isinstance(config, dict)
+        else set()
+    )
+    if "visual" in modes:
+        return True
+    if "standard" in modes:
+        return False
+    sections = re.findall(
+        r"(?ms)^(TEST|EVIDENCE|GUARDRAILS)\s*$\n(.*?)(?=^[A-Z][A-Z ]+\s*$\n|\Z)",
+        str(defect.ai_note or ""),
+    )
+    substantive = " ".join(body for _name, body in sections)
+    text = _LANDMARK_RE.sub(
+        " ", f"{defect.defect or ''}\n{defect.requirement or ''}\n{substantive}"
+    )
     return bool(
         _INK_RE.search(text) or _RENDERED_PAGE_RE.search(text) or _needs_page_date(text)
     )
@@ -195,6 +217,8 @@ def _with_file(
         document_type=page.document_type,
         file_id=file_id or page.file_id,
         file_url=file_url or page.file_url,
+        text=page.text,
+        inspection_features=page.inspection_features,
     )
 
 
@@ -204,7 +228,9 @@ def visual_targets_for_plans(plans: Sequence[DefectImagePlan]) -> list[Any]:
 
     by_page: dict[int, VisualPageTarget] = {}
     for plan in plans:
-        for page in plan.pages:
+        # Four images is a request size, not a limit on total evidence.
+        # The detector already batches and bounds concurrent render requests.
+        for page in (*plan.pages, *plan.leftover_pages):
             current = by_page.get(page.page)
             if current is None:
                 by_page[page.page] = VisualPageTarget(
@@ -215,10 +241,14 @@ def visual_targets_for_plans(plans: Sequence[DefectImagePlan]) -> list[Any]:
                     file_url=page.file_url,
                     file_id=page.file_id,
                     markdown=page.text,
+                    inspection_features=list(page.inspection_features),
                 )
                 continue
             if page.document_type and page.document_type not in current.document_types:
                 current.document_types.append(page.document_type)
+            current.inspection_features = list(
+                dict.fromkeys([*current.inspection_features, *page.inspection_features])
+            )
     return [by_page[number] for number in sorted(by_page)]
 
 
@@ -233,7 +263,18 @@ def plan_defect_images(
     for defect in defects:
         if not defect_needs_ink(defect):
             continue
-        plans.append(_plan_one(defect, pages, markdown))
+        owned = application_annexure_scope(defect, layout)
+        scoped = (
+            pages
+            if owned is None
+            else [
+                p
+                for p in pages
+                if p.page in owned
+                or not any(name.startswith("Annexure") for name in p.document_parts)
+            ]
+        )
+        plans.append(_plan_one(defect, scoped, markdown))
     return plans
 
 
@@ -244,28 +285,53 @@ def _plan_one(
 ) -> DefectImagePlan:
     chosen: list[tuple[int, DefectImagePage]] = []
     seen: set[int] = set()
-    for name in defect.inspect_parts or []:
+    parts = list(defect.inspect_parts or [])
+    wording = check_requirement(defect).casefold()
+    if re.search(r"re[ -]?filing", wording) and "fresh affidavit" in wording:
+        parts.extend(defect.context_parts or [])
+    for name in dict.fromkeys(parts):
         label = str(name).strip()
         if not label:
             continue
         selector = selector_for_document(label)
         for group in _groups_for_part(label, sources):
-            picked = _selected_for_document(
-                group, selector=selector, markdown=markdown
+            wording = f"{defect.defect} {defect.requirement}"
+            exhaustive_visual = bool(
+                re.search(
+                    r"\b(?:legib\w*|readab\w*|pagination|paginated|page numbers?|margins?|paper size|font size|spacing)\b",
+                    wording,
+                    re.IGNORECASE,
+                )
+            ) or all(
+                word in check_requirement(defect).casefold()
+                for word in ("affidavit", "blank", "body")
+            )
+            picked = (
+                [(source, 100) for source in group]
+                if exhaustive_visual
+                else _selected_for_document(group, selector=selector, markdown=markdown)
             )
             for source, priority in picked:
                 if source.page in seen:
                     continue
                 seen.add(source.page)
-                chosen.append(
-                    (priority, _image_page(source, label, markdown))
-                )
+                chosen.append((priority, _image_page(source, label, markdown)))
             # A signature, seal, or execution date is on the closing page.
             # Keep that page even when the selector prefers the first page.
             closing = max(group, key=lambda source: (source.local_page, source.page))
             if closing.page not in seen:
                 seen.add(closing.page)
                 chosen.append((120, _image_page(closing, label, markdown)))
+    features = []
+    wording = check_requirement(defect).casefold()
+    if re.search(r"font\s+size|spacing", wording):
+        features.append("typography")
+    if "blank" in wording and "body" in wording and "affidavit" in wording:
+        features.append("affidavit_blanks")
+    chosen = [
+        (priority, replace(page, inspection_features=tuple(features)))
+        for priority, page in chosen
+    ]
     # The closing page carries the drafting, filing, and execution date.
     # When only four images fit, keep that page ahead of an earlier page.
     chosen.sort(key=lambda item: (-item[0], -item[1].local_page, item[1].page))
@@ -347,18 +413,20 @@ def _markdown_from_layout(
                 token = str(word.get("t") or word.get("text") or "").strip()
                 if token:
                     pieces.append(token)
-        text[global_page] = " ".join(pieces)
+        text[global_page] = str(
+            page.get("markdown") or page.get("text") or " ".join(pieces)
+        )
     return text
 
 
 def _part_matches(catalogue_name: str, labels: tuple[str, ...]) -> bool:
-    wanted = catalogue_name.casefold()
-    family = family_split_name(catalogue_name).casefold()
-    for label in labels:
-        if label.casefold() == wanted:
-            return True
-        if family_split_name(label).casefold() == family:
-            return True
+    for wanted in parts_on_page(catalogue_name):
+        family = family_split_name(wanted).casefold()
+        for label in parts_on_page(labels):
+            if label.casefold() == wanted.casefold():
+                return True
+            if family_split_name(label).casefold() == family:
+                return True
     return False
 
 

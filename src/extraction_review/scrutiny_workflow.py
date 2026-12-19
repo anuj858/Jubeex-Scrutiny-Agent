@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -77,14 +77,16 @@ from .process_file import FILE_DOWNLOAD_TIMEOUT_S, _require_pdf_bytes
 from .remote_download import download_remote_pdf
 from .reranking import rerank_chunks_for_defect
 from .s3_artifacts import STEP_DEFECTS, download_json_object, upload_step_json
-from .split_upload import (
-    PARSE_ARTIFACT_KEY_KEY,
-    PARSE_ARTIFACT_URL_KEY,
-    load_parse_artifact,
-)
+from .scrutiny.annexure_inventory import apply_annexure_mark_policy
+from .scrutiny.comparison_values import apply_court_identity_policy
 from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
+)
+from .scrutiny.page_evidence import (
+    apply_affidavit_blank_policy,
+    apply_page_evidence_policy,
+    filing_index_pages,
 )
 from .scrutiny.prompts import (
     MAX_EVIDENCE_CHARS,
@@ -95,13 +97,21 @@ from .scrutiny.prompts import (
     scrutiny_run_clock,
     stamp_scrutiny_date,
 )
+from .scrutiny.reasoning_quality import (
+    enforce_comparison_inventory,
+    reasoning_repair_reasons,
+    vague_failed_fields,
+)
+from .scrutiny.review_explanations import reconcile_review_explanation
 from .scrutiny.rules import (
     Catalogue,
     Defect,
+    catalogue_uses_database,
     check_id_sort_key,
     check_requirement,
     defects_for_filing_type,
     enabled_defect_ids,
+    normalize_check_id,
     normalize_filing_type,
     normalize_special_category,
     refresh_catalogue,
@@ -113,10 +123,14 @@ from .scrutiny.schema import (
     DefectResponse,
     LlmUsage,
     ScrutinyReport,
+    apply_accuracy_policy,
     apply_affidavit_reference_policy,
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
+    apply_comparison_operand_policy,
+    apply_conclusive_decision_profile_policy,
     apply_conditional_manifest_policy,
+    apply_configured_applicability_policy,
     apply_deterministic_postclassification_policy,
     apply_element_status_contract_policy,
     apply_evidence_capability_policy,
@@ -132,7 +146,6 @@ from .scrutiny.schema import (
     apply_scope_coverage_policy,
     apply_status_policy,
     apply_supported_evidence_policy,
-    apply_undetermined_policy,
     apply_unreviewed_handwriting_policy,
     apply_visual_conflict_policy,
     apply_visual_field_policy,
@@ -143,8 +156,23 @@ from .scrutiny.schema import (
     missing_dependency_parts_in_layout,
     missing_document_finding,
     missing_parts_in_layout,
+    review_confidence_threshold,
     summarize,
     summarize_usage,
+)
+from .scrutiny.source_inventories import (
+    application_annexure_scope,
+    comparison_recheck_batches,
+)
+from .scrutiny.supporting_documents import (
+    apply_application_scope_policy,
+    apply_representation_declaration_policy,
+    apply_supporting_affidavit_policy,
+)
+from .split_upload import (
+    PARSE_ARTIFACT_KEY_KEY,
+    PARSE_ARTIFACT_URL_KEY,
+    load_parse_artifact,
 )
 from .vector_store import (
     VECTOR_SCHEMA_VERSION,
@@ -203,9 +231,17 @@ def _defect_requires_visual_evidence(defect: Defect) -> bool:
     to block otherwise decisive text. Only the rule wording and substantive
     TEST, EVIDENCE and GUARDRAILS sections participate here.
     """
+    evaluation_config = getattr(defect, "evaluation_config", None)
+    if isinstance(evaluation_config, dict):
+        configured_modes = {
+            str(mode).strip().lower() for mode in evaluation_config.get("modes") or []
+        }
+        if "visual" in configured_modes:
+            return True
+        if "standard" in configured_modes:
+            return False
     sections = {
-        name: body
-        for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
+        name: body for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
     }
     substantive_note = " ".join(
         sections.get(name, "") for name in ("TEST", "EVIDENCE", "GUARDRAILS")
@@ -253,6 +289,52 @@ def _visual_evidence_complete(
     )
 
 
+def _visual_evidence_gap_detail(visual_index: dict[str, Any] | None) -> str:
+    """Name the exact uninspected visual target instead of a generic blocker."""
+    if not isinstance(visual_index, dict):
+        return (
+            "No rendered-page evidence was available for the configured visual check."
+        )
+    reviewed = {
+        int(page) for page in visual_index.get("pages") or [] if page is not None
+    }
+    reviewed -= {
+        int(item["page"])
+        for item in visual_index.get("failures") or []
+        if isinstance(item, dict) and item.get("page") is not None
+    }
+    missing: list[str] = []
+    for target in visual_index.get("targets") or []:
+        if not isinstance(target, dict) or target.get("page") is None:
+            continue
+        page = int(target["page"])
+        if page in reviewed:
+            continue
+        names = target.get("document_types") or target.get("document_parts") or []
+        document = ", ".join(str(name) for name in names if str(name).strip())
+        missing.append(f"{document or 'configured document'} page {page}")
+    failures = [
+        str(item.get("error") or item.get("reason") or "").strip()
+        for item in visual_index.get("failures") or []
+        if isinstance(item, dict)
+    ]
+    if missing:
+        suffix = ""
+        failure = next((item for item in failures if item), "")
+        if failure:
+            suffix = f" ({failure})"
+        return (
+            "Rendered-page inspection is missing for "
+            + ", ".join(missing[:5])
+            + suffix
+            + "."
+        )
+    if failures:
+        reason = next((item for item in failures if item), "rendering failed")
+        return f"Rendered-page inspection failed: {reason}."
+    return "The configured rendered-page targets were not completely inspected."
+
+
 @dataclass
 class EvidenceWorkspace:
     """Immutable filing evidence compiled once and shared by every check."""
@@ -279,7 +361,7 @@ class EvidenceWorkspace:
             dict.fromkeys(
                 [
                     *required_parts_for_defect(defect),
-                    *(getattr(defect, "context_parts", None) or []),
+                    *catalogue_context_parts(defect),
                 ]
             )
         )
@@ -362,7 +444,7 @@ class ScrutinyMicrobatcher:
     def _key(defect: Defect, model: str) -> tuple[str, ...]:
         parts = [
             *required_parts_for_defect(defect),
-            *(getattr(defect, "context_parts", None) or []),
+            *catalogue_context_parts(defect),
         ]
         visual = "visual" if _defect_requires_visual_evidence(defect) else "text"
         return (model, visual, *sorted(set(parts), key=str.casefold))
@@ -521,7 +603,10 @@ def require_successful_checks(findings: list[DefectFinding], planned: int) -> No
 
     One model failure stays on that finding and the other findings are
     returned. Every check failing means the model produced nothing to send.
+    Zero planned checks means the request excluded every selected defect.
     """
+    if planned <= 0:
+        return
     usable = sum(not finding.error for finding in findings)
     if usable:
         return
@@ -545,6 +630,8 @@ class ScrutinyEvent(StartEvent):
     version: int | None = None
     # Indian calendar date (YYYY-MM-DD) captured when index or reindex was hit.
     scrutiny_date: str | None = None
+    # Normalized catalogue ids this request left out of the defect select.
+    completed_checks: list[str] = Field(default_factory=list)
 
 
 class Status(Event):
@@ -655,9 +742,7 @@ async def _layout_with_parse_markdown(
         return layout
     key = str(metadata.get(PARSE_ARTIFACT_KEY_KEY) or "").strip()
     url = str(metadata.get(PARSE_ARTIFACT_URL_KEY) or "").strip()
-    payload = (
-        await asyncio.to_thread(download_json_object, key) if key else None
-    )
+    payload = await asyncio.to_thread(download_json_object, key) if key else None
     if payload is None and url:
         try:
             timeout = httpx.Timeout(FILE_DOWNLOAD_TIMEOUT_S)
@@ -675,8 +760,8 @@ async def _layout_with_parse_markdown(
             )
     if not isinstance(payload, dict):
         return layout
-    _slots, _order, pages_by_slot, _jobs, _layouts, _structured = (
-        load_parse_artifact(payload)
+    _slots, _order, pages_by_slot, _jobs, _layouts, _structured = load_parse_artifact(
+        payload
     )
     if not pages_by_slot:
         return layout
@@ -710,11 +795,11 @@ def _sanitize_response(
         )
     response.check_id = defect.check_id
     response = apply_catalogue_gap_policy(response)
-    response = apply_evidence_pages(response, chunks, defect)
+    response = apply_evidence_pages(response, chunks, defect, layout, visual_index)
+    response = apply_affidavit_blank_policy(defect, response, layout, visual_index)
     response = apply_presence_only_policy(defect, response, chunks, layout)
     response = apply_status_policy(response)
     response = apply_review_reason_consistency_policy(response)
-    response = apply_undetermined_policy(defect, response, chunks, layout)
     if enforce_retrieval:
         response = apply_retrieval_policy(defect, response, chunks, layout)
     response = apply_reviewed_document_policy(defect, response, chunks)
@@ -742,7 +827,9 @@ def _retrieval_evidence_complete(
     strategy = retrieval_plan_for_defect(defect).strategy
 
     reviewed = {int(chunk["page"]) for chunk in chunks if chunk.get("page") is not None}
-    for part in required_parts_for_defect(defect):
+    for part in dict.fromkeys(
+        [*required_parts_for_defect(defect), *catalogue_context_parts(defect)]
+    ):
         part_pages = [
             page_number
             for page_number, page in sorted(layout.items())
@@ -862,7 +949,12 @@ def _aggregate_complete_batch_responses(
 
 def _complete_batch_outcomes_conflict(responses: list[DefectResponse]) -> bool:
     """True when page-preserving batches need a combined-evidence decision."""
-    return len({item.status for item in responses}) > 1
+    # Every batch can be individually undecidable when the operands/alternative
+    # documents fall into different batches. Reconcile those too.
+    return len(responses) > 1 and (
+        len({item.status for item in responses}) > 1
+        or any(item.status in {"needs_review", "defect_found"} for item in responses)
+    )
 
 
 def _complete_batch_adjudication_prompt(
@@ -960,18 +1052,38 @@ def _visual_index_for_defect(
     if not required:
         return dict(visual_index)
 
+    planned_pages = (visual_index.get("check_target_pages") or {}).get(defect.check_id)
     targets: list[dict[str, Any]] = []
     for target in visual_index.get("targets") or []:
         if not isinstance(target, dict):
             continue
         names = target.get("document_types") or target.get("document_parts") or []
         probe = {"document_part": names, "chunk_kind": "page"}
-        if any(chunks_cover_part([probe], part) for part in required):
+        if (
+            int(target.get("page") or -1) in planned_pages
+            if planned_pages is not None
+            else any(chunks_cover_part([probe], part) for part in required)
+        ):
             targets.append(target)
+    if planned_pages is not None:
+        known_targets = {
+            int(target["page"]) for target in targets if target.get("page") is not None
+        }
+        targets.extend(
+            {"page": int(page), "document_types": required}
+            for page in planned_pages
+            if int(page) not in known_targets
+        )
     target_pages = {
         int(target["page"]) for target in targets if target.get("page") is not None
     }
     filtered = dict(visual_index)
+    if planned_pages is not None:
+        filtered["incomplete_check_ids"] = [
+            code
+            for code in visual_index.get("incomplete_check_ids") or []
+            if code != defect.check_id
+        ]
     filtered["targets"] = targets
     filtered["pages"] = [
         int(page)
@@ -986,6 +1098,11 @@ def _visual_index_for_defect(
     filtered["field_assessments"] = [
         item
         for item in visual_index.get("field_assessments") or []
+        if isinstance(item, dict) and int(item.get("page") or -1) in target_pages
+    ]
+    filtered["quality_assessments"] = [
+        item
+        for item in visual_index.get("quality_assessments") or []
         if isinstance(item, dict) and int(item.get("page") or -1) in target_pages
     ]
     filtered["failures"] = [
@@ -1021,9 +1138,7 @@ def _complete_layout_chunks_for_defect(
             ][:1]
             return summary + complete
     required = required_parts_for_defect(defect)
-    evidence_parts = list(
-        dict.fromkeys([*required, *(getattr(defect, "context_parts", None) or [])])
-    )
+    evidence_parts = list(dict.fromkeys([*required, *catalogue_context_parts(defect)]))
     if not evidence_parts:
         return chunks
 
@@ -1100,6 +1215,7 @@ class _PreparedDefectEvaluation:
     workspace_id: str | None = None
     index_generation: str | None = None
     use_pinecone: bool = False
+    reasoning_rechecked: bool = False
 
 
 def _prepare_defect_evaluation(
@@ -1122,10 +1238,59 @@ def _prepare_defect_evaluation(
     use_pinecone: bool = False,
     vision_note: str | None = None,
 ) -> DefectFinding | _PreparedDefectEvaluation:
+    owned = application_annexure_scope(defect, layout)
+    if owned is not None and layout:
+        # Ownership changes only this check's evidence view, never stored
+        # split labels or the shared manifest used by other checks.
+        layout = {
+            n: p
+            for n, p in layout.items()
+            if n in owned
+            or not any(
+                name.startswith("Annexure")
+                for name in parts_on_page(p.get("document_part"))
+            )
+        }
+        chunks = [c for c in chunks if c.get("page") is None or c.get("page") in layout]
+        if isinstance(visual_index, dict):
+            visual_index = dict(visual_index)
+            if defect.check_id in (visual_index.get("check_target_pages") or {}):
+                plans = dict(visual_index["check_target_pages"])
+                plans[defect.check_id] = [
+                    n for n in plans[defect.check_id] if int(n) in layout
+                ]
+                visual_index["check_target_pages"] = plans
+        if not owned:
+            defect = defect.model_copy(
+                update={
+                    key: [
+                        name
+                        for name in getattr(defect, key)
+                        if not name.startswith("Annexure")
+                    ]
+                    for key in ("inspect_parts", "context_parts", "dependency_parts")
+                }
+            )
+        evidence_workspace = EvidenceWorkspace.from_layout(layout)
     # Legal-source fields are catalogue-governance metadata.  They must not
     # short-circuit retrieval or replace the filing outcome.  The operational
     # requirement, applicability, manifest and filing evidence determine the
     # result; source verification can be audited separately.
+    # A genuine filing inventory may have been classified as an Index or an
+    # Application. Make content-proven candidates available to this check
+    # without altering the stored split labels or the shared filing layout.
+    candidates = filing_index_pages(defect, layout, require_matter_match=False)
+    if candidates and layout:
+        layout = dict(layout)
+        for number in candidates:
+            page = dict(layout[number])
+            page["document_part"] = list(
+                dict.fromkeys(
+                    [*parts_on_page(page.get("document_part")), "Filing Memo"]
+                )
+            )
+            layout[number] = page
+        evidence_workspace = EvidenceWorkspace.from_layout(layout)
     presence_missing = missing_parts_in_layout(defect, layout)
     dependency_missing = missing_dependency_parts_in_layout(defect, layout)
     required_now = required_parts_for_defect(defect)
@@ -1208,7 +1373,9 @@ def _prepare_defect_evaluation(
         visual_required
         and _visual_evidence_complete(defect.check_id, check_visual_index)
     )
-    document_found = bool(chunks) and not missing_required_parts(defect, chunks)
+    document_found = any(
+        c.get("chunk_kind") != "summary" and c.get("page") is not None for c in chunks
+    )
     prompt_truncated = _prompt_evidence_truncated(chunks)
     scope_complete = (
         _retrieval_evidence_complete(defect, chunks, layout) and not prompt_truncated
@@ -1236,6 +1403,19 @@ def _prepare_defect_evaluation(
         visual_index=check_visual_index,
         layout=layout,
         vision_note=vision_note,
+    )
+    submitted_pages = sorted(
+        {
+            int(chunk["page"])
+            for chunk in chunks
+            if chunk.get("page") is not None and chunk.get("excerpt_id")
+        }
+    )
+    coverage = coverage.model_copy(
+        update={
+            "pages_retrieved": pages,
+            "text_pages_evaluated": submitted_pages,
+        }
     )
     return _PreparedDefectEvaluation(
         defect=defect,
@@ -1334,14 +1514,18 @@ async def _finalize_defect_evaluation(
         response = _sanitize_response(
             defect, followup.response, chunks, check_visual_index, layout
         )
-        follow_complete = _retrieval_evidence_complete(defect, chunks, layout)
+        follow_truncated = _prompt_evidence_truncated(chunks)
+        follow_complete = (
+            _retrieval_evidence_complete(defect, chunks, layout)
+            and not follow_truncated
+        )
         # Same scope rule as the first call. One or two extra chunks of the
         # right document can support a grounded defect. They do not make the
         # inspection complete, so they cannot publish compliant.
         response = apply_scope_coverage_policy(
             response,
             scope_complete=follow_complete,
-            prompt_truncated=False,
+            prompt_truncated=follow_truncated,
         )
         pages = sorted({c["page"] for c in chunks if c.get("page") is not None})
         added_pages = sorted(
@@ -1351,11 +1535,21 @@ async def _finalize_defect_evaluation(
             update={
                 "chunks_reviewed": len(chunks),
                 "pages_reviewed": pages,
-                "document_found": bool(chunks)
-                and not missing_required_parts(defect, chunks),
+                "document_found": any(
+                    c.get("chunk_kind") != "summary" and c.get("page") is not None
+                    for c in chunks
+                ),
                 "required_scope_found": follow_complete,
                 "scope_complete": follow_complete,
-                "prompt_truncated": False,
+                "prompt_truncated": follow_truncated,
+                "pages_retrieved": pages,
+                "text_pages_evaluated": sorted(
+                    {
+                        int(chunk["page"])
+                        for chunk in chunks
+                        if chunk.get("page") is not None and chunk.get("excerpt_id")
+                    }
+                ),
                 "evidence_complete": follow_complete,
                 "context_followup": True,
                 "context_followup_action": followup.action,
@@ -1370,7 +1564,7 @@ async def _finalize_defect_evaluation(
     # the required document parts.  Genuine unreadable/contradictory evidence
     # remains unresolved; missing semantic excerpts do not.
     if (
-        not followed_up
+        (not followed_up or coverage.prompt_truncated)
         and response.status == "needs_review"
         and response.gap
         in {
@@ -1378,6 +1572,7 @@ async def _finalize_defect_evaluation(
             "element_page_not_in_excerpts",
             "unreadable",
             "ambiguous",
+            "low_confidence",
         }
         and layout
     ):
@@ -1399,7 +1594,9 @@ async def _finalize_defect_evaluation(
             for chunk in complete_chunks
             if chunk.get("chunk_kind") != "summary"
         }
-        if complete_signature and complete_signature != original_signature:
+        if complete_signature and (
+            complete_signature != original_signature or coverage.prompt_truncated
+        ):
             retry_usage = LlmUsage()
             retry_responses: list[DefectResponse] = []
             complete_batches = _complete_evidence_batches(complete_chunks)
@@ -1497,20 +1694,18 @@ async def _finalize_defect_evaluation(
                 update={
                     "chunks_reviewed": len(chunks),
                     "pages_reviewed": pages,
-                    "document_found": bool(chunks)
-                    and not missing_required_parts(defect, chunks),
+                    "document_found": any(
+                        c.get("chunk_kind") != "summary" and c.get("page") is not None
+                        for c in chunks
+                    ),
                     "required_scope_found": retry_complete,
                     "scope_complete": retry_complete,
                     "prompt_truncated": retry_truncated,
+                    "pages_retrieved": pages,
+                    "text_pages_evaluated": pages,
                     "evidence_complete": retry_complete,
                 }
             )
-
-    if response.status != "needs_review" or response.gap not in {
-        "part_not_in_excerpts",
-        "element_page_not_in_excerpts",
-    }:
-        coverage = coverage.model_copy(update={"required_scope_found": True})
 
     response = apply_deterministic_postclassification_policy(
         defect,
@@ -1531,22 +1726,261 @@ async def _finalize_defect_evaluation(
         layout,
         scope_complete=coverage.scope_complete,
     )
+    response = apply_application_scope_policy(
+        defect, response, layout, scope_complete=coverage.scope_complete
+    )
+    response = apply_representation_declaration_policy(
+        defect,
+        response,
+        layout,
+        check_visual_index,
+        scope_complete=coverage.scope_complete,
+    )
+    response = apply_court_identity_policy(
+        defect, response, scope_complete=coverage.scope_complete
+    )
+    response = apply_supporting_affidavit_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
+    # Affirmative alternatives and applicability must be resolved before
+    # comparison operands and completeness guards. Otherwise an intentionally
+    # absent optional document is published as a missing-value review instead
+    # of the Hub-configured N/A outcome.
+    response = apply_conclusive_decision_profile_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=coverage.scope_complete,
+    )
+    response = apply_configured_applicability_policy(defect, response, layout)
     response = apply_conditional_manifest_policy(defect, response, layout)
+    response = apply_comparison_operand_policy(defect, response, layout, chunks)
+    visual_gap_detail = (
+        _visual_evidence_gap_detail(check_visual_index)
+        if coverage.visual_required and not coverage.visual_complete
+        else ""
+    )
     response = apply_element_status_contract_policy(
         response,
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,
+        visual_gap_detail=visual_gap_detail,
+    )
+    response = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        chunks,
+        scope_complete=coverage.scope_complete,
+        visual_required=coverage.visual_required,
+        visual_complete=coverage.visual_complete,
+        visual_gap_detail=visual_gap_detail,
     )
     # A context follow-up is one extra chunk, not the complete-document retry.
-    # The contract turns a leftover retrieval gap into not_determined only
-    # after that retry has called the model. Otherwise the answer stays in
-    # review, including when the first call already saw every saved page.
+    # A leftover retrieval gap stays visible as needs_review after the complete
+    # document retry. No selected check may disappear into a private outcome.
     response = apply_final_evidence_contract_policy(
         response,
         complete_document_retried=complete_document_retried,
     )
 
+    response = apply_page_evidence_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
+    response = apply_annexure_mark_policy(
+        defect, response, layout, chunks, check_visual_index
+    )
+    repair_reasons = reasoning_repair_reasons(response, defect)
+    comparison_batches = (
+        comparison_recheck_batches(defect, chunks, layout, MAX_EVIDENCE_CHARS)
+        if repair_reasons and not prepared.reasoning_rechecked
+        else []
+    )
+    if (
+        repair_reasons
+        and not prepared.reasoning_rechecked
+        and coverage.scope_complete
+        and (comparison_batches or not _prompt_evidence_truncated(chunks))
+        and (not coverage.visual_required or coverage.visual_complete)
+    ):
+
+        async def recheck_comparison_batch(item):
+            expected_items, batch = item
+            if comparison_batches:
+                # The full first pass read the documents. This second pass
+                # supplies related pages, not every page of those documents.
+                batch = [dict(c) for c in batch]
+                for source in batch:
+                    source.pop("complete_part_retry", None)
+            batch_visual = check_visual_index
+            if comparison_batches and isinstance(check_visual_index, dict):
+                batch_visual = dict(check_visual_index)
+                batch_pages = {
+                    int(c["page"]) for c in batch if c.get("page") is not None
+                }
+                batch_visual["pages"] = [
+                    p
+                    for p in check_visual_index.get("pages", [])
+                    if int(p) in batch_pages
+                ]
+                for key in (
+                    "targets",
+                    "marks",
+                    "field_assessments",
+                    "quality_assessments",
+                    "failures",
+                ):
+                    batch_visual[key] = [
+                        item
+                        for item in check_visual_index.get(key, [])
+                        if isinstance(item, dict)
+                        and item.get("page") is not None
+                        and int(item["page"]) in batch_pages
+                    ]
+            repair_prompt = build_defect_prompt(
+                defect,
+                catalogue=catalogue,
+                record=slice_record_for_defect(record, defect),
+                chunks=batch,
+                layout=layout,
+                visual_index=batch_visual,
+                vision_note=vision_note,
+            )
+            repair_prompt += (
+                "\n\nQUALITY RECHECK: Re-evaluate this one check from the supplied filing evidence.\n"
+                + "\n".join(repair_reasons)
+                + "\nName the actual affected party/executant or exact missing provision in each failed "
+                "element.detail. Quote the passage showing the problem. For an address, inspect "
+                "continuations on the next page before calling it absent. Do not demand literal "
+                "wording when the declaration has the required meaning. Do not change a result "
+                "merely to make it different; preserve genuinely established defects and genuine "
+                "uncertainty. Do not use Needs Review to avoid deciding readable evidence. "
+                "If review is still necessary, name the exact unresolved element, document and "
+                "page. Do not say page images are unavailable when stored visual inspection "
+                "completed; distinguish readability from paper dimensions, margins and print sidedness. "
+                "Do not include Next step or corrective instructions in the explanation.\n"
+                "Previous proposed result (untrusted, recheck it):\n"
+                + response.model_dump_json(exclude={"evidence"})
+            )
+            if comparison_batches:
+                repair_prompt += (
+                    "\nFOCUSED SECOND READING: these are related source pages selected "
+                    "from the already retrieved documents, not the whole filing. Absence "
+                    "from this packet does not prove absence from the filing. Cite an "
+                    "actual conflicting value or identify the exact unresolved field.\n"
+                )
+            if expected_items:
+                repair_prompt += (
+                    "\nANNEXURE COMPARISON PACKET: decide only these inventory items: "
+                    + ", ".join(expected_items)
+                    + ". Other annexure references appearing on shared Index/List of Dates pages "
+                    "belong to other packets; do not call them missing here. Return one element "
+                    "per item, named exactly 'Annexure <item>' (for example 'Annexure P1'). "
+                    "For each item compare its actual mark, description and filing page range "
+                    "against the Index and marked List of Dates references where present. "
+                    "A List of Dates entry is not mandatory for every annexure. Split labels "
+                    "route evidence and are not proof of visible marks. Physical PDF numbers, "
+                    "original court folios and printed filing numbers are different. Cite source "
+                    "passages for both sides. A present element means all applicable comparisons "
+                    "for that item passed; otherwise detail the precise field, values and sources. "
+                    "Do not demand identical description wording. Missing in this focused packet "
+                    "does not establish absence from the whole filing.\n"
+                )
+            else:
+                repair_prompt += (
+                    "\nCompare references to the challenged judgment, not the Supreme Court "
+                    "party ordering against the High Court party ordering. A reversal of roles "
+                    "on appeal is not by itself a mismatch. Read the Impugned Order's opening "
+                    "and continuation pages together. Report which court, date, case number "
+                    "and case identity agree and any actual conflicting values.\n"
+                    if comparison_batches
+                    and "cause title" in defect.requirement.casefold()
+                    and re.search(
+                        r"impugned\s+(?:judg(?:e)?ment|order)",
+                        defect.requirement,
+                        re.IGNORECASE,
+                    )
+                    else ""
+                )
+            repaired, repair_usage = await call_structured(
+                system_prompt=system_prompt,
+                user_prompt=repair_prompt,
+                response_model=DefectResponse,
+                model=model,
+                client=llm_client,
+                request_label=f"scrutiny:{defect.check_id}:reasoning-recheck",
+            )
+            repaired = _sanitize_response(
+                defect, repaired, batch, batch_visual, layout, enforce_retrieval=False
+            )
+            return enforce_comparison_inventory(repaired, expected_items), repair_usage
+
+        recheck_semaphore = asyncio.Semaphore(2)
+
+        async def bounded_recheck(item):
+            async with recheck_semaphore:
+                return await recheck_comparison_batch(item)
+
+        repaired_batches = await asyncio.gather(
+            *(bounded_recheck(item) for item in (comparison_batches or [([], chunks)]))
+        )
+        candidates = [item[0] for item in repaired_batches]
+        # Each packet owns different annexures; a grounded local mismatch is
+        # sufficient. A clean result requires every packet to pass.
+        defects = [item for item in candidates if item.status == "defect_found"]
+        reviews = [item for item in candidates if item.status == "needs_review"]
+        repaired = (
+            (defects or reviews)[0]
+            if defects or reviews
+            else _aggregate_complete_batch_responses(candidates)
+        ).model_copy(deep=True)
+        repaired.elements = [
+            element for item in candidates for element in item.elements
+        ]
+        repaired.evidence = [ref for item in candidates for ref in item.evidence]
+        if not defects and reviews:
+            repaired.review_reason = repaired.gap_detail = "; ".join(
+                dict.fromkeys(item.review_reason or item.gap_detail for item in reviews)
+            )[:800]
+        for _, repair_usage in repaired_batches:
+            usage = usage.plus(repair_usage)
+        return await _finalize_defect_evaluation(
+            replace(
+                prepared, chunks=chunks, coverage=coverage, reasoning_rechecked=True
+            ),
+            repaired,
+            usage,
+        )
+
+    unexplained = vague_failed_fields(response)
+    if (
+        prepared.reasoning_rechecked
+        and response.status == "defect_found"
+        and unexplained
+    ):
+        # An asserted omission without an identified subject is not a usable
+        # filing objection. Only this failed explanation is withheld; valid
+        # findings and genuinely resolved comparisons are left unchanged.
+        detail = (
+            "The affected party, provision or specific entry for "
+            + ", ".join(unexplained)
+            + " was not identified in the cited evidence; this proposed defect could not be substantiated."
+        )
+        response.status = "needs_review"
+        response.confidence = min(
+            response.confidence, review_confidence_threshold() - 0.01
+        )
+        response.gap = "ambiguous"
+        response.gap_detail = detail
+        response.review_reason = detail
+        response.observed = ""
+        response.summary = "The proposed finding does not identify its affected entry."
+        response.conclusion = ""
+
+    response = reconcile_review_explanation(
+        defect, response, coverage, layout, chunks, check_visual_index
+    )
     return build_finding(
         defect,
         response,
@@ -2448,6 +2882,7 @@ def _defects_for_special_categories(
     *,
     special_categories: list[str],
     court: str | None,
+    defects: list[Defect] | None = None,
 ) -> list[Defect]:
     """Union base checks with every applicable filing overlay."""
     categories: list[str | None] = (
@@ -2460,6 +2895,7 @@ def _defects_for_special_categories(
             filing_type,
             special_category=category,
             court=court,
+            defects=defects,
         ):
             if defect.check_id in seen:
                 continue
@@ -2480,6 +2916,54 @@ def _defects_for_special_categories(
             and duplicate_of[defect.check_id] in selected_ids
         )
     ]
+
+
+def resolve_run_defects(
+    filing_type: str | None,
+    *,
+    special_categories: list[str],
+    court: str | None,
+    completed_checks: list[str],
+    catalogue: Catalogue,
+) -> list[Defect]:
+    """Defects this run will check.
+
+    The cached catalogue answers whether the petition type has any defects.
+    A non-empty completed_checks array then supplies the rows that are
+    actually checked. Database runs load those rows with an excluding select.
+    JSON runs drop the same ids before selection.
+    """
+    applicable = _defects_for_special_categories(
+        filing_type,
+        special_categories=special_categories,
+        court=court,
+    )
+    if not applicable:
+        covered = sorted({defect.main_category for defect in catalogue.defects})
+        raise ValueError(
+            f"No defect checks apply to petition type '{filing_type}'. "
+            f"The catalogue currently covers {', '.join(covered) or 'no categories'} "
+            f"(enabled checks: {', '.join(enabled_defect_ids())})."
+        )
+    if not completed_checks:
+        return applicable
+    if catalogue_uses_database():
+        from .scrutiny.catalogue_db import load_defects_excluding
+
+        source = load_defects_excluding(completed_checks)
+    else:
+        excluded = set(completed_checks)
+        source = [
+            defect
+            for defect in catalogue.defects
+            if normalize_check_id(defect.check_id) not in excluded
+        ]
+    return _defects_for_special_categories(
+        filing_type,
+        special_categories=special_categories,
+        court=court,
+        defects=source,
+    )
 
 
 async def collect_defect_findings(
@@ -2761,19 +3245,13 @@ class ScrutinyWorkflow(Workflow):
             layout=layout,
             filing_type=filing_type,
         )
-        defects = _defects_for_special_categories(
+        defects = resolve_run_defects(
             filing_type,
             special_categories=special_categories,
             court=event.court,
+            completed_checks=list(event.completed_checks or []),
+            catalogue=catalogue,
         )
-
-        if not defects:
-            covered = sorted({d.main_category for d in catalogue.defects})
-            raise ValueError(
-                f"No defect checks apply to petition type '{filing_type}'. "
-                f"The catalogue currently covers {', '.join(covered) or 'no categories'} "
-                f"(enabled checks: {', '.join(enabled_defect_ids())})."
-            )
 
         absence_owners = _absence_owner_check_ids(defects, layout)
         if absence_owners:
@@ -2858,12 +3336,12 @@ class ScrutinyWorkflow(Workflow):
             plan_defect_images(defects, layout),
             metadata if isinstance(metadata, dict) else None,
         )
-        incomplete_visual_checks = sorted(
-            plan.check_id for plan in image_plans if plan.leftover_pages
-        )
-        if isinstance(visual_index, dict) and incomplete_visual_checks:
-            visual_index = dict(visual_index)
-            visual_index["incomplete_check_ids"] = incomplete_visual_checks
+        check_target_pages = {
+            plan.check_id: sorted(
+                {page.page for page in (*plan.pages, *plan.leftover_pages)}
+            )
+            for plan in image_plans
+        }
         if visual_detection_enabled() and any(plan.pages for plan in image_plans):
             ctx.write_event_to_stream(
                 Status(
@@ -2885,9 +3363,11 @@ class ScrutinyWorkflow(Workflow):
             # even when the page contains no signature, seal, or stamp. An
             # empty marks list is affirmative visual evidence for blank-field
             # and legibility checks, not a failed scan.
-            if _usable_visual_detection(detected):
-                if incomplete_visual_checks:
-                    detected["incomplete_check_ids"] = incomplete_visual_checks
+            if isinstance(detected, dict):
+                detected["check_target_pages"] = check_target_pages
+                # Completeness is decided from actual successful inspection,
+                # never from the first request's four-image packing limit.
+                detected.pop("incomplete_check_ids", None)
                 visual_index = detected
 
         def build_report(
@@ -2909,6 +3389,7 @@ class ScrutinyWorkflow(Workflow):
                 usage=summarize_usage(snapshot, model=defect_model),
                 planned_checks=planned,
                 stopped_early=stopped_early,
+                completed_checks=list(event.completed_checks or []),
             )
 
         persist_lock = asyncio.Lock()
@@ -3406,8 +3887,7 @@ class ScrutinyWorkflow(Workflow):
                     level="warning" if failed_checks else "info",
                     message=(
                         f"Scrutiny complete: {report.summary.defects_found} defect(s), "
-                        f"{report.summary.needs_review} needing review, "
-                        f"{report.summary.not_determined} undetermined"
+                        f"{report.summary.needs_review} needing review"
                         f"{failed_note}{cost_note}"
                     ),
                 )

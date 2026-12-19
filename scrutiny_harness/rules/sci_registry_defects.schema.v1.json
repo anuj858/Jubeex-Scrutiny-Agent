@@ -183,6 +183,10 @@
           "minLength": 10,
           "description": "Requirement (Basis)"
         },
+        "requirement_ai": {
+          "type": ["string", "null"],
+          "description": "Optional AI evaluation wording. Blank values fall back to the displayed requirement."
+        },
         "trigger_words": {
           "type": ["string", "null"],
           "description": "Trigger Words used to locate the required statement"
@@ -255,6 +259,31 @@
           "type": "object",
           "description": "Frontend remediation actions stored with the defect."
         },
+        "evaluation_config": {
+          "$ref": "#/$defs/evaluation_config",
+          "description": "Hub-managed evidence contract used to validate AI conclusions."
+        },
+        "decision_profile": {
+          "type": ["string", "null"],
+          "enum": [
+            "office_report_delay",
+            "petitioner_in_person_memo",
+            "affidavit_particulars",
+            "paper_book_sequence",
+            "certified_copy_endorsement",
+            "volume_cover_requirement",
+            "petitioner_in_person_representation",
+            "condonation_application",
+            "surrender_exemption",
+            "official_translation_exemption",
+            "government_service_address",
+            "memo_side_representation",
+            "vakalatnama_execution",
+            "authority_gated_document_requirement",
+            null
+          ],
+          "description": "Optional deterministic decision profile selected in Scrutiny Hub."
+        },
         "how_to_cure": {
           "type": "array",
           "items": {
@@ -282,6 +311,97 @@
         "notes_2": {
           "type": ["string", "null"],
           "description": "Spreadsheet Notes 2"
+        }
+      }
+    },
+    "evaluation_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "enum": [1, 2]
+        },
+        "modes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["standard", "comparison", "visual", "conditional"]
+          }
+        },
+        "require_complete_scope": {
+          "type": "boolean"
+        },
+        "comparison": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "minimum_grounded_values": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            },
+            "require_distinct_sources": {
+              "type": "boolean"
+            },
+            "operands": {
+              "type": "array",
+              "minItems": 0,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "source_document", "field"],
+                "properties": {
+                  "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$"},
+                  "source_document": {"type": "string", "minLength": 1},
+                  "field": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,79}$"},
+                  "required": {"type": "boolean"}
+                }
+              }
+            },
+            "normalization": {
+              "type": "string",
+              "enum": ["normalized_text", "legal_date", "integer", "case_number", "party_name", "page_number", "document_sequence"]
+            },
+            "operator": {
+              "type": "string",
+              "enum": ["equals", "all_equal", "same_or_after", "same_or_before", "running_sequence", "chronological_order", "matches_filing"]
+            },
+            "outcomes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "on_missing": {"const": "needs_review"},
+                "on_pass": {"type": "string", "enum": ["defect_found", "compliant", "not_applicable", "needs_review"]},
+                "on_fail": {"type": "string", "enum": ["defect_found", "compliant", "not_applicable", "needs_review"]}
+              }
+            }
+          }
+        },
+        "visual": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require_rendered_pages": {
+              "type": "boolean"
+            }
+          }
+        },
+        "conditional": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required_documents": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "on_missing": {
+              "type": "string",
+              "enum": ["needs_review", "not_applicable"]
+            }
+          }
         }
       }
     }

@@ -1083,6 +1083,7 @@ class FileEvent(StartEvent):
     court: str | None = None
     version: int | None = None
     scrutiny_date: str | None = None
+    completed_checks: list[str] = Field(default_factory=list)
 
     def __init__(self, **params: Any) -> None:
         # workflows.Event only forwards exact field names, not validation aliases.
@@ -3532,6 +3533,7 @@ async def _extract_sliced_parts(
     version: int | None = None,
     extraction_input_hash: str | None = None,
     scrutiny_date: str | None = None,
+    completed_checks: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run process-split-files (parse, extract, Agent Data, Pinecone)."""
     from .process_split_files import ProcessSplitFilesWorkflow, SplitFilesEvent
@@ -3575,6 +3577,7 @@ async def _extract_sliced_parts(
             version=version,
             extraction_input_hash=extraction_input_hash,
             scrutiny_date=scrutiny_date,
+            completed_checks=list(completed_checks or []),
         )
     )
     async for ev in handler.stream_events():
@@ -3981,6 +3984,7 @@ async def _run_split_from_file_event(
         extraction_input_hash=extraction_input_hash,
         version=event.version,
         scrutiny_date=event.scrutiny_date,
+        completed_checks=list(event.completed_checks or []),
     )
     agent_data_id, report = _split_result_fields(nested_payload)
     parse_usage = (

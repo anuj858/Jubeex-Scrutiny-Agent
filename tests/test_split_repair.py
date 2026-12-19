@@ -76,6 +76,23 @@ def test_defect_011_honble_sci_pages_keep_their_specific_boundaries() -> None:
     assert _outer_anchor_label(filing) == "Filing Memo"
 
 
+def test_petition_declaration_reference_does_not_start_application() -> None:
+    """A Form-28 body reference cannot split the protected petition range."""
+    from extraction_review.document_parts import page_starts_application
+    from extraction_review.split_repair import _outer_anchor_label
+
+    text = (
+        "9\n3. DECLARATION IN TERMS OF RULE 2(2)\n"
+        "The petitioner states that no other petition has been filed.\n"
+        "A separate application seeking exemption from filing the certified "
+        "copy of the impugned order is being filed herewith.\n"
+        "4. DECLARATION IN TERMS OF RULE 4\n"
+    )
+
+    assert not page_starts_application(text)
+    assert _outer_anchor_label(text) == "Main Petition"
+
+
 def test_defect_011_record_form_is_not_the_removed_paperbook_index() -> None:
     from extraction_review.split_repair import _outer_anchor_label
 
