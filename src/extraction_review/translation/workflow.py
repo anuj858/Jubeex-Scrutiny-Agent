@@ -1,18 +1,19 @@
 """One translation job: read, rebuild the layout, translate, check, and render.
 
 Layers, cheapest that is still exact at each step:
-- read: the PDF text layer unless the job is marked handwritten or scanned.
-  A marked scan uses Google Cloud Vision, then Mistral OCR or Sarvam, then
-  Tesseract. A noisy text layer is still the text layer when the flag is false.
+- read: a usable text layer, otherwise Google Cloud Vision, then Mistral OCR,
+  then Tesseract. The PDF decides. A broken font is not treated as text.
 - handwriting (scanned or handwritten jobs): Gemini Flash finds the filled-in
   blanks and reads each zoomed crop until two reads agree; a word no two reads
   agree on is written [illegible] and listed for review.
 - layout: Gemini Flash turns the page image and the read lines into
-  source-language elements; code rejects any number it did not read.
+  source-language elements; code rejects any number it did not read. A typed
+  text layer is used as it stands, unless any page in the file needs OCR.
 - translate: DeepSeek (low) or Gemini (high) translates the elements as text,
   with one retry on a failed check before an element is left out.
+- suggestions: one call finds every legally material ambiguity. The
+  English PDF keeps the translator's wording.
 - render: print HTML through Chromium for the PDF.
-  The high tier also has Gemini compare each English page with its source.
 """
 
 from __future__ import annotations
@@ -41,17 +42,28 @@ from extraction_review.s3_artifacts import (
 from .blocks import open_pdf
 from .handwriting import Fill, fills_note, page_fills, unagreed
 from .html_render import document_html
-from .layout import layout_pages, page_from_lines, review_page
+from .layout import (
+    layout_pages,
+    page_can_skip_handwriting,
+    page_from_typed_page,
+    review_page,
+)
 from .models import FlaggedBlock, select_translator
-from .page_model import PageModel, add_true_copy_line, assign_element_ids
+from .page_model import (
+    PageModel,
+    add_true_copy_line,
+    apply_continuations,
+    assign_element_ids,
+)
 from .render import html_page_images, render_pdf
 from .sources import LAYOUT_DPI, page_image, read_source_pages
-from .translate import translate_pages
+from .suggestions import VerdictSuggestion, find_verdict_suggestions
+from .translate import document_language, translate_pages
 
 logger = logging.getLogger(__name__)
 
 PDF_DOWNLOAD_TIMEOUT_S = 120.0
-_CACHE_VERSION = "layered5"
+_CACHE_VERSION = "layered29"
 _HANDWRITING_PAGES = 3
 READ_MESSAGE = "Reading the source PDF"
 LAYOUT_MESSAGE = "Rebuilding the page layout"
@@ -71,7 +83,6 @@ class TranslationEvent(StartEvent):
     model_config = ConfigDict(extra="ignore")
 
     model_tier: str
-    handwritten_or_scanned: bool
     download_url: str
     source_language: str | None = None
     organization_id: str | None = None
@@ -90,6 +101,7 @@ class TranslationResult(StopEvent):
     renderer: str = ""
     flagged_blocks: list[FlaggedBlock] = Field(default_factory=list)
     usage: dict[str, Any] = Field(default_factory=dict)
+    suggestions: list[VerdictSuggestion] = Field(default_factory=list)
     cached: bool = False
     page_count: int = 0
     block_count: int = 0
@@ -100,28 +112,20 @@ def clear_translation_cache() -> None:
     _MEMORY.clear()
 
 
-def _cache_id(digest: str, model_tier: str, handwritten_or_scanned: bool) -> str:
-    flag = "scan" if handwritten_or_scanned else "typed"
-    return f"{digest}:{model_tier}:{flag}:{_CACHE_VERSION}"
+def _cache_id(digest: str, model_tier: str) -> str:
+    return f"{digest}:{model_tier}:{_CACHE_VERSION}"
 
 
-def _cache_keys(
-    digest: str, model_tier: str, handwritten_or_scanned: bool
-) -> tuple[str, str]:
-    flag = "scan" if handwritten_or_scanned else "typed"
-    prefix = f"translation-cache/{digest}/{model_tier}/{flag}/{_CACHE_VERSION}"
+def _cache_keys(digest: str, model_tier: str) -> tuple[str, str]:
+    prefix = f"translation-cache/{digest}/{model_tier}/{_CACHE_VERSION}"
     return f"{prefix}/result.json", f"{prefix}/english.pdf"
 
 
-def load_cached_translation(
-    digest: str,
-    model_tier: str,
-    handwritten_or_scanned: bool,
-) -> dict[str, Any] | None:
-    found = _MEMORY.get(_cache_id(digest, model_tier, handwritten_or_scanned))
+def load_cached_translation(digest: str, model_tier: str) -> dict[str, Any] | None:
+    found = _MEMORY.get(_cache_id(digest, model_tier))
     if found:
         return dict(found)
-    meta_key, pdf_key = _cache_keys(digest, model_tier, handwritten_or_scanned)
+    meta_key, pdf_key = _cache_keys(digest, model_tier)
     raw = get_object_bytes(meta_key)
     if not raw:
         return None
@@ -134,18 +138,17 @@ def load_cached_translation(
     meta["pdf_url"] = presign_get(pdf_key, filename="english.pdf")
     meta["docx_url"] = None
     meta["cached"] = True
-    _MEMORY[_cache_id(digest, model_tier, handwritten_or_scanned)] = meta
+    _MEMORY[_cache_id(digest, model_tier)] = meta
     return dict(meta)
 
 
 def store_cached_translation(
     digest: str,
     model_tier: str,
-    handwritten_or_scanned: bool,
     record: dict[str, Any],
     pdf: bytes,
 ) -> str | None:
-    meta_key, pdf_key = _cache_keys(digest, model_tier, handwritten_or_scanned)
+    meta_key, pdf_key = _cache_keys(digest, model_tier)
     pdf_url = put_object_bytes(
         pdf_key, pdf, content_type=PDF_MIME, download_name="english.pdf"
     )
@@ -163,7 +166,7 @@ def store_cached_translation(
     saved = dict(meta)
     saved["pdf_url"] = pdf_url
     saved["docx_url"] = None
-    _MEMORY[_cache_id(digest, model_tier, handwritten_or_scanned)] = saved
+    _MEMORY[_cache_id(digest, model_tier)] = saved
     return pdf_url
 
 
@@ -174,6 +177,19 @@ def _result_from_cache(cached: dict[str, Any]) -> TranslationResult:
         if isinstance(item, dict)
     ]
     usage = cached.get("usage") if isinstance(cached.get("usage"), dict) else {}
+    suggestions = []
+    for serial, item in enumerate(cached.get("suggestions") or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        payload = dict(item)
+        payload.pop("longest", None)
+        payload["serial"] = serial
+        if not str(payload.get("legal_effect") or "").strip():
+            payload["legal_effect"] = (
+                "Choosing another reading of this source expression "
+                "could change the legal meaning of the case."
+            )
+        suggestions.append(VerdictSuggestion.model_validate(payload))
     return TranslationResult(
         model_tier=str(cached.get("model_tier") or ""),
         handwritten_or_scanned=bool(cached.get("handwritten_or_scanned")),
@@ -185,6 +201,7 @@ def _result_from_cache(cached: dict[str, Any]) -> TranslationResult:
         renderer=str(cached.get("renderer") or ""),
         flagged_blocks=flagged,
         usage=usage,
+        suggestions=suggestions,
         cached=True,
         page_count=int(cached.get("page_count") or 0),
         block_count=int(cached.get("block_count") or 0),
@@ -203,7 +220,7 @@ def layout_images(pdf: bytes) -> list[bytes]:
 async def visual_review(
     pages: list[PageModel], source_images: list[bytes]
 ) -> tuple[dict[int, list[str]], LlmUsage]:
-    """Gemini lists what a rendered English page misses against its source."""
+    """Compare a rendered English page with its source. The job does not call this."""
     usage = LlmUsage(model="")
     found: dict[int, list[str]] = {}
     try:
@@ -227,21 +244,29 @@ async def visual_review(
 
 
 async def read_fills(
-    pdf: bytes, images: list[bytes]
+    pdf: bytes,
+    images: list[bytes],
+    *,
+    skip: list[bool] | None = None,
 ) -> tuple[list[list[Fill]], LlmUsage]:
-    """Handwritten fills on every page, read by agreement."""
+    """Handwritten fills on the pages that are not printed prose."""
     document = open_pdf(pdf)
     gate = asyncio.Semaphore(_HANDWRITING_PAGES)
+    skipped = skip or [False] * len(images)
 
-    async def one(page: Any, image: bytes) -> tuple[list[Fill], LlmUsage]:
+    async def one(page: Any, image: bytes, leave: bool) -> tuple[list[Fill], LlmUsage]:
+        if leave:
+            return [], LlmUsage(model="handwriting")
         async with gate:
             return await page_fills(page, image)
 
     try:
         results = await asyncio.gather(
             *(
-                one(page, image)
-                for page, image in zip(list(document), images, strict=True)
+                one(page, image, leave)
+                for page, image, leave in zip(
+                    list(document), images, skipped, strict=True
+                )
             )
         )
     finally:
@@ -275,59 +300,93 @@ class TranslationWorkflow(Workflow):
             timeout_seconds=PDF_DOWNLOAD_TIMEOUT_S,
         )
         digest = hashlib.sha256(pdf).hexdigest()
-        cached = load_cached_translation(
-            digest,
-            event.model_tier,
-            event.handwritten_or_scanned,
-        )
+        cached = load_cached_translation(digest, event.model_tier)
         if cached:
             return _result_from_cache(cached)
 
         translator = select_translator(event.model_tier)
         source = await read_source_pages(
             pdf,
-            handwritten_or_scanned=event.handwritten_or_scanned,
             model_tier=event.model_tier,
             source_language=event.source_language,
         )
+        ocr_flags = list(source.ocr_pages)
+        scanned = any(ocr_flags)
 
         ctx.write_event_to_stream(Status(message=LAYOUT_MESSAGE))
         images = layout_images(pdf)
         fills: list[list[Fill]] = [[] for _ in images]
         handwriting_usage = LlmUsage(model="handwriting")
         rejected: dict[int, list[str]] = {}
-        if source.from_text_layer is True:
-            # The text layer already has the words. A layout model would be
-            # another call per page and can only change characters.
-            pages = [page_from_lines(page) for page in source.pages]
-            layout_usage = LlmUsage(model="text-layer")
-        else:
-            if event.handwritten_or_scanned:
-                fills, handwriting_usage = await read_fills(pdf, images)
-            pages, layout_usage, rejected = await layout_pages(
-                source.pages,
-                images,
-                hints=[fills_note(found) for found in fills],
+        layout_usage = LlmUsage(model="text-layer")
+        built: list[PageModel | None] = [None] * len(source.pages)
+        document = open_pdf(pdf)
+        try:
+            for index, source_page in enumerate(source.pages):
+                if not ocr_flags[index]:
+                    built[index] = page_from_typed_page(source_page, document[index])
+            if scanned:
+                skip = [
+                    (not flag)
+                    or page_can_skip_handwriting(page, document[index])
+                    for index, (page, flag) in enumerate(
+                        zip(source.pages, ocr_flags, strict=True)
+                    )
+                ]
+                logger.info("handwriting skipped: %s", skip)
+                fills, handwriting_usage = await read_fills(pdf, images, skip=skip)
+        finally:
+            document.close()
+        if scanned:
+            subset = [page for page, flag in zip(source.pages, ocr_flags, strict=True) if flag]
+            subset_images = [image for image, flag in zip(images, ocr_flags, strict=True) if flag]
+            subset_fills = [found for found, flag in zip(fills, ocr_flags, strict=True) if flag]
+            laid, layout_usage, rejected = await layout_pages(
+                subset,
+                subset_images,
+                hints=[fills_note(found) for found in subset_fills],
             )
+            cursor = 0
+            for index, flag in enumerate(ocr_flags):
+                if flag:
+                    built[index] = laid[cursor]
+                    cursor += 1
+        pages = [page for page in built if page is not None]
         for page, found in zip(pages, fills, strict=False):
             page.unverified.extend(unagreed(found))
+        apply_continuations(pages)
+        logger.info(
+            "page continuation: %s",
+            [(page.page, page.continues_previous) for page in pages],
+        )
+        logger.info("page ocr: %s", ocr_flags)
         assign_element_ids(pages)
 
         ctx.write_event_to_stream(Status(message=TRANSLATE_MESSAGE))
-        pages, flagged, usage = await translate_pages(pages, model=translator)
+        language = document_language(
+            [page.text for page in source.pages],
+            event.source_language,
+        )
+        logger.info("document language: %s", language or "unknown")
+        pages, flagged, usage = await translate_pages(
+            pages, model=translator, source_language=language
+        )
+        suggestions, suggestion_usage = await find_verdict_suggestions(
+            pages, model=translator, source_language=language
+        )
         element_count = sum(len(page.elements) for page in pages)
         add_true_copy_line(pages)
         usage["reader_pages"] = source.reader_pages
         _add_cost(usage, "reader", source.usage)
         _add_cost(usage, "layout", layout_usage)
         _add_cost(usage, "handwriting", handwriting_usage)
+        _add_cost(usage, "suggestions", suggestion_usage)
 
         ctx.write_event_to_stream(Status(message=REFLOW_MESSAGE))
         english_pdf, renderer = await render_pdf(pages)
+        # The PDF is finished. A later image comparison would not change a word
+        # of it, so the high tier does not pay for that pass.
         visual: dict[int, list[str]] = {}
-        if event.model_tier == "high":
-            visual, review_usage = await visual_review(pages, images)
-            _add_cost(usage, "review", review_usage)
 
         upload_step_json(
             "translation_blocks",
@@ -359,6 +418,7 @@ class TranslationWorkflow(Workflow):
                     if found
                 },
                 "visual_review": {str(page): items for page, items in visual.items()},
+                "suggestions": [item.model_dump(mode="json") for item in suggestions],
             },
             organization_id=event.organization_id,
             workspace_id=event.workspace_id,
@@ -374,13 +434,14 @@ class TranslationWorkflow(Workflow):
         )
         record = {
             "model_tier": event.model_tier,
-            "handwritten_or_scanned": event.handwritten_or_scanned,
+            "handwritten_or_scanned": scanned,
             "reader": source.reader,
             "reader_model": source.reader_model,
             "translator": translator,
             "renderer": renderer,
             "flagged_blocks": [item.model_dump(mode="json") for item in flagged],
             "usage": usage,
+            "suggestions": [item.model_dump(mode="json") for item in suggestions],
             "page_count": len(pages),
             "block_count": element_count,
             "omitted_block_ids": [item.id for item in flagged],
@@ -388,13 +449,12 @@ class TranslationWorkflow(Workflow):
         cached_pdf = store_cached_translation(
             digest,
             event.model_tier,
-            event.handwritten_or_scanned,
             record,
             english_pdf,
         )
         return TranslationResult(
             model_tier=event.model_tier,
-            handwritten_or_scanned=event.handwritten_or_scanned,
+            handwritten_or_scanned=scanned,
             reader=source.reader,
             reader_model=source.reader_model,
             translator=translator,
@@ -403,6 +463,7 @@ class TranslationWorkflow(Workflow):
             renderer=renderer,
             flagged_blocks=flagged,
             usage=usage,
+            suggestions=suggestions,
             cached=False,
             page_count=len(pages),
             block_count=element_count,

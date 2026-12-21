@@ -25,7 +25,7 @@ from .html_render import (
     document_html,
     element_html,
 )
-from .page_model import PageModel
+from .page_model import TRUE_COPY_LINE, PageModel, is_true_copy
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +47,37 @@ table.ruled td {{ border: 0.6pt solid #000; }}
 """
 
 
+def stamp_true_copy(pdf: bytes, pages: list[PageModel]) -> bytes:
+    """Draw the certification line in the bottom margin of the last sheet."""
+    if not any(is_true_copy(element) for page in pages for element in page.elements):
+        return pdf
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        if not document.page_count:
+            return pdf
+        page = document[-1]
+        band_top = PAGE_HEIGHT_PT - MARGIN_BOTTOM_PT
+        rect = pymupdf.Rect(
+            MARGIN_SIDE_PT,
+            band_top + 24,
+            PAGE_WIDTH_PT - MARGIN_SIDE_PT,
+            PAGE_HEIGHT_PT - 18,
+        )
+        page.insert_textbox(
+            rect,
+            TRUE_COPY_LINE,
+            fontsize=BODY_PT,
+            fontname="times-bold",
+            align=pymupdf.TEXT_ALIGN_CENTER,
+        )
+        return document.tobytes()
+
+
 async def render_pdf(pages: list[PageModel]) -> tuple[bytes, str]:
     """The PDF and which renderer made it."""
     html = document_html(pages)
     try:
-        return await chromium_pdf(html), CHROMIUM_RENDERER
+        pdf = await chromium_pdf(html)
+        return stamp_true_copy(pdf, pages), CHROMIUM_RENDERER
     except Exception as exc:  # noqa: BLE001 - any browser failure falls back to Story
         logger.warning("Chromium PDF failed, using PyMuPDF Story: %s", exc)
         return story_pdf(pages), STORY_RENDERER
@@ -108,4 +134,4 @@ def story_pdf(pages: list[PageModel]) -> bytes:
                 writer.end_page()
                 written += 1
         writer.close()
-        return Path(path).read_bytes()
+        return stamp_true_copy(Path(path).read_bytes(), pages)

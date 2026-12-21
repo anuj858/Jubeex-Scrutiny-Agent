@@ -3,8 +3,9 @@
 Every copy, whether the source was typed, scanned, handwritten, or mixed, is a
 typed document: A4, 1 inch margins, Times New Roman, 12 pt text, 14 pt
 headings, and 10 pt notes. Boxes, tables, and numbered or bulleted points keep
-their shape; images, stamps, and decorations are never drawn. Each source page
-starts a new page, and a long one flows onto the next page at full size.
+their shape; images, stamps, and decorations are never drawn. A page the
+layout call marks as the same document stays in the same flow. Any other
+source page starts its own English page.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from .layout import sanitize_inline
-from .page_model import Element, PageModel
+from .page_model import Element, PageModel, is_true_copy
 from .translate import clean_english
 
 PAGE_WIDTH_PT = 595.28
@@ -42,8 +43,8 @@ CSS = f"""
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; }}
 body {{ font-family: "{FONT_FAMILY}", "Liberation Serif", Times, serif; color: #000; }}
-.page {{ break-after: page; page-break-after: always; }}
-.page:last-child {{ break-after: auto; page-break-after: auto; }}
+.page {{ break-before: page; page-break-before: always; }}
+.page.flow, .page:first-child {{ break-before: auto; page-break-before: auto; }}
 .content {{ font-size: {BODY_PT}pt; line-height: {LINE_SPACING}; }}
 .el {{ margin: 0 0 0.6em 0; }}
 .left {{ text-align: left; }} .center {{ text-align: center; }}
@@ -77,7 +78,7 @@ _TEMPLATE = Environment(autoescape=True).from_string(
 <style>{{ css }}</style></head>
 <body>
 {%- for page in pages %}
-<section class="page" data-source-page="{{ page.number }}"><div class="content">
+<section class="page{% if page.flow %} flow{% endif %}" data-source-page="{{ page.number }}"><div class="content">
 {%- for item in page.elements %}
 {{ item }}
 {%- endfor %}
@@ -113,6 +114,8 @@ def _classes(element: Element, *extra: str) -> str:
 
 
 def element_html(element: Element) -> Markup | None:
+    if is_true_copy(element):
+        return None
     if element.kind == "rule":
         return Markup('<hr class="rule">')
     if element.kind in {"label_value", "table"}:
@@ -134,7 +137,8 @@ def element_html(element: Element) -> Markup | None:
         return None
     if element.kind == "list_item":
         match = LIST_MARKER.match(clean_english(element.english))
-        if match:
+        # A long numbered paragraph is body text. A hanging indent is for a short point.
+        if match and len(match.group(2)) <= 80:
             return Markup(
                 f'<div class="{_classes(element)}"><span class="marker">{inline_html(match.group(1))}</span>'
                 f'<span class="body">{inline_html(match.group(2))}</span></div>'
@@ -147,5 +151,7 @@ def document_html(pages: list[PageModel], *, title: str = "English translation")
     rendered = []
     for page in pages:
         items = [html for html in (element_html(element) for element in page.elements) if html]
-        rendered.append({"number": page.page, "elements": items})
+        rendered.append(
+            {"number": page.page, "elements": items, "flow": page.flows}
+        )
     return _TEMPLATE.render(title=title, css=Markup(CSS), pages=rendered)

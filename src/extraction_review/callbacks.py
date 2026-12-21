@@ -153,6 +153,12 @@ async def notify_job_finished(
     else:
         event = "SCRUTINY_COMPLETED" if completed else "SCRUTINY_FAILED"
     artifact_map = artifacts or {}
+    public_result = result or {}
+    if kind == "translation":
+        from .api import public_translation_result
+
+        public_result = public_translation_result(result) or {}
+        artifact_map = {}
     payload = {
         "event_id": event_id,
         "event": event,
@@ -164,7 +170,11 @@ async def notify_job_finished(
         "workspace_id": workspace_id,
         "error": error,
         "artifacts": artifact_map,
-        "result": {**(result or {}), "artifacts": artifact_map},
+        "result": (
+            public_result
+            if kind == "translation"
+            else {**public_result, "artifacts": artifact_map}
+        ),
     }
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode()
     timestamp = str(int(time.time()))

@@ -89,12 +89,17 @@ def number_tokens(text: str) -> set[str]:
 LEGAL_ENGLISH_PROMPT = """You translate legal and official documents of any kind and from any language into English, for filing before the Supreme Court of India and the Indian High Courts: judgments, orders, petitions, affidavits, FIRs, police and court notices, certificates, deeds, agreements, government letters, forms, registers, receipts, and foreign notarial or official papers. Write in the formal register of certified court translations in India.
 
 Languages
-- The source can be in any Indian language, in its own script or in another: Hindi, Marathi, Bengali, Tamil, Telugu, Kannada, Malayalam, Gujarati, Punjabi (Gurmukhi or Shahmukhi), Odia, Assamese, Urdu, Sanskrit, Nepali, Konkani, Maithili, Dogri, Kashmiri, Sindhi, Manipuri (Meitei Mayek or Bengali script), Bodo, Santali (Ol Chiki or Devanagari), and dialects such as Bhojpuri, Awadhi, Rajasthani, or Tulu. It can also be a foreign language.
-- One element can mix languages and scripts. Translate every non-English part; keep text that is already in English exactly as written, including English legal terms inside a Hindi or Tamil sentence.
+- The source can be in any Indian language, in its own script or in another: Hindi, Marathi, Bengali, Tamil, Telugu, Kannada, Malayalam, Gujarati, Punjabi (Gurmukhi or Shahmukhi), Odia, Assamese, Urdu, Sanskrit, Nepali, Konkani, Maithili, Dogri, Kashmiri, Sindhi, Manipuri (Meitei Mayek, Bengali script, or Latin letters), Bodo, Santali (Ol Chiki or Devanagari), and dialects such as Bhojpuri, Awadhi, Rajasthani, or Tulu. It can also be a foreign language.
+- The whole file has one source language. Read every word in that language, even when the letters look English. Romanized Meitei is Meitei. Do not leave a source-language word because it is written in Latin letters.
+- Keep a span only when the source itself prints English: a party name, a case citation, or an Act title already written in English. Translate every other word.
 - Read each language with its own legal vocabulary: the same word can differ in meaning between languages that share a script (Hindi and Marathi in Devanagari, Bengali and Assamese).
 
 Fidelity
-- Translate faithfully and completely, sentence by sentence and element by element, in the same order. Never summarise, explain, add, or drop words. Do not correct the source.
+- Translate faithfully and completely, sentence by sentence and element by element, in the same order. Never summarise, explain, add, or drop words. Do not correct a holding, a fact, or a quotation. If the source names the wrong Act, translate the name it uses: ফৌজদাৰী কাৰ্যবিধি আইন, ১৮৬০ is the Code of Criminal Procedure, 1860, not the Indian Penal Code.
+- These papers are for Indian courts. Use the established English name of an Indian State, Union Territory, and court. There is no State named Utter Pradesh: write Uttar Pradesh. The same rule applies to any other impossible State or court name.
+- Do not leave a source-language word in the English. When the source places an English term beside a vernacular gloss of that term, including after its word for "or", translate the gloss into English as well.
+- Translate a quotation from the words inside it, once, and stop. Use none of the official English text of a statute, Schedule, or the Constitution unless that clause is written in the source quotation. Do not add a clause the quotation does not contain, and do not print the quotation a second time.
+- Do not strengthen a step. Permission to carry a case up to a stage is not an order admitting it. A place keeps its established English spelling, not a phonetic guess: চানমাৰী = Chanmari.
 - Write every numeral with Western digits 0-9 with the same value. Keep dates, times, amounts, and units in the form printed (12.11.2025, 11/10/2023, 11.00 a.m., Rs. 5,000/-). A date or number spelled out in words stays in words.
 - Copy identifiers exactly: case, registration, survey, account, and document numbers, emails, URLs, and codes. Transliterate the letters of an identifier written in another script letter by letter (एचएसजी/५७८/२००९ = HSG/578/2009).
 - Names of persons, places, organisations, and societies are transliterated in their usual English spelling, never translated word by word, and spelled the same way every time.
@@ -103,7 +108,7 @@ Fidelity
 - For a label_value or table element, return rows with the same number of rows and cells, translated cell by cell. For any other element, rows is [].
 
 Conventions
-- Use the standard English term an Indian advocate would use for each court, office, statute, and procedure, and the official English name of an Act, rule, court, ministry, or office when one exists (the Maharashtra Co-operative Societies Act, 1960; the Code of Criminal Procedure). A foreign term with no English equivalent is transliterated.
+- Use the standard English term an Indian advocate would use for each court, office, statute, and procedure, and the official English name of an Act, rule, court, ministry, or office when one exists (the Maharashtra Co-operative Societies Act, 1960; the Code of Criminal Procedure). A foreign term with no English equivalent is transliterated. A quotation is not given that official text: it is translated from the words on the page.
 - Usual Indian court phrasing: "Heard Shri X, learned counsel for the petitioner", "learned A.G.A. for the State", "Hon'ble", "R/o" for resident of, "the said", "the aforesaid", "vide", "u/s", "respondent No. 4", "Sd/-" for a signature mark.
 - Printed wording of certificates and forms takes the standard English wording of such instruments ("This is to certify that ...", "Given under my hand and seal ...").
 - Write the title of the document, the type of a case, and the name of the issuing court or government in a heading in capital letters: SUMMONS, HABEAS CORPUS WRIT PETITION, GOVERNMENT OF MAHARASHTRA.
@@ -141,8 +146,106 @@ def element_payload(elements: list[Element]) -> list[dict[str, Any]]:
     return payload
 
 
+# Romanized Meitei function words. They are Latin letters, and they are not English.
+_MEITEI_MARKERS = (
+    "amasung",
+    "waakatliba",
+    "waayel",
+    "haaina",
+    "makhaada",
+    "oirammi",
+    "ngamde",
+    "leite",
+    "madudi",
+    "asumna",
+)
+_SCRIPT_RANGES = (
+    ("devanagari", 0x0900, 0x097F),
+    ("bengali", 0x0980, 0x09FF),
+    ("gurmukhi", 0x0A00, 0x0A7F),
+    ("gujarati", 0x0A80, 0x0AFF),
+    ("odia", 0x0B00, 0x0B7F),
+    ("tamil", 0x0B80, 0x0BFF),
+    ("telugu", 0x0C00, 0x0C7F),
+    ("kannada", 0x0C80, 0x0CFF),
+    ("malayalam", 0x0D00, 0x0D7F),
+    ("meetei", 0xABC0, 0xABFF),
+    ("ol_chiki", 0x1C50, 0x1C7F),
+    ("arabic", 0x0600, 0x06FF),
+    ("georgian", 0x10A0, 0x10FF),
+)
+_LANGUAGE_NAMES = {
+    "hi": "Hindi",
+    "hindi": "Hindi",
+    "mr": "Marathi",
+    "marathi": "Marathi",
+    "bn": "Bengali",
+    "bengali": "Bengali",
+    "as": "Assamese",
+    "asm": "Assamese",
+    "assamese": "Assamese",
+    "pa": "Punjabi",
+    "punjabi": "Punjabi",
+    "gu": "Gujarati",
+    "gujarati": "Gujarati",
+    "or": "Odia",
+    "odia": "Odia",
+    "ta": "Tamil",
+    "tamil": "Tamil",
+    "te": "Telugu",
+    "telugu": "Telugu",
+    "kn": "Kannada",
+    "kannada": "Kannada",
+    "ml": "Malayalam",
+    "malayalam": "Malayalam",
+    "ur": "Urdu",
+    "urdu": "Urdu",
+    "mni": "Meitei",
+    "meitei": "Meitei",
+    "manipuri": "Meitei",
+    "ne": "Nepali",
+    "nepali": "Nepali",
+    "sa": "Sanskrit",
+    "sanskrit": "Sanskrit",
+    "ka": "Georgian",
+    "georgian": "Georgian",
+    "devanagari": "Hindi",
+    "gurmukhi": "Punjabi",
+    "meetei": "Meitei",
+    "ol_chiki": "Santali",
+    "arabic": "Urdu",
+}
+
+
+def document_language(texts: list[str], hint: str | None = None) -> str | None:
+    """The one language of the whole file. A caller hint wins when it is given."""
+    if hint and hint.strip():
+        key = hint.strip().lower().replace("_", "-")
+        return _LANGUAGE_NAMES.get(key, hint.strip())
+    joined = " ".join(texts)
+    counts: dict[str, int] = {}
+    for char in joined:
+        code = ord(char)
+        for name, start, end in _SCRIPT_RANGES:
+            if start <= code <= end:
+                counts[name] = counts.get(name, 0) + 1
+                break
+    if counts:
+        script = max(counts, key=counts.get)
+        if counts[script] >= 8:
+            return _LANGUAGE_NAMES.get(script)
+    lowered = joined.casefold()
+    hits = sum(1 for marker in _MEITEI_MARKERS if marker in lowered)
+    if hits >= 3:
+        return "Meitei"
+    return None
+
+
 def page_user_prompt(
-    elements: list[Element], *, feedback: dict[str, str] | None = None
+    elements: list[Element],
+    *,
+    feedback: dict[str, str] | None = None,
+    source_language: str | None = None,
 ) -> str:
     note = ""
     if feedback:
@@ -153,9 +256,20 @@ def page_user_prompt(
             )
             + "\n"
         )
+    language = ""
+    if source_language:
+        language = (
+            f"The source language of this whole file is {source_language}. "
+            "Read every word as that language, including words written in Latin letters. "
+            "Do not treat a word as English merely because it uses English letters. "
+            "Translate every word of that language. Keep only text that the source "
+            "itself prints in English, such as a party name, a case citation, or an "
+            "Act title already written in English.\n"
+        )
     glossary = glossary_note([element.source_text() for element in elements])
     return (
         "Translate every element into English. Return the same ids.\n"
+        + language
         + (glossary + "\n" if glossary else "")
         + note
         + json.dumps({"elements": element_payload(elements)}, ensure_ascii=False)
@@ -206,7 +320,9 @@ def latin_identifiers(text: str) -> set[str]:
     return found
 
 
-def review_element(element: Element) -> str | None:
+def review_element(
+    element: Element, *, source_language: str | None = None
+) -> str | None:
     """Why this element must not ship as translated, or None."""
     source_text = _plain(element.source_text())
     if element.kind in ROW_KINDS:
@@ -234,12 +350,29 @@ def review_element(element: Element) -> str | None:
     ]
     if lost:
         return "identifiers changed; copy exactly: " + ", ".join(sorted(lost)[:6])
+    if (source_language or "").casefold() in {"meitei", "manipuri", "mni"}:
+        source_fold = source_text.casefold()
+        english_fold = english_plain.casefold()
+        left = [
+            marker
+            for marker in _MEITEI_MARKERS
+            if marker in source_fold and marker in english_fold
+        ]
+        if left:
+            return (
+                "Meitei words left untranslated; read them as Meitei: "
+                + ", ".join(left[:6])
+            )
     return None
 
 
 # Several pages share one translation call. The check and the single retry
 # stay per element, so a missed identifier is still sent back on its own.
 _TRANSLATE_BATCH_CHARS = 7000
+# Copying ASCII text through skipped translation of Meitei written in Latin
+# letters. Leave this off. The check stays so it can be turned on after a
+# run that keeps the English.
+_PASS_THROUGH_ENGLISH = False
 
 
 def translation_batches(pages: list[PageModel]) -> list[list[Element]]:
@@ -261,16 +394,46 @@ def translation_batches(pages: list[PageModel]) -> list[list[Element]]:
     return batches
 
 
+def element_is_already_english(element: Element) -> bool:
+    """True when every letter is plain English. Any other script is translated."""
+    if not _PASS_THROUGH_ENGLISH:
+        return False
+    text = _plain(element.source_text())
+    if not any(char.isalpha() for char in text):
+        return False
+    return all(ord(char) < 128 or not char.isalpha() for char in text)
+
+
+def _copy_source_as_english(element: Element) -> None:
+    if element.kind in ROW_KINDS:
+        element.english_rows = [
+            [clean_english(cell) for cell in row] for row in (element.rows or [])
+        ] or None
+        element.english = (
+            rows_text(element.english_rows) if element.english_rows else None
+        )
+        return
+    element.english = clean_english(element.text) or None
+
+
 async def translate_elements(
     elements: list[Element],
     *,
     model: str,
     page_of: dict[str, int],
+    source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[FlaggedBlock], LlmUsage]:
     """Translate these elements, check each one, and retry the failures once."""
     usage = LlmUsage(model=model)
-    pending = list(elements)
+    pending: list[Element] = []
+    for element in elements:
+        if element_is_already_english(element):
+            _copy_source_as_english(element)
+        else:
+            pending.append(element)
+    if not pending:
+        return [], usage
     feedback: dict[str, str] = {}
     for _attempt in range(2):
         if not pending:
@@ -278,7 +441,9 @@ async def translate_elements(
         out, call_usage, _payload = await call_openrouter_structured(
             model=model,
             system_prompt=LEGAL_ENGLISH_PROMPT,
-            user_content=page_user_prompt(pending, feedback=feedback),
+            user_content=page_user_prompt(
+                pending, feedback=feedback, source_language=source_language
+            ),
             response_model=TranslatedPage,
             client=client,
             max_tokens=16000,
@@ -287,7 +452,7 @@ async def translate_elements(
         apply_page_translation(pending, out)  # type: ignore[arg-type]
         feedback = {}
         for element in pending:
-            reason = review_element(element)
+            reason = review_element(element, source_language=source_language)
             if reason:
                 feedback[element.id] = reason
         pending = [element for element in pending if element.id in feedback]
@@ -328,15 +493,23 @@ async def translate_pages(
     pages: list[PageModel],
     *,
     model: str,
+    source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[PageModel], list[FlaggedBlock], dict[str, Any]]:
     gate = asyncio.Semaphore(4)
     page_of = {element.id: page.page for page in pages for element in page.elements}
+    language = source_language or document_language(
+        [element.source_text() for page in pages for element in page.elements]
+    )
 
     async def one(elements: list[Element]) -> tuple[list[FlaggedBlock], LlmUsage]:
         async with gate:
             return await translate_elements(
-                elements, model=model, page_of=page_of, client=client
+                elements,
+                model=model,
+                page_of=page_of,
+                source_language=language,
+                client=client,
             )
 
     results = await asyncio.gather(
@@ -347,7 +520,134 @@ async def translate_pages(
     for page_flags, page_usage in results:
         usage = usage.plus(page_usage)
         flagged.extend(page_flags)
+    usage = usage.plus(
+        await verify_translation(
+            pages, model=model, source_language=language, client=client
+        )
+    )
+    apply_indian_name_fixes(pages)
     return pages, flagged, _usage_payload(usage)
+
+
+# Misspellings that cannot be an Indian State or Union Territory.
+_STATE_FIXES = (
+    (re.compile(r"\bUtter Pradesh\b", re.IGNORECASE), "Uttar Pradesh"),
+    (re.compile(r"\bMaharastra\b", re.IGNORECASE), "Maharashtra"),
+    (re.compile(r"\bChattisgarh\b", re.IGNORECASE), "Chhattisgarh"),
+    (re.compile(r"\bPondicherry\b", re.IGNORECASE), "Puducherry"),
+)
+
+_VERIFY_PROMPT = """You verify an English translation for filing in an Indian court. The papers are for the Supreme Court of India and the Indian High Courts. You see the source and the English.
+
+Check every element against its source. Correct the English only where it does not match the source: a missed or added word, a reversed meaning, a source-language word left untranslated, a quotation that does not follow the source words, or an impossible Indian State or court name. There is no State named Utter Pradesh. Write Uttar Pradesh.
+
+Do not rewrite an element that already matches the source. Do not replace the translation with any official English judgment. Do not add a fact the source does not contain. Keep every number, date, and identifier. Return the same ids. Return JSON only."""
+
+
+def correct_indian_names(text: str) -> str:
+    """Fix a State name that cannot exist. Leave every other word."""
+    fixed = text
+    for pattern, replacement in _STATE_FIXES:
+        fixed = pattern.sub(
+            lambda match, name=replacement: name.upper()
+            if match.group(0).isupper()
+            else name,
+            fixed,
+        )
+    return fixed
+
+
+def apply_indian_name_fixes(pages: list[PageModel]) -> None:
+    for page in pages:
+        for element in page.elements:
+            if element.english:
+                element.english = correct_indian_names(element.english)
+            if element.english_rows:
+                element.english_rows = [
+                    [correct_indian_names(cell) for cell in row]
+                    for row in element.english_rows
+                ]
+
+
+async def verify_translation(
+    pages: list[PageModel],
+    *,
+    model: str,
+    source_language: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> LlmUsage:
+    """One last call: check the English against the source, and correct only a mismatch."""
+    elements = [
+        element
+        for page in pages
+        for element in page.elements
+        if element.kind != "rule" and (element.english or element.english_rows)
+    ]
+    usage = LlmUsage(model=model)
+    if not elements:
+        return usage
+    payload = []
+    for element in elements:
+        item: dict[str, Any] = {"id": element.id, "kind": element.kind}
+        if element.kind in ROW_KINDS:
+            item["source_rows"] = element.rows or []
+            item["english_rows"] = element.english_rows or []
+        else:
+            item["source"] = element.text
+            item["english"] = element.english or ""
+        payload.append(item)
+    language = (
+        f"The source language of this whole file is {source_language}. "
+        "Read every source word in that language.\n"
+        if source_language
+        else ""
+    )
+    try:
+        out, call_usage, _payload = await call_openrouter_structured(
+            model=model,
+            system_prompt=_VERIFY_PROMPT,
+            user_content=(
+                language
+                + "Verify each English element against its source. "
+                "Return the same ids, with the verified English.\n"
+                + json.dumps({"elements": payload}, ensure_ascii=False)
+            ),
+            response_model=TranslatedPage,
+            client=client,
+            max_tokens=16000,
+        )
+    except LLMFatalError:
+        raise
+    except LLMError:
+        return usage
+    usage = usage.plus(call_usage)
+    by_id = {item.id: item for item in out.elements}  # type: ignore[attr-defined]
+    for element in elements:
+        item = by_id.get(element.id)
+        if item is None:
+            continue
+        if element.kind in ROW_KINDS:
+            rows = [[clean_english(cell) for cell in row] for row in item.rows]
+            source_rows = element.rows or []
+            if len(rows) != len(source_rows) or any(
+                len(row) != len(source_row)
+                for row, source_row in zip(rows, source_rows, strict=False)
+            ):
+                continue
+            if number_tokens(element.source_text()) != number_tokens(rows_text(rows)):
+                continue
+            element.english_rows = rows or None
+            element.english = rows_text(rows) if rows else element.english
+            continue
+        english = clean_english(item.english)
+        if not english:
+            continue
+        if number_tokens(element.source_text()) - number_tokens(english):
+            continue
+        if number_tokens(english) - number_tokens(element.source_text()):
+            continue
+        element.english = english
+    return usage
 
 
 def _usage_payload(usage: LlmUsage, *, reader_pages: int = 0) -> dict[str, Any]:

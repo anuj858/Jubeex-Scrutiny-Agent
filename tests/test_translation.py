@@ -16,7 +16,7 @@ from extraction_review.api import JOBS, app
 from extraction_review.job_progress import progress_for_status
 from extraction_review.llm import LlmUsage
 from extraction_review.queue import queue_kind
-from extraction_review.translation.blocks import NoTextLayerError
+from extraction_review.translation.blocks import page_text_lines
 from extraction_review.translation.docx_render import render_docx
 from extraction_review.translation.glossary import glossary_note
 from extraction_review.translation.handwriting import (
@@ -25,13 +25,20 @@ from extraction_review.translation.handwriting import (
     fills_note,
     unagreed,
 )
-from extraction_review.translation.html_render import document_html
+from extraction_review.translation.html_render import (
+    MARGIN_BOTTOM_PT,
+    PAGE_HEIGHT_PT,
+    document_html,
+)
 from extraction_review.translation.layout import (
     fidelity_problems,
     layout_page,
+    layout_pages,
     layout_user_content,
     page_from_layout,
     page_from_lines,
+    page_from_typed_page,
+    page_is_printed_prose,
     sanitize_inline,
 )
 from extraction_review.translation.models import (
@@ -53,6 +60,7 @@ from extraction_review.translation.page_model import (
     SourceLine,
     SourcePage,
     add_true_copy_line,
+    apply_continuations,
 )
 from extraction_review.translation.readers import (
     _pdf_script,
@@ -69,6 +77,7 @@ from extraction_review.translation.translate import (
     TranslatedElement,
     TranslatedPage,
     clean_english,
+    element_is_already_english,
     indic_to_western,
     page_user_prompt,
     review_element,
@@ -95,6 +104,15 @@ from extraction_review.worker import process_message
 def _no_artifact_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AWS_S3_BUCKET", raising=False)
     monkeypatch.delenv("JUBEEX_ARTIFACT_BUCKET", raising=False)
+
+
+def _mock_jev(monkeypatch: pytest.MonkeyPatch, needs_ocr: bool) -> None:
+    async def _decide(*_args: object, **_kwargs: object):
+        return needs_ocr, LlmUsage(model="typesafe/jev-1.14")
+
+    monkeypatch.setattr(
+        "extraction_review.translation.read_mode._jev_needs_ocr", _decide
+    )
 
 
 def _typed_pdf() -> bytes:
@@ -129,7 +147,7 @@ def _source(*texts: str, reader: str = "google-cloud-vision") -> SourcePage:
     )
 
 
-def _layout_out(*elements: dict) -> LayoutPageOut:
+def _layout_out(*elements: dict, continues_previous: bool = False) -> LayoutPageOut:
     defaults = {
         "text": "",
         "rows": [],
@@ -142,6 +160,7 @@ def _layout_out(*elements: dict) -> LayoutPageOut:
     return LayoutPageOut(
         elements=[LayoutElementOut(**{**defaults, **element}) for element in elements],
         skipped=["round seal"],
+        continues_previous=continues_previous,
     )
 
 
@@ -222,13 +241,33 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
+def test_translation_defaults_a_missing_tier_to_high(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    async def _capture(_job: object, event: object) -> None:
+        seen.append(event.model_tier)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr("extraction_review.api._start_translation", _capture)
+    base = {"download_url": "https://example.com/petition.pdf"}
+    for payload in (
+        base,
+        {**base, "model_tier": None},
+        {**base, "model_tier": "  "},
+        {**base, "model_tier": "low"},
+    ):
+        response = client.post("/v1/translations", json=payload)
+        assert response.status_code == 202
+    assert seen == ["high", "high", "high", "low"]
+
+
 def test_translation_accepts_high_and_low(client: TestClient) -> None:
     for tier in ("high", "low"):
         response = client.post(
             "/v1/translations",
             json={
                 "model_tier": tier,
-                "handwritten_or_scanned": False,
                 "download_url": "https://example.com/petition.pdf",
             },
         )
@@ -254,19 +293,11 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"handwritten_or_scanned": False, "download_url": "https://example.com/a.pdf"},
-        {"model_tier": "low", "download_url": "https://example.com/a.pdf"},
         {
             "model_tier": "medium",
-            "handwritten_or_scanned": False,
             "download_url": "https://example.com/a.pdf",
         },
-        {
-            "model_tier": "low",
-            "handwritten_or_scanned": "false",
-            "download_url": "https://example.com/a.pdf",
-        },
-        {"model_tier": "high", "handwritten_or_scanned": True},
+        {"model_tier": "high"},
     ],
 )
 def test_translation_rejects_bad_request(client: TestClient, payload: dict) -> None:
@@ -276,6 +307,199 @@ def test_translation_rejects_bad_request(client: TestClient, payload: dict) -> N
 
 def test_translation_uses_the_ingestion_queue() -> None:
     assert queue_kind("translation") == "process_file"
+
+
+@pytest.mark.asyncio
+async def test_a_picture_plus_real_text_asks_gemini(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def _decide(*_args: object, **_kwargs: object):
+        seen.append("jev")
+        return True, LlmUsage(model="typesafe/jev-1.14")
+
+    monkeypatch.setattr(
+        "extraction_review.translation.read_mode._jev_needs_ocr",
+        _decide,
+    )
+    document = pymupdf.open()
+    page = document.new_page()
+    pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8), 0)
+    pixmap.clear_with(255)
+    page.insert_image(pymupdf.Rect(72, 72, 180, 180), pixmap=pixmap)
+    page.insert_text(
+        (72, 240),
+        "IN THE SUPREME COURT the petitioner states the facts.",
+        fontsize=12,
+    )
+    pdf = document.tobytes()
+    document.close()
+    from extraction_review.translation.read_mode import page_ocr_flags
+
+    flags, _usage = await page_ocr_flags(pdf)
+    assert flags == [True]
+    assert seen == ["jev"]
+
+
+@pytest.mark.asyncio
+async def test_jev_stops_after_the_first_scanned_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+
+    async def _decide(*_args: object, **_kwargs: object):
+        seen.append(len(seen) + 1)
+        return True, LlmUsage(model="typesafe/jev-1.14")
+
+    monkeypatch.setattr(
+        "extraction_review.translation.read_mode._jev_needs_ocr",
+        _decide,
+    )
+    document = pymupdf.open()
+    for text in ("scanned letter", "typed table", "scanned reply"):
+        page = document.new_page()
+        page.insert_text((72, 80), text, fontsize=12)
+    pdf = document.tobytes()
+    document.close()
+    from extraction_review.translation.read_mode import page_ocr_flags
+
+    flags, _usage = await page_ocr_flags(pdf)
+    assert flags == [True, True, True]
+    assert seen == [1]
+
+
+@pytest.mark.asyncio
+async def test_jev_keeps_checking_while_pages_are_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+
+    async def _decide(*_args: object, **_kwargs: object):
+        seen.append(len(seen) + 1)
+        return len(seen) == 2, LlmUsage(model="typesafe/jev-1.14")
+
+    monkeypatch.setattr(
+        "extraction_review.translation.read_mode._jev_needs_ocr",
+        _decide,
+    )
+    document = pymupdf.open()
+    for text in ("typed first page", "scanned middle page", "typed last page"):
+        page = document.new_page()
+        page.insert_text((72, 80), text, fontsize=12)
+    pdf = document.tobytes()
+    document.close()
+    from extraction_review.translation.read_mode import page_ocr_flags
+
+    flags, _usage = await page_ocr_flags(pdf)
+    assert flags == [True, True, True]
+    assert seen == [1, 2]
+
+
+def test_translation_poll_returns_only_the_public_fields(
+    client: TestClient,
+) -> None:
+    from extraction_review.api import JobState
+
+    running = JobState(job_id="job-running", kind="translation")
+    JOBS[running.job_id] = running
+    body = client.get("/v1/jobs/job-running").json()
+    assert set(body) == {
+        "job_id",
+        "kind",
+        "status",
+        "progress",
+        "stage",
+        "stage_message",
+        "result",
+        "error",
+    }
+    assert body["status"] == "running"
+    assert body["progress"] == 2
+    assert body["stage"] == "queued"
+    assert body["stage_message"] == "Job accepted"
+    assert body["result"] is None
+
+    done = JobState(job_id="job-done", kind="translation")
+    done.status = "completed"
+    done.progress = 100
+    done.stage = "completed"
+    done.stage_message = "Job completed"
+    done.result = {
+        "type": "TranslationResult",
+        "model_tier": "high",
+        "handwritten_or_scanned": True,
+        "reader": "mistral-ocr",
+        "reader_model": "upstage/solar-mini4",
+        "translator": "google/gemini-3.8-flash",
+        "pdf_url": "https://storage.example/english.pdf",
+        "docx_url": None,
+        "renderer": "chromium",
+        "page_count": 3,
+        "block_count": 12,
+        "flagged_blocks": [],
+        "omitted_block_ids": [],
+        "cached": False,
+        "usage": {
+            "cost_usd": 0.04,
+            "prompt_tokens": 100,
+            "reader_cost_usd": 0.01,
+        },
+        "artifacts": {"translation_pdf": {"key": "internal"}},
+    }
+    JOBS[done.job_id] = done
+    body = client.get("/v1/jobs/job-done").json()
+    assert set(body) == {
+        "job_id",
+        "kind",
+        "status",
+        "progress",
+        "stage",
+        "stage_message",
+        "result",
+        "error",
+    }
+    assert body["progress"] == 100
+    assert body["stage_message"] == "Job completed"
+    assert body["result"] == {
+        "pdf_url": "https://storage.example/english.pdf",
+        "usage": {"cost_usd": 0.04},
+        "suggestions": [],
+    }
+    assert "reader" not in body["result"]
+    assert "prompt_tokens" not in body["result"]["usage"]
+
+    done.result["suggestions"] = [
+        {
+            "id": "p1e3",
+            "page": 1,
+            "sentence": "The appellant carried 10 kg of poppy straw.",
+            "source_word": "kaani",
+            "current": "poppy straw",
+            "alternatives": ["opium", "poppy straw", "cannabis"],
+            "reason": "substance",
+            "legal_effect": "Opium, poppy straw, and cannabis are different substances.",
+            "reader": "mistral-ocr",
+        }
+    ]
+    body = client.get("/v1/jobs/job-done").json()
+    assert body["result"]["suggestions"] == [
+        {
+            "serial": 1,
+            "id": "p1e3",
+            "page": 1,
+            "sentence": "The appellant carried 10 kg of poppy straw.",
+            "source_word": "kaani",
+            "current": "poppy straw",
+            "alternatives": ["opium", "poppy straw", "cannabis"],
+            "reason": "substance",
+            "legal_effect": "Opium, poppy straw, and cannabis are different substances.",
+        }
+    ]
+    assert "longest" not in body["result"]["suggestions"][0]
+    assert "reader" not in body["result"]
+    assert "reader" not in body["result"]["suggestions"][0]
+    assert set(body["result"]["usage"]) == {"cost_usd"}
 
 
 def test_translation_progress_stages() -> None:
@@ -337,10 +561,11 @@ def test_vision_response_becomes_lines_in_points() -> None:
 
 
 @pytest.mark.asyncio
-async def test_typed_pdf_reads_its_text_layer_for_free() -> None:
-    read = await read_source_pages(
-        _typed_pdf(), handwritten_or_scanned=False, model_tier="low"
-    )
+async def test_typed_pdf_reads_its_text_layer_for_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_jev(monkeypatch, False)
+    read = await read_source_pages(_typed_pdf(), model_tier="low")
     assert read.reader == "pymupdf"
     assert read.from_text_layer is True
     texts = [line.text for line in read.pages[0].lines]
@@ -349,41 +574,112 @@ async def test_typed_pdf_reads_its_text_layer_for_free() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unmarked_noisy_text_layer_is_not_sent_to_ocr(
+async def test_one_scanned_page_sends_the_whole_file_to_ocr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _forbidden(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("OCR was called")
+    async def _flags(*_args: object, **_kwargs: object):
+        return [True, False, True], LlmUsage(model="typesafe/jev-1.14")
+
+    async def _vision(*_args: object, **_kwargs: object):
+        raise VisionUnavailableError("Cloud Vision 403")
+
+    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
+        del source_language, client, model_tier
+        document = pymupdf.open(stream=pdf, filetype="pdf")
+        try:
+            blocks = [
+                Block(
+                    id=f"b{index}",
+                    page=index,
+                    type="paragraph",
+                    source=f"ocr page {index}",
+                )
+                for index in range(1, document.page_count + 1)
+            ]
+            return blocks, document.page_count, LlmUsage(model="mistral")
+        finally:
+            document.close()
 
     monkeypatch.setattr(
-        "extraction_review.translation.sources.vision_page_lines", _forbidden
+        "extraction_review.translation.sources.page_ocr_flags", _flags
     )
     monkeypatch.setattr(
-        "extraction_review.translation.sources.read_scanned_blocks", _forbidden
+        "extraction_review.translation.sources.vision_page_lines", _vision
+    )
+    monkeypatch.setattr(
+        "extraction_review.translation.sources.read_scanned_blocks", _scan
     )
     document = pymupdf.open()
-    page = document.new_page()
-    page.insert_text((72, 80), "Deed of alteration ^ ^ ^ ^ ^ " * 12, fontsize=11)
+    for text in ("scanned letter", "typed table page", "scanned reply"):
+        page = document.new_page()
+        page.insert_text((72, 80), text, fontsize=12)
     pdf = document.tobytes()
     document.close()
-    read = await read_source_pages(pdf, handwritten_or_scanned=False, model_tier="low")
-    assert read.reader == "pymupdf"
-    assert read.from_text_layer is True
-    assert "Deed of alteration" in read.pages[0].lines[0].text
+    read = await read_source_pages(pdf, model_tier="high")
+    assert read.ocr_pages == [True, True, True]
+    assert read.from_text_layer is False
+    assert [page.reader for page in read.pages] == [MISTRAL_OCR_ENGINE] * 3
+    assert [page.lines[0].text for page in read.pages] == [
+        "ocr page 1",
+        "ocr page 2",
+        "ocr page 3",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_typed_pdf_without_text_names_the_flag() -> None:
-    with pytest.raises(NoTextLayerError, match="handwritten_or_scanned"):
-        await read_source_pages(
-            _blank_pdf(), handwritten_or_scanned=False, model_tier="low"
-        )
+async def test_broken_font_text_is_sent_to_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_jev(monkeypatch, True)
+    async def _vision(*_args: object, **_kwargs: object):
+        raise VisionUnavailableError("Cloud Vision 403")
+
+    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
+        del pdf, source_language, client, model_tier
+        block = Block(id="b1", page=1, type="paragraph", source="readable words")
+        return [block], 1, LlmUsage(model="mistral")
+
+    monkeypatch.setattr(
+        "extraction_review.translation.sources.vision_page_lines", _vision
+    )
+    monkeypatch.setattr(
+        "extraction_review.translation.sources.read_scanned_blocks", _scan
+    )
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 80), "²æÃ ªÀÄºÁAvÉÃ±ï «gÀÄzÀÞ ²æÃªÀÄw £ÉÃvÁæªÀw " * 8, fontsize=11)
+    pdf = document.tobytes()
+    document.close()
+    read = await read_source_pages(pdf, model_tier="low")
+    assert read.from_text_layer is False
+    assert read.reader == MISTRAL_OCR_ENGINE
+
+
+@pytest.mark.asyncio
+async def test_a_blank_pdf_is_read_as_a_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_jev(monkeypatch, True)
+    async def _vision(*_args: object, **_kwargs: object):
+        raise VisionUnavailableError("Cloud Vision 403")
+
+    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
+        del pdf, source_language, client, model_tier
+        block = Block(id="b1", page=1, type="paragraph", source="scanned words")
+        return [block], 1, LlmUsage(model="mistral")
+
+    monkeypatch.setattr(
+        "extraction_review.translation.sources.vision_page_lines", _vision
+    )
+    monkeypatch.setattr(
+        "extraction_review.translation.sources.read_scanned_blocks", _scan
+    )
+    read = await read_source_pages(_blank_pdf(), model_tier="low")
+    assert read.from_text_layer is False
+    assert read.pages[0].lines[0].text == "scanned words"
 
 
 @pytest.mark.asyncio
 async def test_scan_falls_back_to_the_tier_reader_when_vision_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _mock_jev(monkeypatch, True)
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
@@ -399,14 +695,114 @@ async def test_scan_falls_back_to_the_tier_reader_when_vision_is_off(
     monkeypatch.setattr(
         "extraction_review.translation.sources.read_scanned_blocks", _scan
     )
-    read = await read_source_pages(
-        _typed_pdf(), handwritten_or_scanned=True, model_tier="low"
-    )
+    read = await read_source_pages(_blank_pdf(), model_tier="low")
     assert read.reader == MISTRAL_OCR_ENGINE
     assert read.pages[0].lines[0].text == "गु.र.नं. ४२/२०२१"
 
 
 # Layout layer
+
+
+def test_printed_prose_is_not_sent_to_the_layout_model() -> None:
+    lines = [
+        SourceLine(
+            page=1,
+            text=" ".join(["शब्द"] * 10),
+            bbox=[72, 80 + i * 16, 520, 94 + i * 16],
+        )
+        for i in range(10)
+    ]
+    page = SourcePage(page=1, width=595, height=842, reader="mistral-ocr", lines=lines)
+    assert page_is_printed_prose(page) is True
+    short = SourcePage(
+        page=1,
+        width=595,
+        height=842,
+        reader="mistral-ocr",
+        lines=[SourceLine(page=1, text="नाम", bbox=[72, 80, 120, 94])],
+    )
+    assert page_is_printed_prose(short) is False
+    form_lines = [
+        SourceLine(page=1, text="Name of the applicant", bbox=[72, 80 + i * 14, 220, 92 + i * 14])
+        for i in range(6)
+    ] + [
+        SourceLine(
+            page=1,
+            text=" ".join(["शब्द"] * 10),
+            bbox=[72, 180 + i * 16, 520, 194 + i * 16],
+        )
+        for i in range(6)
+    ]
+    form = SourcePage(
+        page=1, width=595, height=842, reader="mistral-ocr", lines=form_lines
+    )
+    assert page_is_printed_prose(form) is False
+    blank = SourcePage(
+        page=1,
+        width=595,
+        height=842,
+        reader="mistral-ocr",
+        lines=lines
+        + [SourceLine(page=1, text="Date ........", bbox=[72, 260, 200, 274])],
+    )
+    assert page_is_printed_prose(blank) is False
+
+
+def test_typed_page_keeps_a_ruled_table() -> None:
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_text((72, 70), "Right to Information Act", fontsize=14)
+    left, top, right, bottom = 72, 110, 520, 230
+    page.draw_rect(pymupdf.Rect(left, top, right, bottom))
+    page.draw_line((296, top), (296, bottom))
+    page.draw_line((left, 170), (right, 170))
+    page.insert_text((84, 145), "Name of applicant", fontsize=11)
+    page.insert_text((310, 145), "Shri Saksham Gahoi", fontsize=11)
+    page.insert_text((84, 205), "Address", fontsize=11)
+    page.insert_text((310, 205), "69, 2 N 2 Road", fontsize=11)
+    pdf = document.tobytes()
+    document.close()
+    document = pymupdf.open(stream=pdf, filetype="pdf")
+    try:
+        pdf_page = document[0]
+        lines = [
+            SourceLine(
+                page=1,
+                text=str(item["text"]),
+                bbox=[round(float(value), 1) for value in tuple(item["bbox"])[:4]],
+                size=float(item["size"]) if item.get("size") else None,
+                bold=bool(item.get("bold")),
+            )
+            for item in page_text_lines(pdf_page)
+        ]
+        source = SourcePage(
+            page=1,
+            width=595,
+            height=842,
+            reader="pymupdf",
+            lines=lines,
+        )
+        built = page_from_typed_page(source, pdf_page)
+    finally:
+        document.close()
+    tables = [element for element in built.elements if element.kind == "table"]
+    assert tables
+    cells = " ".join(cell for row in tables[0].rows or [] for cell in row)
+    assert "Name of applicant" in cells
+    assert "Shri Saksham Gahoi" in cells
+    assert "69, 2 N 2 Road" in cells
+    outside = " ".join(
+        element.text for element in built.elements if element.kind != "table"
+    )
+    assert "Name of applicant" not in outside
+
+
+def test_english_passthrough_stays_off() -> None:
+    # Romanized Meitei is ASCII. Copying it through left the judgment untranslated.
+    english = Element(kind="paragraph", text="Name of applicant")
+    hindi = Element(kind="paragraph", text="आवेदक का नाम")
+    assert element_is_already_english(english) is False
+    assert element_is_already_english(hindi) is False
 
 
 def test_text_layer_heading_keeps_the_printed_words() -> None:
@@ -630,6 +1026,113 @@ async def test_translation_retries_with_feedback_then_omits(
 # Render
 
 
+def test_only_a_marked_continuation_joins_the_next_page() -> None:
+    pages = [
+        PageModel(
+            page=1,
+            elements=[Element(kind="paragraph", text="मैं परीक्षा में")],
+        ),
+        PageModel(
+            page=2,
+            continues_previous=True,
+            elements=[
+                Element(kind="paragraph", text="70"),
+                Element(kind="paragraph", text="अनुत्तीर्ण रहा।"),
+                Element(kind="paragraph", text="यह मेरा दूसरा अवसर है।"),
+            ],
+        ),
+        PageModel(
+            page=3,
+            continues_previous=False,
+            elements=[Element(kind="paragraph", text="एक अलग पत्र है।")],
+        ),
+    ]
+    apply_continuations(pages)
+    assert pages[1].flows is True
+    assert pages[0].elements[0].text == "मैं परीक्षा में अनुत्तीर्ण रहा।"
+    assert [element.text for element in pages[1].elements] == ["यह मेरा दूसरा अवसर है।"]
+    assert pages[2].flows is False
+    assert pages[2].elements[0].text == "एक अलग पत्र है।"
+    html = document_html(pages)
+    assert 'class="page flow"' in html
+    assert html.count('class="page"') == 2
+
+
+def test_an_unfinished_sentence_stays_apart_when_the_page_is_a_new_paper() -> None:
+    pages = [
+        PageModel(page=1, elements=[Element(kind="paragraph", text="मैं परीक्षा में")]),
+        PageModel(
+            page=2,
+            continues_previous=False,
+            elements=[Element(kind="paragraph", text="नया पत्र।")],
+        ),
+    ]
+    apply_continuations(pages)
+    assert pages[1].flows is False
+    assert pages[0].elements[0].text == "मैं परीक्षा में"
+    assert pages[1].elements[0].text == "नया पत्र।"
+
+
+@pytest.mark.asyncio
+async def test_layout_asks_about_continuation_in_the_same_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def _call(**kwargs: object):
+        seen.append(str(kwargs["user_content"][0]["text"]))  # type: ignore[index]
+        return (
+            _layout_out(
+                {"kind": "paragraph", "text": "hello"},
+                continues_previous="previous page" in seen[-1],
+            ),
+            LlmUsage(model="gemini"),
+            {},
+        )
+
+    monkeypatch.setattr(
+        "extraction_review.translation.layout.call_openrouter_structured", _call
+    )
+    first = SourcePage(
+        page=1,
+        width=595,
+        height=842,
+        reader="mistral-ocr",
+        lines=[SourceLine(page=1, text="The order ends here", bbox=[72, 80, 400, 92])],
+    )
+    second = SourcePage(
+        page=2,
+        width=595,
+        height=842,
+        reader="mistral-ocr",
+        lines=[SourceLine(page=2, text="and the next line.", bbox=[72, 80, 400, 92])],
+    )
+    pages, _usage, _rejected = await layout_pages([first, second], [b"a", b"b"])
+    assert "Last lines of the previous page" not in seen[0]
+    assert "Last lines of the previous page" in seen[1]
+    assert "The order ends here" in seen[1]
+    assert pages[0].continues_previous is False
+    assert pages[1].continues_previous is True
+
+
+def test_a_long_numbered_paragraph_is_not_a_hanging_list() -> None:
+    page = PageModel(
+        page=1,
+        elements=[
+            Element(
+                kind="list_item",
+                english=(
+                    "1. Being aggrieved by the setting aside of the order of discharge "
+                    "passed by the Special Court, the accused has filed this petition."
+                ),
+            )
+        ],
+    )
+    html = document_html([page])
+    assert '<span class="marker">' not in html
+    assert "1. Being aggrieved" in html
+
+
 def test_html_has_one_page_per_source_page_and_reference_styles() -> None:
     html = document_html(_translated_pages())
     assert html.count('<section class="page"') == 2
@@ -674,6 +1177,345 @@ def test_page_gets_only_the_glossary_entries_it_contains() -> None:
     )
     assert "ნოტარიუსი = Notary" in prompt
     assert "Glossary" not in LEGAL_ENGLISH_PROMPT
+    assert "vernacular gloss" in LEGAL_ENGLISH_PROMPT
+    assert "official English text of a statute" in LEGAL_ENGLISH_PROMPT
+    assert "Romanized Meitei is Meitei" in LEGAL_ENGLISH_PROMPT
+
+
+def test_the_whole_file_keeps_one_source_language() -> None:
+    from extraction_review.translation.translate import document_language
+
+    meitei = (
+        "Waayel chatthariba waathok madudi waakatlibasina kaani kilo 10 purammi "
+        "amasung mitna uhouba loinamak pulis ophisaar ngaktani haaina mot pi."
+    )
+    assert document_language([meitei]) == "Meitei"
+    assert document_language(["याचिकाकर्ता के विद्वान अधिवक्ता"]) == "Hindi"
+    assert document_language([meitei], "mni") == "Meitei"
+    prompt = page_user_prompt(
+        [Element(id="p1e1", kind="paragraph", text=meitei)],
+        source_language="Meitei",
+    )
+    assert "source language of this whole file is Meitei" in prompt
+    leftover = Element(
+        id="p1e1",
+        kind="paragraph",
+        text=meitei,
+        english="The appellant amasung the police.",
+    )
+    assert review_element(leftover, source_language="Meitei")
+    translated = Element(
+        id="p1e1",
+        kind="paragraph",
+        text=meitei,
+        english="The appellant and the police witnesses only.",
+    )
+    assert review_element(translated, source_language="Meitei") is None
+    from extraction_review.translation.translate import correct_indian_names
+
+    assert "Indian courts" in LEGAL_ENGLISH_PROMPT
+    from extraction_review.translation.translate import _VERIFY_PROMPT
+
+    assert "official English judgment" in _VERIFY_PROMPT
+    assert correct_indian_names("STATE OF UTTER PRADESH") == "STATE OF UTTAR PRADESH"
+    assert correct_indian_names("State of Utter Pradesh") == "State of Uttar Pradesh"
+
+
+def test_verdict_filter_keeps_an_ambiguous_substance_and_drops_a_clear_section() -> None:
+    from extraction_review.translation.suggestions import filter_suggestions
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e3",
+                    kind="paragraph",
+                    text="Waakatlibasina kaani kilo 10 purammi.",
+                    english="The appellant carried 10 kg of poppy straw.",
+                ),
+                Element(
+                    id="p1e4",
+                    kind="paragraph",
+                    text="NDPS Act ki section 15 da.",
+                    english="Under Section 15 of the NDPS Act.",
+                ),
+            ],
+        )
+    ]
+    kept = filter_suggestions(
+        [
+            {
+                "id": "p1e4",
+                "page": 1,
+                "sentence": "Under Section 15 of the NDPS Act.",
+                "source_word": "15",
+                "current": "15",
+                "alternatives": ["15", "16"],
+                "reason": "provision",
+                "legal_effect": "A different section can change the charge.",
+            },
+            {
+                "id": "p1e3",
+                "page": 1,
+                "sentence": "The appellant carried 10 kg of poppy straw.",
+                "source_word": "kaani",
+                "current": "poppy straw",
+                "alternatives": ["opium", "poppy straw", "cannabis"],
+                "reason": "substance",
+                "legal_effect": "Opium, poppy straw, and cannabis are different substances.",
+            },
+            {
+                "id": "p1e3",
+                "page": 1,
+                "sentence": "The appellant carried 10 kg of poppy straw.",
+                "source_word": "10",
+                "current": "10 kg",
+                "alternatives": ["10 kg", "1 kg"],
+                "reason": "quantity",
+                "legal_effect": "A different quantity can change the punishment.",
+            },
+        ],
+        pages,
+    )
+    assert len(kept) == 1
+    suggestion = kept[0]
+    assert suggestion.serial == 1
+    assert suggestion.id == "p1e3"
+    assert suggestion.source_word == "kaani"
+    assert suggestion.current == "poppy straw"
+    assert suggestion.alternatives == ["poppy straw", "opium", "cannabis"]
+    assert suggestion.reason == "substance"
+    assert "different substances" in suggestion.legal_effect
+    assert not hasattr(suggestion, "longest")
+    assert pages[0].elements[0].english == "The appellant carried 10 kg of poppy straw."
+
+
+def test_verdict_filter_keeps_every_outcome_changing_kind() -> None:
+    from extraction_review.translation.suggestions import filter_suggestions
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="Mahakna pot adu nakanda phanglammi.",
+                    english="He was found near the article.",
+                ),
+                Element(
+                    id="p1e2",
+                    kind="paragraph",
+                    text="Mahakna pot adu khangdana purammi.",
+                    english="He carried the article.",
+                ),
+                Element(
+                    id="p1e3",
+                    kind="paragraph",
+                    text="Mahakna pot adu thajade.",
+                    english="He possessed the article.",
+                ),
+                Element(
+                    id="p1e4",
+                    kind="paragraph",
+                    text="Mitna uhouba aduna hairi.",
+                    english="The witness said so.",
+                ),
+            ],
+        )
+    ]
+    kept = filter_suggestions(
+        [
+            {
+                "id": "p1e1",
+                "page": 1,
+                "sentence": "He was found near the article.",
+                "source_word": "nakanda",
+                "current": "found near",
+                "alternatives": ["found near", "in possession of"],
+                "reason": "possession",
+                "legal_effect": "Found near is not the same allegation as possession.",
+            },
+            {
+                "id": "p1e2",
+                "page": 1,
+                "sentence": "He carried the article.",
+                "source_word": "khangdana",
+                "current": "carried",
+                "alternatives": ["carried", "knowingly carried"],
+                "reason": "knowledge",
+                "legal_effect": "Knowledge can change liability.",
+            },
+            {
+                "id": "p1e3",
+                "page": 1,
+                "sentence": "He possessed the article.",
+                "source_word": "thajade",
+                "current": "possessed",
+                "alternatives": ["possessed", "did not possess"],
+                "reason": "negation",
+                "legal_effect": "A negation can reverse the allegation.",
+            },
+            {
+                "id": "p1e4",
+                "page": 1,
+                "sentence": "The witness said so.",
+                "source_word": "Mitna uhouba",
+                "current": "witness",
+                "alternatives": ["witness", "accused"],
+                "reason": "identity",
+                "legal_effect": "The role of the person can change the case.",
+            },
+            {
+                "id": "p1e2",
+                "page": 1,
+                "sentence": "He carried the article.",
+                "source_word": "purammi",
+                "current": "carried",
+                "alternatives": ["carried", "cultivated", "transported"],
+                "reason": "action",
+                "legal_effect": "The alleged action can change the offence.",
+            },
+        ],
+        pages,
+    )
+    assert [item.reason for item in kept] == [
+        "possession",
+        "knowledge",
+        "negation",
+        "identity",
+        "action",
+    ]
+    assert [item.serial for item in kept] == [1, 2, 3, 4, 5]
+    assert all(item.legal_effect for item in kept)
+
+
+def test_verdict_filter_keeps_two_suggestions_in_the_same_category() -> None:
+    from extraction_review.translation.suggestions import filter_suggestions
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="Mahakki adhikar lei haaina hairi.",
+                    english="He is entitled to the relief.",
+                ),
+                Element(
+                    id="p1e2",
+                    kind="paragraph",
+                    text="Waakat adu loukhattuna thamkhi.",
+                    english="The petition was admitted.",
+                ),
+            ],
+        )
+    ]
+    kept = filter_suggestions(
+        [
+            {
+                "id": "p1e1",
+                "page": 1,
+                "sentence": "He is entitled to the relief.",
+                "source_word": "adhikar lei",
+                "current": "entitled",
+                "alternatives": ["entitled", "liable"],
+                "reason": "rights",
+                "legal_effect": "A right and a liability are legally different.",
+            },
+            {
+                "id": "p1e1",
+                "page": 1,
+                "sentence": "He is entitled to the relief.",
+                "source_word": "hairi",
+                "current": "relief",
+                "alternatives": ["relief", "compensation"],
+                "reason": "rights",
+                "legal_effect": "The claimed right can change the remedy.",
+            },
+            {
+                "id": "p1e2",
+                "page": 1,
+                "sentence": "The petition was admitted.",
+                "source_word": "loukhattuna",
+                "current": "admitted",
+                "alternatives": ["admitted", "dismissed"],
+                "reason": "procedure",
+                "legal_effect": "Admission and dismissal are different court actions.",
+            },
+        ],
+        pages,
+    )
+    assert [item.reason for item in kept] == ["rights", "rights", "procedure"]
+    assert [item.serial for item in kept] == [1, 2, 3]
+
+
+def test_verdict_call_collects_every_kind_of_open_word() -> None:
+    from extraction_review.translation.suggestions import (
+        SuggestionDraft,
+        SuggestionsOut,
+        drafts_from_output,
+    )
+
+    out = SuggestionsOut(
+        suggestions=[
+            SuggestionDraft(
+                id="p1e4",
+                page=1,
+                sentence="He was found near the article.",
+                source_word="nakanda",
+                current="found near",
+                alternatives=["found near", "in possession of"],
+                reason="possession",
+                legal_effect="Found near is not possession.",
+            ),
+            SuggestionDraft(
+                id="p1e1",
+                page=1,
+                sentence="The sample was a narcotic drug.",
+                source_word="mayaai kaaba potlam",
+                current="narcotic drug",
+                alternatives=["narcotic drug", "psychotropic substance"],
+                reason="substance",
+                legal_effect="The class of substance can change the charge.",
+            ),
+            SuggestionDraft(
+                id="p1e2",
+                page=1,
+                sentence="He carried the article.",
+                source_word="purammi",
+                current="carried",
+                alternatives=["carried", "possessed"],
+                reason="action",
+                legal_effect="The alleged action can change the offence.",
+            ),
+            SuggestionDraft(
+                id="p1e3",
+                page=1,
+                sentence="The burden does not shift at once.",
+                source_word="yaaroi",
+                current="does not shift",
+                alternatives=["does not shift", "shifts"],
+                reason="negation",
+                legal_effect="A reversed burden can change the outcome.",
+            ),
+        ]
+    )
+    drafts = drafts_from_output(out)
+    assert [item.reason for item in drafts] == [
+        "possession",
+        "substance",
+        "action",
+        "negation",
+    ]
+    assert [item.source_word for item in drafts] == [
+        "nakanda",
+        "mayaai kaaba potlam",
+        "purammi",
+        "yaaroi",
+    ]
 
 
 def test_handwriting_keeps_only_words_two_reads_agree_on() -> None:
@@ -725,12 +1567,33 @@ def test_agreed_fills_become_layout_hints() -> None:
 
 def test_copy_ends_with_the_true_translated_copy_line() -> None:
     pages = add_true_copy_line(_translated_pages())
-    html = document_html(pages)
-    assert html.rindex(TRUE_COPY_LINE) > html.rindex("Disclaimer")
+    assert TRUE_COPY_LINE not in document_html(pages)
     document = Document(io.BytesIO(render_docx(pages)))
-    last = [p for p in document.paragraphs if p.text.strip()][-1]
-    assert last.text == TRUE_COPY_LINE
-    assert last.runs[0].bold is True
+    footer = document.sections[-1].footer.paragraphs[0]
+    assert footer.text == TRUE_COPY_LINE
+    assert footer.runs[0].bold is True
+    assert all(paragraph.text != TRUE_COPY_LINE for paragraph in document.paragraphs)
+
+
+def test_true_copy_stays_inside_the_last_page_margin() -> None:
+    sentence = "The court recorded the evidence and heard both sides on this point. "
+    body = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(id=f"p1e{index}", kind="paragraph", english=sentence)
+                for index in range(1, 48)
+            ],
+        )
+    ]
+    plain = pymupdf.open(stream=story_pdf(body), filetype="pdf")
+    stamped = pymupdf.open(stream=story_pdf(add_true_copy_line(body)), filetype="pdf")
+    assert stamped.page_count == plain.page_count
+    hits = stamped[-1].search_for(TRUE_COPY_LINE)
+    assert hits
+    assert hits[0].y0 >= PAGE_HEIGHT_PT - MARGIN_BOTTOM_PT
+    plain.close()
+    stamped.close()
 
 
 def test_bullets_and_lettered_points_keep_their_marker() -> None:
@@ -961,21 +1824,23 @@ def _patch_pipeline(
     async def _read(
         pdf: bytes,
         *,
-        handwritten_or_scanned: bool,
         model_tier: str,
         source_language=None,
     ):
         del pdf, source_language
-        seen.append(f"read:{model_tier}:{handwritten_or_scanned}")
+        seen.append(f"read:{model_tier}")
         return MagicMock(
             pages=[_source("Case No. 123 of 2024.")],
             reader=reader,
             reader_model=reader,
             usage=LlmUsage(model=reader),
             reader_pages=1,
+            from_text_layer=reader == "pymupdf",
+            ocr_pages=[reader != "pymupdf"],
         )
 
-    async def _fills(pdf: bytes, images):
+    async def _fills(pdf: bytes, images, *, skip=None):
+        del skip
         seen.append("handwriting")
         return [[] for _ in images], LlmUsage(model="handwriting")
 
@@ -985,9 +1850,14 @@ def _patch_pipeline(
         seen.append("layout")
         return _translated_pages(), LlmUsage(model=GEMINI_TRANSLATOR), {}
 
-    async def _translate(pages, *, model: str):
+    async def _translate(pages, *, model: str, source_language=None):
+        del source_language
         seen.append(model)
         return pages, [], {"calls": 1, "cost_usd": None}
+
+    async def _suggestions(pages, *, model: str, source_language=None):
+        del pages, model, source_language
+        return [], LlmUsage(model="suggestions")
 
     async def _render(pages):
         return story_pdf(pages), "pymupdf-story"
@@ -1002,6 +1872,7 @@ def _patch_pipeline(
     monkeypatch.setattr(prefix + "read_fills", _fills)
     monkeypatch.setattr(prefix + "layout_pages", _layout)
     monkeypatch.setattr(prefix + "translate_pages", _translate)
+    monkeypatch.setattr(prefix + "find_verdict_suggestions", _suggestions)
     monkeypatch.setattr(prefix + "render_pdf", _render)
     monkeypatch.setattr(prefix + "visual_review", _review)
 
@@ -1015,16 +1886,15 @@ async def test_typed_low_selects_deepseek_and_caches(
     _patch_pipeline(monkeypatch, reader="pymupdf", seen=seen)
     event = TranslationEvent(
         model_tier="low",
-        handwritten_or_scanned=False,
         download_url="https://example.com/petition.pdf",
     )
     first = await _finish(event)
     second = await _finish(event)
-    assert seen == ["read:low:False", "layout", DEEPSEEK_TRANSLATOR]
+    assert seen == ["read:low", DEEPSEEK_TRANSLATOR]
     assert first.reader == "pymupdf"
     assert first.translator == DEEPSEEK_TRANSLATOR
-    assert first.page_count == 2
-    assert first.block_count == 7
+    assert first.page_count == 1
+    assert first.block_count == 1
     assert first.renderer == "pymupdf-story"
     assert first.cached is False
     assert second.cached is True
@@ -1032,28 +1902,51 @@ async def test_typed_low_selects_deepseek_and_caches(
 
 
 @pytest.mark.asyncio
-async def test_scan_high_selects_gemini_and_reviews_pages(
+async def test_scan_high_writes_the_rendered_pdf_without_review(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clear_translation_cache()
     seen: list[str] = []
     _patch_pipeline(monkeypatch, reader="google-cloud-vision", seen=seen)
+    rendered: dict[str, bytes] = {}
+    uploaded: dict[str, bytes] = {}
+    review_fields: list[object] = []
+
+    async def _render(pages):
+        pdf = story_pdf(pages)
+        rendered["pdf"] = pdf
+        return pdf, "pymupdf-story"
+
+    def _upload_bytes(step: str, body: bytes, **_kwargs: object):
+        if step == "translation_pdf":
+            uploaded["pdf"] = body
+
+    def _upload_json(step: str, payload: dict, **_kwargs: object):
+        if step == "translation_review":
+            review_fields.append(payload.get("visual_review"))
+
+    prefix = "extraction_review.translation.workflow."
+    monkeypatch.setattr(prefix + "render_pdf", _render)
+    monkeypatch.setattr(prefix + "upload_step_bytes", _upload_bytes)
+    monkeypatch.setattr(prefix + "upload_step_json", _upload_json)
     result = await _finish(
         TranslationEvent(
             model_tier="high",
-            handwritten_or_scanned=True,
             download_url="https://example.com/scan.pdf",
         )
     )
     assert seen == [
-        "read:high:True",
+        "read:high",
         "handwriting",
         "layout",
         GEMINI_TRANSLATOR,
-        "review",
     ]
+    assert "review" not in seen
     assert result.reader == "google-cloud-vision"
     assert result.translator == GEMINI_TRANSLATOR
+    assert uploaded["pdf"] == rendered["pdf"]
+    assert review_fields == [{}]
+    assert "review_cost_usd" not in result.usage
 
 
 @pytest.mark.asyncio
@@ -1063,7 +1956,6 @@ async def test_worker_accepts_translation_kind() -> None:
         "kind": "translation",
         "event": {
             "model_tier": "low",
-            "handwritten_or_scanned": False,
             "download_url": "https://example.com/petition.pdf",
         },
     }

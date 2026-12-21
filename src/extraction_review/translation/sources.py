@@ -1,8 +1,11 @@
 """The read layer: exact source characters for every page.
 
-A text layer is free, including one the user left unmarked. OCR runs only when
-handwritten_or_scanned is true: Google Cloud Vision, then the tier's scan
-reader (Mistral OCR for low, Sarvam Parse for high), then Tesseract.
+A usable text layer is read as text. A scan, a photo, handwriting, or a
+broken font is read with Google Cloud Vision, then Mistral OCR, then
+Tesseract. The PDF itself decides which path; the request does not.
+Jev checks pages in order and stops at the first scan. If any page needs
+OCR, the whole file uses the scan path, so one typed page cannot sit
+between two scans with a different layout.
 """
 
 from __future__ import annotations
@@ -17,10 +20,8 @@ import pymupdf
 from extraction_review.llm import LlmUsage
 
 from .blocks import (
-    NoTextLayerError,
     open_pdf,
     page_text_lines,
-    text_layer_chars,
 )
 from .models import (
     PYMUPDF_READER,
@@ -29,6 +30,7 @@ from .models import (
     select_reader_model,
 )
 from .page_model import SourceLine, SourcePage
+from .read_mode import page_ocr_flags
 from .readers import read_positioned_blocks, read_scanned_blocks
 from .vision_ocr import (
     GOOGLE_VISION_READER,
@@ -41,7 +43,6 @@ logger = logging.getLogger(__name__)
 VISION_DPI = 200
 LAYOUT_DPI = 150
 _VISION_CONCURRENCY = 4
-_MIN_TYPED_CHARS = 8
 # Markdown image placeholders and bold markers from the scan readers.
 _READER_MARKUP = re.compile(r"!\[[^\]]*\]\([^)]*\)|\*\*|__")
 
@@ -56,6 +57,7 @@ class SourceRead:
         usage: LlmUsage,
         reader_pages: int,
         from_text_layer: bool,
+        ocr_pages: list[bool] | None = None,
     ) -> None:
         self.pages = pages
         self.reader = reader
@@ -63,6 +65,11 @@ class SourceRead:
         self.usage = usage
         self.reader_pages = reader_pages
         self.from_text_layer = from_text_layer
+        self.ocr_pages = (
+            ocr_pages
+            if ocr_pages is not None
+            else [not from_text_layer] * len(pages)
+        )
 
 
 def page_image(
@@ -84,75 +91,116 @@ def page_sizes(pdf: bytes) -> list[tuple[float, float]]:
         document.close()
 
 
-def needs_ocr(pdf: bytes, *, handwritten_or_scanned: bool) -> bool:
-    """OCR only when the caller says the PDF is scanned or handwritten."""
-    del pdf
-    return handwritten_or_scanned
-
-
 async def read_source_pages(
     pdf: bytes,
     *,
-    handwritten_or_scanned: bool,
     model_tier: str,
     source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> SourceRead:
-    sizes = page_sizes(pdf)
-    if not needs_ocr(pdf, handwritten_or_scanned=handwritten_or_scanned):
-        if text_layer_chars(pdf) < _MIN_TYPED_CHARS:
-            raise NoTextLayerError
-        return SourceRead(
-            _text_layer_pages(pdf),
-            reader=PYMUPDF_READER,
-            reader_model=PYMUPDF_READER,
-            usage=LlmUsage(model=PYMUPDF_READER),
-            reader_pages=len(sizes),
-            from_text_layer=True,
+    ocr_flags, detect_usage = await page_ocr_flags(pdf, client=client)
+    if any(ocr_flags) and not all(ocr_flags):
+        logger.info(
+            "Jev marked pages %s; reading the whole file as a scan",
+            ocr_flags,
         )
-    try:
-        pages = await _vision_pages(pdf, source_language=source_language, client=client)
-        return SourceRead(
-            pages,
-            reader=GOOGLE_VISION_READER,
-            reader_model=GOOGLE_VISION_READER,
-            usage=LlmUsage(model=GOOGLE_VISION_READER),
-            reader_pages=len(sizes),
-            from_text_layer=False,
-        )
-    except VisionUnavailableError as exc:
-        logger.warning("Cloud Vision unavailable (%s); using the tier scan reader", exc)
-    try:
-        blocks, reader_pages, usage = await read_scanned_blocks(
+        ocr_flags = [True] * len(ocr_flags)
+    pages = _text_layer_pages(pdf)
+    usage = detect_usage
+    reader = PYMUPDF_READER
+    reader_model = PYMUPDF_READER
+    reader_pages = 0
+    if any(ocr_flags):
+        ocr_indexes = [index for index, flag in enumerate(ocr_flags) if flag]
+        ocr_pages, ocr_reader, ocr_model, ocr_usage, reader_pages = await _read_ocr_pages(
             pdf,
+            ocr_indexes,
             model_tier=model_tier,
             source_language=source_language,
             client=client,
         )
-        return SourceRead(
-            _pages_from_blocks(blocks, sizes, reader=select_reader(True, model_tier)),
-            reader=select_reader(True, model_tier),
-            reader_model=select_reader_model(True, model_tier),
-            usage=usage,
-            reader_pages=reader_pages,
-            from_text_layer=False,
+        for index, page in ocr_pages.items():
+            pages[index] = page
+        reader = ocr_reader
+        reader_model = ocr_model
+        usage = detect_usage.plus(ocr_usage)
+    return SourceRead(
+        pages,
+        reader=reader,
+        reader_model=reader_model,
+        usage=usage,
+        reader_pages=reader_pages,
+        from_text_layer=not any(ocr_flags),
+        ocr_pages=ocr_flags,
+    )
+
+
+async def _read_ocr_pages(
+    pdf: bytes,
+    indexes: list[int],
+    *,
+    model_tier: str,
+    source_language: str | None,
+    client: httpx.AsyncClient | None,
+) -> tuple[dict[int, SourcePage], str, str, LlmUsage, int]:
+    """OCR only the pages Jev marked, and put them back on their original numbers."""
+    part = _pdf_of_pages(pdf, indexes)
+    try:
+        pages = await _vision_pages(part, source_language=source_language, client=client)
+        found = {
+            indexes[page.page - 1]: _renumber(page, indexes[page.page - 1] + 1)
+            for page in pages
+        }
+        return found, GOOGLE_VISION_READER, GOOGLE_VISION_READER, LlmUsage(model=GOOGLE_VISION_READER), len(indexes)
+    except VisionUnavailableError as exc:
+        logger.warning("Cloud Vision unavailable (%s); using the tier scan reader", exc)
+    try:
+        blocks, reader_pages, usage = await read_scanned_blocks(
+            part,
+            model_tier=model_tier,
+            source_language=source_language,
+            client=client,
         )
+        sizes = page_sizes(part)
+        pages = _pages_from_blocks(blocks, sizes, reader=select_reader(True, model_tier))
+        found = {
+            indexes[page.page - 1]: _renumber(page, indexes[page.page - 1] + 1)
+            for page in pages
+        }
+        return found, select_reader(True, model_tier), select_reader_model(True, model_tier), usage, reader_pages
     except Exception as exc:
         logger.warning(
             "Scan reader failed (%s: %s); trying Tesseract", type(exc).__name__, exc
         )
-        extra = () if handwritten_or_scanned else ("kat",)
-        blocks = await asyncio.to_thread(read_positioned_blocks, pdf, extra_langs=extra)
+        blocks = await asyncio.to_thread(read_positioned_blocks, part)
         if not blocks:
             raise RuntimeError("No reader could read this PDF") from exc
-        return SourceRead(
-            _pages_from_blocks(blocks, sizes, reader="tesseract"),
-            reader="tesseract",
-            reader_model="tesseract",
-            usage=LlmUsage(model="tesseract"),
-            reader_pages=len(sizes),
-            from_text_layer=False,
-        )
+        sizes = page_sizes(part)
+        pages = _pages_from_blocks(blocks, sizes, reader="tesseract")
+        found = {
+            indexes[page.page - 1]: _renumber(page, indexes[page.page - 1] + 1)
+            for page in pages
+        }
+        return found, "tesseract", "tesseract", LlmUsage(model="tesseract"), len(indexes)
+
+
+def _pdf_of_pages(pdf: bytes, indexes: list[int]) -> bytes:
+    source = open_pdf(pdf)
+    output = pymupdf.open()
+    try:
+        for index in indexes:
+            output.insert_pdf(source, from_page=index, to_page=index)
+        return output.tobytes()
+    finally:
+        source.close()
+        output.close()
+
+
+def _renumber(page: SourcePage, number: int) -> SourcePage:
+    page.page = number
+    for line in page.lines:
+        line.page = number
+    return page
 
 
 def _text_layer_pages(pdf: bytes) -> list[SourcePage]:

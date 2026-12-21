@@ -64,7 +64,7 @@ Element kinds
 - heading: a title line, such as "SUMMONS" or a court name.
 - paragraph: body text. Join the lines of one paragraph into one string with no line breaks.
 - quote: an indented quotation or prayer.
-- list_item: a numbered, lettered, or bulleted point. Keep the marker ("1.", "(i)", "(a)") at the start of text; write any bullet, arrow, tick, or pointer mark as "•".
+- list_item: a short ground, prayer, or point. Keep the marker ("1.", "(i)", "(a)") at the start of text; write any bullet, arrow, tick, or pointer mark as "•". A numbered paragraph of a judgment or order ("1." followed by a full sentence) is a paragraph, with the number kept at the start of text.
 - table: a ruled table, a boxed letterhead, or text printed inside a drawn box (one row with one cell); rows of cells with the same number of cells in every row. A cell may use "\\n" between its lines.
 - signature_block: the signatory's printed lines, or a "Notary ---- Name" line. Use "\\n" between lines.
 - footer_note: a disclaimer or small print. A disclaimer that repeats on every page is a footer_note even when it is printed at the top.
@@ -78,6 +78,8 @@ Formatting
 - gap_before is large when a clearly bigger blank space than the usual paragraph spacing sits above the element (two or more empty lines), small for about one empty line, otherwise none.
 - rows is [] unless kind is label_value or table. text is "" when kind is label_value or table.
 
+continues_previous is false on page 1. On later pages it is true only when this page carries on the same document, including a sentence split from the previous page. It is false for a new letter, form, annexure, addressee, or title. A page number alone is not a new document. Use the previous page's last lines when they are given.
+
 Return JSON only."""
 
 
@@ -86,6 +88,7 @@ def layout_user_content(
     image_jpeg: bytes,
     feedback: str = "",
     hints: str = "",
+    previous_tail: str = "",
 ) -> list[dict[str, Any]]:
     lines = []
     for index, line in enumerate(source.lines, start=1):
@@ -96,6 +99,8 @@ def layout_user_content(
         f"OCR lines from {source.reader} (box is x0,y0,x1,y1 in points):\n"
         + ("\n".join(lines) if lines else "(no OCR text; read the image)")
     )
+    if previous_tail.strip():
+        note += "\n\nLast lines of the previous page:\n" + previous_tail.strip()
     if hints:
         note += "\n\n" + hints
     if feedback:
@@ -158,6 +163,7 @@ def page_from_layout(out: LayoutPageOut, source: SourcePage) -> PageModel:
         height=source.height,
         elements=elements,
         skipped=[str(item) for item in out.skipped],
+        continues_previous=bool(out.continues_previous) and source.page > 1,
     )
 
 
@@ -205,6 +211,53 @@ def fidelity_problems(page: PageModel, source: SourcePage) -> list[str]:
             if token.rstrip(".") not in squashed
         )
     return sorted(set(problems))
+
+
+# A dotted or underlined blank is a form field, even on an otherwise long page.
+_BLANK_FILL = re.compile(r"_{3,}|\.{4,}|…{2,}")
+
+
+def page_is_printed_prose(page: SourcePage) -> bool:
+    """True only for a page of running printed paragraphs.
+
+    This does not skip layout. It only decides that a handwriting search
+    would be looking at body text. A form, a letterhead of short lines, or
+    a blank left to be filled stays False, and the search still runs.
+    """
+    lines = [line.text.strip() for line in page.lines if line.text.strip()]
+    if len(lines) < 8 or any(_BLANK_FILL.search(line) for line in lines):
+        return False
+    words = [word for line in lines for word in line.split()]
+    if len(words) < 80:
+        return False
+    long_lines = sum(1 for line in lines if len(line.split()) >= 8)
+    short_lines = sum(1 for line in lines if len(line.split()) <= 3)
+    return long_lines >= 6 and long_lines / len(lines) >= 0.6 and short_lines <= 4
+
+
+def page_has_form_rules(pdf_page: Any) -> bool:
+    """Ruled lines on the page. A scan that is only an image has none."""
+    try:
+        drawings = pdf_page.get_drawings()
+    except Exception:  # noqa: BLE001 - a page we cannot inspect still gets the search
+        return False
+    rules = 0
+    for drawing in drawings:
+        rect = drawing.get("rect")
+        if rect is None:
+            continue
+        width = float(rect.width)
+        height = float(rect.height)
+        if (width >= 36 and height <= 2.5) or (height >= 36 and width <= 2.5):
+            rules += 1
+    return rules >= 6
+
+
+def page_can_skip_handwriting(source: SourcePage, pdf_page: Any) -> bool:
+    """Skip the handwriting search only when the page cannot be a form."""
+    if page_has_form_rules(pdf_page):
+        return False
+    return page_is_printed_prose(source)
 
 
 def page_from_lines(source: SourcePage) -> PageModel:
@@ -259,6 +312,100 @@ def page_from_lines(source: SourcePage) -> PageModel:
     )
 
 
+def _center_in(box: list[float], rect: tuple[float, float, float, float]) -> bool:
+    x = (float(box[0]) + float(box[2])) / 2
+    y = (float(box[1]) + float(box[3])) / 2
+    return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+
+
+def _ruled_table_rows(pdf_page: Any) -> list[tuple[tuple[float, float, float, float], list[list[str]]]]:
+    """Ruled tables only. Text that merely lines up is left as paragraphs."""
+    try:
+        found = pdf_page.find_tables(
+            horizontal_strategy="lines",
+            vertical_strategy="lines",
+        )
+    except Exception:  # noqa: BLE001 - no table is the same as the line path
+        return []
+    tables: list[tuple[tuple[float, float, float, float], list[list[str]]]] = []
+    for table in getattr(found, "tables", []) or []:
+        raw = table.extract() or []
+        rows: list[list[str]] = []
+        for row in raw:
+            cells = [
+                html.escape(" ".join((cell or "").split()), quote=False) for cell in row
+            ]
+            if any(cell for cell in cells):
+                rows.append(cells)
+        if len(rows) < 2:
+            continue
+        width = max(len(row) for row in rows)
+        if width < 2:
+            continue
+        rows = [row + [""] * (width - len(row)) for row in rows]
+        bbox = tuple(float(value) for value in table.bbox)
+        tables.append((bbox, rows))  # type: ignore[arg-type]
+    return tables
+
+
+def page_from_typed_page(source: SourcePage, pdf_page: Any) -> PageModel:
+    """Typed page: ruled tables from the PDF, and the other lines as paragraphs."""
+    tables = _ruled_table_rows(pdf_page)
+    if not tables:
+        return page_from_lines(source)
+    consumed = [False] * len(source.lines)
+    for bbox, _rows in tables:
+        for index, line in enumerate(source.lines):
+            if line.bbox and _center_in(line.bbox, bbox):
+                consumed[index] = True
+
+    pieces: list[tuple[float, list[Element]]] = []
+    group: list[SourceLine] = []
+    emitted: set[int] = set()
+
+    def flush() -> None:
+        if not group:
+            return
+        chunk = page_from_lines(
+            source.model_copy(update={"lines": list(group)})
+        )
+        top = group[0].bbox[1] if group[0].bbox else 0.0
+        pieces.append((float(top), chunk.elements))
+        group.clear()
+
+    for index, line in enumerate(source.lines):
+        if not consumed[index]:
+            group.append(line)
+            continue
+        flush()
+        if not line.bbox:
+            continue
+        for table_index, (bbox, rows) in enumerate(tables):
+            if table_index in emitted or not _center_in(line.bbox, bbox):
+                continue
+            pieces.append(
+                (
+                    float(bbox[1]),
+                    [Element(kind="table", text="", rows=rows)],
+                )
+            )
+            emitted.add(table_index)
+    flush()
+    for table_index, (bbox, rows) in enumerate(tables):
+        if table_index in emitted:
+            continue
+        pieces.append((float(bbox[1]), [Element(kind="table", text="", rows=rows)]))
+    pieces.sort(key=lambda item: item[0])
+    elements = [element for _top, grouped in pieces for element in grouped]
+    return PageModel(
+        page=source.page,
+        width=source.width,
+        height=source.height,
+        elements=elements,
+        layout_source="text-layer",
+    )
+
+
 def _line_align(box: list[float] | None, width: float) -> str:
     if not box or width <= 0:
         return "left"
@@ -271,6 +418,12 @@ def _line_align(box: list[float] | None, width: float) -> str:
     return "justify"
 
 
+def _previous_tail(source: SourcePage) -> str:
+    """The end of a page, so the next layout call can see what it follows."""
+    lines = [line.text.strip() for line in source.lines if line.text.strip()]
+    return "\n".join(lines[-4:])[-400:]
+
+
 async def layout_page(
     source: SourcePage,
     image_jpeg: bytes,
@@ -278,6 +431,7 @@ async def layout_page(
     model: str = LAYOUT_MODEL,
     feedback: str = "",
     hints: str = "",
+    previous_tail: str = "",
     client: httpx.AsyncClient | None = None,
 ) -> tuple[PageModel, LlmUsage, list[str]]:
     """One page through the layout model, the fidelity check, and one retry."""
@@ -289,7 +443,9 @@ async def layout_page(
             out, call_usage, _payload = await call_openrouter_structured(
                 model=model,
                 system_prompt=LAYOUT_SYSTEM_PROMPT,
-                user_content=layout_user_content(source, image_jpeg, note, hints),
+                user_content=layout_user_content(
+                    source, image_jpeg, note, hints, previous_tail
+                ),
                 response_model=LayoutPageOut,
                 client=client,
                 max_tokens=16000,
@@ -325,16 +481,28 @@ async def layout_pages(
     gate = asyncio.Semaphore(_LAYOUT_CONCURRENCY)
     page_hints = hints or [""] * len(sources)
 
+    tails = [""] + [_previous_tail(source) for source in sources[:-1]]
+
     async def one(
-        source: SourcePage, image: bytes, hint: str
+        source: SourcePage, image: bytes, hint: str, previous_tail: str
     ) -> tuple[PageModel, LlmUsage, list[str]]:
         async with gate:
             return await layout_page(
-                source, image, model=model, hints=hint, client=client
+                source,
+                image,
+                model=model,
+                hints=hint,
+                previous_tail=previous_tail,
+                client=client,
             )
 
     results = await asyncio.gather(
-        *(one(s, i, h) for s, i, h in zip(sources, images, page_hints, strict=True))
+        *(
+            one(source, image, hint, tail)
+            for source, image, hint, tail in zip(
+                sources, images, page_hints, tails, strict=True
+            )
+        )
     )
     usage = LlmUsage(model=model)
     rejected: dict[int, list[str]] = {}

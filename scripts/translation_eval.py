@@ -124,7 +124,6 @@ async def run_case(name: str, case: dict, tier: str) -> dict:
     handler = workflow.run(
         start_event=TranslationEvent(
             model_tier=tier,
-            handwritten_or_scanned=case["scanned"],
             download_url=url,
         )
     )

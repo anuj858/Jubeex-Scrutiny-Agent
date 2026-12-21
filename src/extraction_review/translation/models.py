@@ -5,7 +5,6 @@ Model matrix:
   Sarvam Parse (high) when Vision is unavailable.
 - layout: Gemini Flash for both tiers.
 - translate: DeepSeek Flash (low) or Gemini Flash (high), same style guide.
-- visual review: Gemini Flash, high tier only.
 """
 
 from __future__ import annotations
@@ -92,12 +91,11 @@ class FlaggedBlock(BaseModel):
 
 
 class TranslationIn(BaseModel):
-    """POST /v1/translations. Both required fields have no default."""
+    """POST /v1/translations. model_tier defaults to high."""
 
     model_config = ConfigDict(extra="ignore")
 
-    model_tier: str
-    handwritten_or_scanned: bool
+    model_tier: str = "high"
     source_language: str | None = None
     download_url: str | None = None
     file_url: str | None = None
@@ -109,19 +107,15 @@ class TranslationIn(BaseModel):
     @field_validator("model_tier", mode="before")
     @classmethod
     def _tier(cls, value: object) -> str:
-        if not isinstance(value, str):
-            raise ValueError("model_tier must be high or low")  # noqa: TRY004
-        text = value.strip().lower()
-        if text not in {"high", "low"}:
-            raise ValueError("model_tier must be high or low")
-        return text
-
-    @field_validator("handwritten_or_scanned", mode="before")
-    @classmethod
-    def _flag(cls, value: object) -> bool:
-        if isinstance(value, bool):
-            return value
-        raise ValueError("handwritten_or_scanned must be true or false")
+        if value is None:
+            return "high"
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if not text:
+                return "high"
+            if text in {"high", "low"}:
+                return text
+        raise ValueError("model_tier must be high or low")
 
     @field_validator(
         "source_language",

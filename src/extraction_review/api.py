@@ -514,6 +514,73 @@ class JobAccepted(BaseModel):
     poll_url: str
 
 
+class TranslationJobOut(BaseModel):
+    """Public poll body for a translation job. Internal reader and token counts stay off it."""
+
+    job_id: str
+    kind: Literal["translation"] = "translation"
+    status: JobStatus
+    progress: int = Field(default=0, ge=0, le=100)
+    stage: str | None = None
+    stage_message: str | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
+_SUGGESTION_FIELDS = (
+    "serial",
+    "id",
+    "page",
+    "sentence",
+    "source_word",
+    "current",
+    "alternatives",
+    "reason",
+    "legal_effect",
+)
+
+
+def _public_suggestion(item: dict[str, Any], serial: int) -> dict[str, Any]:
+    public = {field: item.get(field) for field in _SUGGESTION_FIELDS}
+    public["serial"] = serial
+    return public
+
+
+def public_translation_result(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The English file, the cost, and the verdict-word suggestions."""
+    if not isinstance(result, dict):
+        return None
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    raw = result.get("suggestions")
+    items = [
+        item
+        for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, dict)
+    ]
+    suggestions = [
+        _public_suggestion(item, serial)
+        for serial, item in enumerate(items, start=1)
+    ]
+    return {
+        "pdf_url": result.get("pdf_url"),
+        "usage": {"cost_usd": usage.get("cost_usd")},
+        "suggestions": suggestions,
+    }
+
+
+def public_translation_job(record: JobRecordOut) -> TranslationJobOut:
+    result = record.result if record.status == "completed" else None
+    return TranslationJobOut(
+        job_id=record.job_id,
+        status=record.status,
+        progress=record.progress,
+        stage=record.stage,
+        stage_message=record.stage_message,
+        result=public_translation_result(result) if result is not None else None,
+        error=record.error,
+    )
+
+
 class JobRecordOut(BaseModel):
     job_id: str
     kind: JobKind
@@ -1057,7 +1124,6 @@ async def create_translation(
     """Translate one PDF into an English PDF and DOCX. Poll GET /v1/jobs/{job_id}."""
     event = TranslationEvent(
         model_tier=body.model_tier,
-        handwritten_or_scanned=body.handwritten_or_scanned,
         source_language=body.source_language,
         download_url=body.resolved_pdf_url(),
         organization_id=body.organization_id,
@@ -1186,7 +1252,7 @@ async def extract_front(
 
 @app.get(
     "/v1/jobs/{job_id}",
-    response_model=JobRecordOut,
+    response_model=JobRecordOut | TranslationJobOut,
     tags=["jobs"],
     operation_id="getJob",
     summary=(
@@ -1194,18 +1260,23 @@ async def extract_front(
     ),
     dependencies=[Depends(require_api_key)],
 )
-async def get_job(job_id: str) -> JobRecordOut:
+async def get_job(job_id: str) -> JobRecordOut | TranslationJobOut:
     # Prefer S3 snapshot so API can poll jobs running on the SQS worker.
     stored = load_job_status(job_id)
+    record: JobRecordOut | None = None
     if stored:
         try:
-            return JobRecordOut.model_validate(stored)
+            record = JobRecordOut.model_validate(stored)
         except ValidationError:
             logger.warning("Invalid stored job status for %s", job_id, exc_info=True)
-    job = JOBS.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Unknown job_id")
-    return job.as_out()
+    if record is None:
+        job = JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Unknown job_id")
+        record = job.as_out()
+    if record.kind == "translation":
+        return public_translation_job(record)
+    return record
 
 
 def _as_data_dict(data: Any) -> dict[str, Any]:

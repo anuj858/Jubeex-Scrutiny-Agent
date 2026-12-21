@@ -1,8 +1,7 @@
 """PDF text-layer helpers for the read layer.
 
-A page with no text layer fails; the caller must resubmit with
-handwritten_or_scanned true. A noisy text layer is still used when that
-flag is false.
+A page with no usable text is read from the image. A readable text layer is
+used as it stands, including small noise that is still real words.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import pymupdf
 
 from .models import Block, BlockType, rows_text
 
-NO_TEXT_LAYER = "This PDF has no text layer. Resubmit with handwritten_or_scanned true."
+NO_TEXT_LAYER = "This PDF has no text layer."
 
 
 class NoTextLayerError(RuntimeError):
