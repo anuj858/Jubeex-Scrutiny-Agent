@@ -1212,6 +1212,99 @@ def aligned_index_printed_rows(
     return list(unique.values())
 
 
+def _project_printed_rows_to_physical_pages(
+    rows: Sequence[IndexPrintedRow],
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    *,
+    first_body_page: int,
+) -> dict[IndexPrintedRow, tuple[int, int]]:
+    """Project each Index row through one monotonic physical folio epoch.
+
+    Printed folios restart inside annexures, judgments and embedded court
+    packets. Taking the global minimum and maximum page matching ``1-4`` can
+    therefore turn a four-page Index row into a span covering most of the
+    bundle. Walk rows in Index order and choose one non-decreasing physical
+    run after the preceding row instead.
+
+    Existing split labels are only a tie-breaker. They cannot join separate
+    folio epochs or move the physical cursor backwards.
+    """
+
+    def in_row(folio: tuple[str, int, str], row: IndexPrintedRow) -> bool:
+        kind, number, suffix = folio
+        if kind != row.kind or not row.start <= number <= row.end:
+            return False
+        return not (
+            number == row.end and row.end_suffix and suffix > row.end_suffix
+        )
+
+    def folio_order(folio: tuple[str, int, str]) -> tuple[int, str]:
+        return folio[1], folio[2]
+
+    projected: dict[IndexPrintedRow, tuple[int, int]] = {}
+    cursor = 1
+    for row in rows:
+        minimum_page = max(
+            cursor,
+            first_body_page if row.kind == "number" else 1,
+        )
+        candidates = [
+            (page, folio)
+            for page, text in sorted(page_text.items())
+            if page >= minimum_page
+            and (folio := printed_folio(text)) is not None
+            and in_row(folio, row)
+        ]
+        runs: list[list[tuple[int, tuple[str, int, str]]]] = []
+        for candidate in candidates:
+            if not runs:
+                runs.append([candidate])
+                continue
+            previous_page, previous_folio = runs[-1][-1]
+            page, folio = candidate
+            if (
+                page - previous_page > 2
+                or folio[0] != previous_folio[0]
+                or folio_order(folio) < folio_order(previous_folio)
+            ):
+                runs.append([candidate])
+            else:
+                runs[-1].append(candidate)
+        if not runs:
+            continue
+
+        def score(
+            run: list[tuple[int, tuple[str, int, str]]],
+            target: IndexPrintedRow = row,
+        ) -> tuple[int, int, int, int]:
+            values = {folio_order(folio) for _, folio in run}
+            has_start = any(folio[1] == target.start for _, folio in run)
+            has_end = any(
+                folio[1] == target.end
+                and (not target.end_suffix or folio[2] == target.end_suffix)
+                for _, folio in run
+            )
+            label_matches = sum(
+                int(target.mapped_part in parts_on_page(page_parts.get(page)))
+                if target.mapped_part
+                else 0
+                for page, _ in run
+            )
+            return (
+                int(has_start and has_end),
+                len(values),
+                label_matches,
+                -run[0][0],
+            )
+
+        selected = max(runs, key=score)
+        start_page, end_page = selected[0][0], selected[-1][0]
+        projected[row] = (start_page, end_page)
+        cursor = end_page + 1
+    return projected
+
+
 def normalize_annexure_part_label(series: str | None, number: int) -> str:
     """Normalize Index/body annexure cites to ``Annexure P-n`` / ``Annexure R-n``.
 
@@ -1934,6 +2027,12 @@ def audit_compiled_split(
                 ),
                 default=1,
             )
+            projected_rows = _project_printed_rows_to_physical_pages(
+                printed_rows,
+                page_parts,
+                page_text,
+                first_body_page=numeric_start,
+            )
             checked_rows = []
             app_number = 0
             for row in rows:
@@ -1949,29 +2048,13 @@ def audit_compiled_split(
                 if part and part.startswith("Application "):
                     app_number += 1
                     part = f"Application {app_number}"
-                pages = []
-                if printed_row:
-                    for page, text in page_text.items():
-                        if printed_row.kind == "number" and page < numeric_start:
-                            continue
-                        folio = printed_folio(text)
-                        if (
-                            folio
-                            and folio[0] == printed_row.kind
-                            and printed_row.start <= folio[1] <= printed_row.end
-                        ):
-                            if (
-                                folio[1] == printed_row.end
-                                and folio[2] > printed_row.end_suffix
-                            ):
-                                continue
-                            pages.append(page)
+                projected = projected_rows.get(printed_row) if printed_row else None
                 checked_rows.append(
                     replace(
                         row,
                         mapped_part=part,
-                        start_page=min(pages) if pages else 0,
-                        end_page=max(pages) if pages else 0,
+                        start_page=projected[0] if projected else 0,
+                        end_page=projected[1] if projected else 0,
                     )
                 )
         flags.extend(

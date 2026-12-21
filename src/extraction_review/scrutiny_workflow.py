@@ -110,10 +110,14 @@ from .scrutiny.schema import (
     DefectResponse,
     LlmUsage,
     ScrutinyReport,
+    apply_accuracy_policy,
     apply_affidavit_reference_policy,
     apply_catalogue_gap_policy,
     apply_checklist_response_policy,
+    apply_comparison_operand_policy,
+    apply_conclusive_decision_profile_policy,
     apply_conditional_manifest_policy,
+    apply_configured_applicability_policy,
     apply_deterministic_postclassification_policy,
     apply_element_status_contract_policy,
     apply_evidence_capability_policy,
@@ -129,7 +133,6 @@ from .scrutiny.schema import (
     apply_scope_coverage_policy,
     apply_status_policy,
     apply_supported_evidence_policy,
-    apply_undetermined_policy,
     apply_unreviewed_handwriting_policy,
     apply_visual_conflict_policy,
     apply_visual_field_policy,
@@ -205,9 +208,15 @@ def _defect_requires_visual_evidence(defect: Defect) -> bool:
     to block otherwise decisive text. Only the rule wording and substantive
     TEST, EVIDENCE and GUARDRAILS sections participate here.
     """
+    evaluation_config = getattr(defect, "evaluation_config", None)
+    if isinstance(evaluation_config, dict):
+        configured_modes = {
+            str(mode).strip().lower() for mode in evaluation_config.get("modes") or []
+        }
+        if configured_modes:
+            return "visual" in configured_modes
     sections = {
-        name: body
-        for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
+        name: body for name, body in _AI_NOTE_SECTION.findall(str(defect.ai_note or ""))
     }
     substantive_note = " ".join(
         sections.get(name, "") for name in ("TEST", "EVIDENCE", "GUARDRAILS")
@@ -253,6 +262,47 @@ def _visual_evidence_complete(
         and target_pages.issubset(reviewed_pages)
         and not visual_index.get("failures")
     )
+
+
+def _visual_evidence_gap_detail(visual_index: dict[str, Any] | None) -> str:
+    """Name the exact uninspected visual target instead of a generic blocker."""
+    if not isinstance(visual_index, dict):
+        return (
+            "No rendered-page evidence was available for the configured visual check."
+        )
+    reviewed = {
+        int(page) for page in visual_index.get("pages") or [] if page is not None
+    }
+    missing: list[str] = []
+    for target in visual_index.get("targets") or []:
+        if not isinstance(target, dict) or target.get("page") is None:
+            continue
+        page = int(target["page"])
+        if page in reviewed:
+            continue
+        names = target.get("document_types") or target.get("document_parts") or []
+        document = ", ".join(str(name) for name in names if str(name).strip())
+        missing.append(f"{document or 'configured document'} page {page}")
+    failures = [
+        str(item.get("error") or item.get("reason") or "").strip()
+        for item in visual_index.get("failures") or []
+        if isinstance(item, dict)
+    ]
+    if missing:
+        suffix = ""
+        failure = next((item for item in failures if item), "")
+        if failure:
+            suffix = f" ({failure})"
+        return (
+            "Rendered-page inspection is missing for "
+            + ", ".join(missing[:5])
+            + suffix
+            + "."
+        )
+    if failures:
+        reason = next((item for item in failures if item), "rendering failed")
+        return f"Rendered-page inspection failed: {reason}."
+    return "The configured rendered-page targets were not completely inspected."
 
 
 @dataclass
@@ -662,9 +712,7 @@ async def _layout_with_parse_markdown(
         return layout
     key = str(metadata.get(PARSE_ARTIFACT_KEY_KEY) or "").strip()
     url = str(metadata.get(PARSE_ARTIFACT_URL_KEY) or "").strip()
-    payload = (
-        await asyncio.to_thread(download_json_object, key) if key else None
-    )
+    payload = await asyncio.to_thread(download_json_object, key) if key else None
     if payload is None and url:
         try:
             timeout = httpx.Timeout(FILE_DOWNLOAD_TIMEOUT_S)
@@ -682,8 +730,8 @@ async def _layout_with_parse_markdown(
             )
     if not isinstance(payload, dict):
         return layout
-    _slots, _order, pages_by_slot, _jobs, _layouts, _structured = (
-        load_parse_artifact(payload)
+    _slots, _order, pages_by_slot, _jobs, _layouts, _structured = load_parse_artifact(
+        payload
     )
     if not pages_by_slot:
         return layout
@@ -721,7 +769,6 @@ def _sanitize_response(
     response = apply_presence_only_policy(defect, response, chunks, layout)
     response = apply_status_policy(response)
     response = apply_review_reason_consistency_policy(response)
-    response = apply_undetermined_policy(defect, response, chunks, layout)
     if enforce_retrieval:
         response = apply_retrieval_policy(defect, response, chunks, layout)
     response = apply_reviewed_document_policy(defect, response, chunks)
@@ -1538,17 +1585,44 @@ async def _finalize_defect_evaluation(
         layout,
         scope_complete=coverage.scope_complete,
     )
+    # Affirmative alternatives and applicability must be resolved before
+    # comparison operands and completeness guards. Otherwise an intentionally
+    # absent optional document is published as a missing-value review instead
+    # of the Hub-configured N/A outcome.
+    response = apply_conclusive_decision_profile_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=coverage.scope_complete,
+    )
+    response = apply_configured_applicability_policy(defect, response, layout)
     response = apply_conditional_manifest_policy(defect, response, layout)
+    response = apply_comparison_operand_policy(defect, response, layout, chunks)
+    visual_gap_detail = (
+        _visual_evidence_gap_detail(check_visual_index)
+        if coverage.visual_required and not coverage.visual_complete
+        else ""
+    )
     response = apply_element_status_contract_policy(
         response,
         scope_complete=coverage.scope_complete,
         visual_required=coverage.visual_required,
         visual_complete=coverage.visual_complete,
+        visual_gap_detail=visual_gap_detail,
+    )
+    response = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        chunks,
+        scope_complete=coverage.scope_complete,
+        visual_required=coverage.visual_required,
+        visual_complete=coverage.visual_complete,
+        visual_gap_detail=visual_gap_detail,
     )
     # A context follow-up is one extra chunk, not the complete-document retry.
-    # The contract turns a leftover retrieval gap into not_determined only
-    # after that retry has called the model. Otherwise the answer stays in
-    # review, including when the first call already saw every saved page.
+    # A leftover retrieval gap stays visible as needs_review after the complete
+    # document retry. No selected check may disappear into a private outcome.
     response = apply_final_evidence_contract_policy(
         response,
         complete_document_retried=complete_document_retried,
@@ -3458,8 +3532,7 @@ class ScrutinyWorkflow(Workflow):
                     level="warning" if failed_checks else "info",
                     message=(
                         f"Scrutiny complete: {report.summary.defects_found} defect(s), "
-                        f"{report.summary.needs_review} needing review, "
-                        f"{report.summary.not_determined} undetermined"
+                        f"{report.summary.needs_review} needing review"
                         f"{failed_note}{cost_note}"
                     ),
                 )

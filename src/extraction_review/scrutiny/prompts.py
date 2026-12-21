@@ -72,12 +72,11 @@ as paper size, margins, duplex printing, font size, and spacing require \
 actual layout or visual evidence; do not infer them from OCR silence
 - compliant: the excerpts show the required material is present and complete
 - not_applicable: this defect does not apply to this filing
-- not_determined: do not use this because a stamp, seal, signature, paper \
-size, margin, or layout is hard to see. Use it only when the excerpts are \
-blank or unreadable so no search was possible
 - needs_review: the excerpts conflict, the wording is legally ambiguous, an \
 Advocate-on-Record must decide, confidence is low, OR none of the document \
-parts this task is inspecting appear in the excerpts
+parts this task is inspecting appear in the excerpts. Also use needs_review \
+when the decisive evidence is unreadable or unavailable after inspecting the \
+configured scope. A visibly blank mandatory field is a defect, not uncertainty
 
 Rules:
 
@@ -100,7 +99,16 @@ filing observation and your reasoning identify the exact failed element.
 and seals as words such as STAMP, SEAL, NOTARY, WELFARE FUND, COURT FEE, \
 Sd/-, or digitally signed. Do not treat absence of the word A4, a margin \
 measurement, or a font name in OCR as proof of a physical-layout defect.
-5. Do not add requirements that are not in this task.
+5. Do not add requirements that are not in this task. Every failed element \
+must name an obligation explicitly stated in this row's Requirement, Note for \
+AI, or configured comparison. A document-presence check does not authorize \
+additional comparisons of document numbers, names, or dates. Keep other \
+checks' omissions out of this row's elements and conclusion.
+When comparison is required, compare the same semantic field on both sides. \
+Quote each field label with its value. A serial number, FIR number, case \
+number, and Charge Sheet number are different fields; unequal numbers alone \
+do not establish a mismatch. If the identity of one field remains unreadable \
+after inspecting its document, identify that field explicitly for review.
 6. confidence is 0.0 to 1.0. Confidence describes the evidence, not willingness \
 to decide. A complete page that visibly shows a blank, missing, inconsistent, \
 or incomplete required element is defect_found even if the model is cautious. \
@@ -133,6 +141,11 @@ or a special case category), return not_applicable when the filing evidence \
 shows that condition does not exist. Do not return needs_review merely because \
 an inapplicable conditional document is absent. A form field marked N.A. is \
 not a defect when the field does not apply to this filing.
+For a conditional subfield (such as the date or Bench of an earlier bail \
+application), establish the parent fact first. If whether an application was \
+made is undisclosed, report that disclosure omission only; do not assert that \
+every dependent particular is independently missing. An "if any" qualification \
+does not prove that its activating fact exists.
 11. When the standard says each, every, or all Annexures, one compliant \
 Annexure is not proof that the entire set complies. Inspect the distinct \
 numbered Annexure excerpts supplied. If any inspected Annexure lacks the \
@@ -167,6 +180,10 @@ at the start is the item or paragraph number. YES, NO, NA, or N.A. after the \
 colon is the answer in the second cell or in the cell beside the words. A \
 plain line with that answer after a colon is the same. When the Row line or \
 the plain line shows the number or the answer, it is present.
+18. For every comparison, state each compared value and its document in observed. \
+For a limitation calculation, state the starting date, Scrutiny Date, elapsed \
+days, statutory period and resulting delay. Do not replace those values with \
+phrases such as "the cited entries" or "the dates do not match".
 
 How to decide:
 
@@ -1040,6 +1057,7 @@ def validated_summary(
     *,
     pages: list[int] | None = None,
     evidence_pages: list[int] | None = None,
+    review_reason: str | None = None,
 ) -> str:
     cleaned = _strip_rulebook_noise(text)
     if _copy_is_weak(cleaned, defect):
@@ -1049,7 +1067,10 @@ def validated_summary(
         if status == "compliant":
             return f"Compliant: {requirement}."
         if status == "needs_review":
-            return f"Needs review against this check: {requirement}."
+            reason = _finish(str(review_reason or "").strip())
+            if reason:
+                return f"Review required: {_lc_first(reason)}"
+            return "Review required because a necessary document, field or page could not be verified."
         if status == "rule_verification_pending":
             return f"Rule verification pending for this catalogue check: {requirement}."
         if status == "not_applicable":
@@ -1165,13 +1186,17 @@ def _sent_local_by_part(
         if global_page is None:
             continue
         meta = page_entry(layout, global_page) if layout else None
-        names = parts_on_page((meta or {}).get("document_part")) or parts_on_page(
-            chunk.get("document_part")
+        # The selected excerpt carries its document identity. A local split
+        # page number must not re-label it using an unrelated global page.
+        names = parts_on_page(chunk.get("document_part")) or parts_on_page(
+            (meta or {}).get("document_part")
         )
         label = " / ".join(names)
         if not label:
             continue
-        local = _safe_int((meta or {}).get("local_page")) if meta else None
+        local = _safe_int(chunk.get("local_page"))
+        if local is None and meta and parts_on_page(meta.get("document_part")) == names:
+            local = _safe_int(meta.get("local_page"))
         bucket = groups.setdefault(label, [])
         if local is not None and local not in bucket:
             bucket.append(local)
@@ -1265,6 +1290,46 @@ def _clean_model_text(text: str, defect: Any) -> str:
     return cleaned.strip(" ,;.")
 
 
+def _public_observation(raw_text: str, cleaned_text: str) -> str:
+    """Keep filing facts and remove internal retry/contract narration."""
+    raw = " ".join((raw_text or "").split()).strip()
+    if not raw:
+        return cleaned_text
+    if re.search(
+        r"\b(?:evidence[- ]retrieval contract|evidence[- ]contract|required evidence)\b",
+        raw,
+        flags=re.IGNORECASE,
+    ):
+        detail = re.split(
+            r"\bTechnical detail:\s*", raw, maxsplit=1, flags=re.IGNORECASE
+        )
+        if len(detail) == 2:
+            fact = detail[1].strip(" .")
+            if fact and fact.casefold() not in {
+                "the element required to decide this check",
+                "the required element",
+            }:
+                return re.sub(
+                    r"\b(is|are) not shown\b",
+                    lambda match: (
+                        "was not available on the reviewed pages"
+                        if match.group(1).casefold() == "is"
+                        else "were not available on the reviewed pages"
+                    ),
+                    fact,
+                    flags=re.IGNORECASE,
+                ).strip(" .")
+        return ""
+    if re.search(
+        r"\b(?:configured rendered-page targets?|grounded comparison values?|"
+        r"configured source)\b",
+        raw,
+        flags=re.IGNORECASE,
+    ):
+        return ""
+    return cleaned_text
+
+
 def _lacking_phrase(response: Any) -> str:
     lacking = [
         item
@@ -1339,6 +1404,120 @@ def _finish(text: str) -> str:
     return cleaned
 
 
+def _review_next_step(response: Any, blocker: str, part: str) -> str:
+    """Return one practical instruction for an AOR or filing clerk."""
+    combined = " ".join(
+        str(value or "")
+        for value in (
+            blocker,
+            getattr(response, "gap_detail", ""),
+            getattr(response, "gap", ""),
+        )
+    ).casefold()
+    document = _with_definite_article(part) if part else "The relevant document"
+    if "pdf image could not be inspected" in combined:
+        return (
+            "Next step: retry inspection of the document pages identified above; "
+            "if they remain unavailable, verify those pages in the original PDF."
+        )
+    if any(
+        word in combined
+        for word in ("visual", "pdf page", "visible mark", "unreadable", "illegible")
+    ):
+        return (
+            "Next step: inspect the original PDF page and confirm the relevant "
+            "text, signature, seal, date or formatting."
+        )
+    if any(
+        word in combined
+        for word in ("compare", "comparison", "match", "specified document")
+    ):
+        return (
+            "Next step: compare the cited values in their original documents and "
+            "confirm whether they match."
+        )
+    if any(word in combined for word in ("rule", "authority", "legal source")):
+        return (
+            "Next step: verify the applicable current rule or Registry direction "
+            "before treating this as a filing defect."
+        )
+    if any(
+        word in combined
+        for word in (
+            "not available",
+            "missing",
+            "could not be verified",
+            "not verified",
+        )
+    ):
+        return (
+            f"Next step: check {document} and supply or confirm the missing page, "
+            "field or value."
+        )
+    return (
+        f"Next step: check {document} and confirm the unresolved point before "
+        "finalising the filing."
+    )
+
+
+def _defect_next_step(response: Any, part: str) -> str:
+    """Describe the correction without exposing product workflow language."""
+    names = [
+        _unlabel_element_name(_element_name(item))
+        for item in _element_bits(response)
+        if _element_state(item) in {"missing", "incomplete"}
+        and _unlabel_element_name(_element_name(item))
+    ]
+    target = _english_list(names[:3]) if names else "the identified defect"
+    document = _with_definite_article(part) if part else "the relevant document"
+    if re.search(r"\b(?:COD|condonation)\b", target, re.IGNORECASE):
+        action = (
+            "Next step: attach an application for condonation of the calculated delay."
+        )
+        if "office report" in target.casefold():
+            action += " Complete the separately identified Office Report on Limitation fields."
+        return action
+    if "impugned order" in part.casefold():
+        return (
+            "Next step: address the missing requirement in the accompanying filing "
+            "documents or application. Do not alter the judicial order."
+        )
+    return (
+        f"Next step: correct {target} in {document}, then review and upload the "
+        "completed document."
+    )
+
+
+def _comparison_value_lines(defect: Any, response: Any) -> list[str]:
+    """Render grounded configured operands with their filing provenance."""
+    config = getattr(defect, "evaluation_config", None)
+    if not isinstance(config, dict):
+        return []
+    comparison = config.get("comparison")
+    if not isinstance(comparison, dict):
+        return []
+    operands = {
+        str(item.get("id") or "").strip().casefold(): item
+        for item in comparison.get("operands") or []
+        if isinstance(item, dict) and str(item.get("id") or "").strip()
+    }
+    if not operands:
+        return []
+    lines: list[str] = []
+    seen: set[str] = set()
+    for ref in getattr(response, "evidence", None) or []:
+        operand_id = str(getattr(ref, "operand_id", "") or "").strip().casefold()
+        quote = " ".join(str(getattr(ref, "quote", "") or "").split()).strip()
+        if operand_id not in operands or not quote or operand_id in seen:
+            continue
+        seen.add(operand_id)
+        operand = operands[operand_id]
+        field = str(operand.get("field") or operand_id).replace("_", " ").strip()
+        source = str(operand.get("source_document") or "filing").strip()
+        lines.append(f"{field} from {source}: “{quote[:180]}”")
+    return lines
+
+
 def _with_definite_article(value: str) -> str:
     """Prefix a document name with 'The' only when it has no article already."""
     cleaned = value.strip()
@@ -1362,9 +1541,14 @@ def compose_reasoning(
     chunks: list[dict[str, Any]] | None = None,
     layout: dict[int, dict[str, Any]] | None = None,
     evidence: list[Any] | None = None,
+    review_reason: str | None = None,
 ) -> str:
     """Lawyer-style paragraph. Page numbers are the document's own pages."""
-    observed = _clean_model_text(str(getattr(response, "observed", "") or ""), defect)
+    raw_observed = str(getattr(response, "observed", "") or "")
+    observed = _public_observation(
+        raw_observed,
+        _clean_model_text(raw_observed, defect),
+    )
     conclusion = _clean_model_text(
         str(getattr(response, "conclusion", "") or ""), defect
     )
@@ -1375,11 +1559,31 @@ def compose_reasoning(
     status = str(getattr(response, "status", "") or "")
     sent = _sent_local_by_part(chunks, layout)
     cited = _evidence_by_part(evidence)
-    part, sent_pages = _primary_part(defect, sent)
+    part, sent_pages = _primary_part(defect, cited or sent)
+    if cited and part in sent:
+        sent_pages = sent[part]
     if not sent_pages and cited:
         part, sent_pages = _primary_part(defect, cited)
     pages = sent_pages
     full = _fully_reviewed(layout, part, chunks)
+    inspected = "; ".join(
+        _inspected(label, numbers, full=_fully_reviewed(layout, label, chunks))
+        for label, numbers in sent.items()
+    ) or _inspected(part, pages, full=full)
+
+    precise_review_reason = _clean_model_text(
+        str(review_reason or getattr(response, "review_reason", "") or ""), defect
+    )
+    if status == "needs_review" and precise_review_reason:
+        place = inspected
+        facts = observed.rstrip(".")
+        blocker = precise_review_reason.rstrip(".")
+        blocks = [f"What was checked: {place}"]
+        if facts and blocker.casefold() not in facts.casefold():
+            blocks.append(f"What was found: {facts}")
+        blocks.append(f"Why review is required: {blocker}")
+        blocks.append(_review_next_step(response, blocker, part))
+        return _finish_reasoning_blocks(blocks)
 
     if gap == "part_not_in_excerpts":
         names = [name.strip() for name in gap_detail.split(",") if name.strip()] or [
@@ -1420,10 +1624,9 @@ def compose_reasoning(
     if gap == "conflict":
         place = _inspected(part, pages, full=False)
         mark = f" ({gap_detail})" if gap_detail else ""
-        body = observed or "The text and a visible mark do not agree"
+        body = observed or "The disputed field could not be resolved"
         return _finish(
-            f"{place}. {body}. A visible mark conflicts with that reading{mark}. "
-            "A reviewer must reconcile the visible mark with the requirement"
+            f"{place}. {body}. Confirm the disputed field on the original page{mark}"
         )
 
     if gap == "unreadable":
@@ -1454,8 +1657,9 @@ def compose_reasoning(
         )
 
     if status == "defect_found":
-        place = _inspected(part, pages, full=False)
+        place = inspected
         element_lines = _element_list_lines(response)
+        comparison_lines = _comparison_value_lines(defect, response)
         if element_lines:
             middle = "The following requirement element is not met:"
             if len(element_lines) > 1:
@@ -1466,7 +1670,22 @@ def compose_reasoning(
             middle = "The required element is not met"
         closing = conclusion or "the requirement has not been complied with"
         return _finish_reasoning_blocks(
-            [place, middle, "\n".join(element_lines), f"Accordingly, {closing}"]
+            [
+                place,
+                middle,
+                "\n".join(element_lines),
+                (
+                    "Compared values:\n"
+                    + "\n".join(
+                        f"{index}) {line}"
+                        for index, line in enumerate(comparison_lines, 1)
+                    )
+                    if comparison_lines
+                    else ""
+                ),
+                f"Accordingly, {closing}",
+                _defect_next_step(response, part),
+            ]
         )
 
     if status == "compliant":
@@ -1621,6 +1840,106 @@ def _document_types_for_prompt(defect: Defect) -> str:
     return "\n".join(lines)
 
 
+def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
+    config = getattr(defect, "evaluation_config", None)
+    if not isinstance(config, dict):
+        return None
+    modes = {str(mode).strip().lower() for mode in config.get("modes") or []}
+    lines: list[str] = []
+    if "conditional" in modes:
+        lines.append(
+            "This is a conditional rule. First prove its prerequisite from a cited filing passage. "
+            "If the prerequisite is absent, return not_applicable; if it cannot be decided, "
+            "return needs_review. Do not infer applicability from silence."
+        )
+        conditional = config.get("conditional") or {}
+        required_documents = [
+            str(item).strip()
+            for item in conditional.get("required_documents") or []
+            if str(item).strip()
+        ]
+        if required_documents:
+            lines.append(
+                "The complete filing manifest must contain all of these prerequisite "
+                "documents before the rule is evaluated: "
+                + ", ".join(required_documents)
+                + "."
+            )
+    if "standard" in modes:
+        lines.append(
+            "This is a standard grounded-text rule. Do not introduce a rendered-page, "
+            "comparison or conditional proof requirement unless another configured mode "
+            "below explicitly requires it."
+        )
+    if "comparison" in modes:
+        comparison = config.get("comparison") or {}
+        minimum = int(comparison.get("minimum_grounded_values", 2))
+        lines.append(
+            f"This is a comparison rule. Cite both compared values (at least {minimum}) and "
+            "identify their respective filing documents. One missing value is not a mismatch."
+        )
+        operands = [
+            item for item in comparison.get("operands") or [] if isinstance(item, dict)
+        ]
+        if operands:
+            lines.append("Use these exact comparison operands:")
+            for operand in operands:
+                lines.append(
+                    "- "
+                    f"{operand.get('id')}: {operand.get('field')} from "
+                    f"{operand.get('source_document')}"
+                )
+            lines.append(
+                "For every comparison quotation, set evidence.operand_id to the exact "
+                "operand id above. Never bind an unrelated date, number or mark. "
+                f"Normalize as {comparison.get('normalization', 'normalized_text')} and "
+                f"apply {comparison.get('operator', 'equals')}."
+            )
+            outcomes = comparison.get("outcomes") or {}
+            lines.append(
+                "If a required operand is missing or unreadable, return needs_review and "
+                "name that operand and source, with comparison_result=not_evaluated. "
+                "When the operator is satisfied set comparison_result=passed and return "
+                f"{outcomes.get('on_pass', 'compliant')}; when it fails return "
+                f"{outcomes.get('on_fail', 'defect_found')} with comparison_result=failed."
+            )
+    if "visual" in modes:
+        lines.append(
+            "This is a visual rule. Base physical appearance, handwriting, blank-field and "
+            "legibility conclusions on stored visual observations, not Markdown or OCR alone."
+        )
+    if bool(config.get("require_complete_scope")):
+        lines.append(
+            "A defect requires inspection of the complete configured document scope."
+        )
+    profile = str(getattr(defect, "decision_profile", None) or "").strip().lower()
+    if profile == "official_translation_exemption":
+        lines.append(
+            "Official translation and an application seeking exemption from filing it are "
+            "alternative routes. If the matching exemption application is filed, the absence "
+            "of an official translation is compliant, not a failed element."
+        )
+    elif profile == "government_service_address":
+        lines.append(
+            "Do not invent mandatory address components. A named service office together with "
+            "a usable city/state and postal code is an address; absence of a street or building "
+            "alone does not establish this defect."
+        )
+    elif profile == "vakalatnama_execution":
+        lines.append(
+            "Read the complete endorsement and stored signature observations. Treat approved "
+            "equivalent execution wording such as 'Accepted, Certified and Satisfied' as an "
+            "identification endorsement when it is signed by the Advocate."
+        )
+    elif profile == "authority_gated_document_requirement":
+        lines.append(
+            "Do not publish a missing-document defect until the current authority and the "
+            "governing statutory regime are affirmatively established. An unestablished legal "
+            "prerequisite is uncertainty, not non-compliance."
+        )
+    return "\n".join(lines) or None
+
+
 def _format_prior_decision(
     *,
     check_id: str,
@@ -1641,7 +1960,15 @@ def _format_prior_decision(
         lines.append(f"Previous call id: {call_id}")
     if generation_id:
         lines.append(f"Generation id: {generation_id}")
-    for key in ("status", "confidence", "gap", "gap_detail", "summary", "observed", "conclusion"):
+    for key in (
+        "status",
+        "confidence",
+        "gap",
+        "gap_detail",
+        "summary",
+        "observed",
+        "conclusion",
+    ):
         value = prior.get(key)
         if value is None or value == "":
             continue
@@ -1654,37 +1981,37 @@ def _indexed_chunks_note(defect: Defect) -> str:
     parts = required_parts_for_defect(defect)
     listed = ", ".join(parts) if parts else "the document types listed above"
     lines = [
-            (
-                "Each excerpt is one stored chunk, not the whole page. "
-                f"This check may use only these document parts: {listed}."
-            ),
-            (
-                "The chunk body is stored as normalized_text and embedded with "
-                "llama-text-embed-v2. Ids run in reading order as page and "
-                "chunk_index. A page can contain several chunks. A long page "
-                "may include 200 characters from the previous or next page "
-                "only when both pages are the same document_part."
-            ),
-            (
-                "Set evidence_request only when status is needs_review, "
-                "confidence is below 0.6, and one more stored chunk could "
-                "decide this row. Otherwise action is none."
-            ),
-            (
-                "adjacent asks for the previous or next 1 or 2 chunks of an "
-                "excerpt already shown. anchor_chunk_id is that excerpt label. "
-                "The server reads only those chunks, and only inside the same "
-                "inspect part."
-            ),
-            (
-                "search_text is at most 200 characters of the clause as it is "
-                "printed on the missing page. That whole string is embedded and "
-                "matched by meaning to normalized_text. Put the printed clause "
-                "first. Do not copy the Standard or this task's defect sentence. "
-                "It is not a keyword filter and not a metadata field name. "
-                "document_part must be one of the inspect parts above, or null "
-                "to search all of them."
-            ),
+        (
+            "Each excerpt is one stored chunk, not the whole page. "
+            f"This check may use only these document parts: {listed}."
+        ),
+        (
+            "The chunk body is stored as normalized_text and embedded with "
+            "llama-text-embed-v2. Ids run in reading order as page and "
+            "chunk_index. A page can contain several chunks. A long page "
+            "may include 200 characters from the previous or next page "
+            "only when both pages are the same document_part."
+        ),
+        (
+            "Set evidence_request only when status is needs_review, "
+            "confidence is below 0.6, and one more stored chunk could "
+            "decide this row. Otherwise action is none."
+        ),
+        (
+            "adjacent asks for the previous or next 1 or 2 chunks of an "
+            "excerpt already shown. anchor_chunk_id is that excerpt label. "
+            "The server reads only those chunks, and only inside the same "
+            "inspect part."
+        ),
+        (
+            "search_text is at most 200 characters of the clause as it is "
+            "printed on the missing page. That whole string is embedded and "
+            "matched by meaning to normalized_text. Put the printed clause "
+            "first. Do not copy the Standard or this task's defect sentence. "
+            "It is not a keyword filter and not a metadata field name. "
+            "document_part must be one of the inspect parts above, or null "
+            "to search all of them."
+        ),
     ]
     return "\n".join(lines)
 
@@ -1872,6 +2199,9 @@ def build_defect_prompt(
         operational_note = _operational_ai_note(ai_note)
         if operational_note:
             sections.extend(["", "## Note for AI", operational_note])
+    evaluation_policy = _evaluation_policy_for_prompt(defect)
+    if evaluation_policy:
+        sections.extend(["", "## Evidence decision contract", evaluation_policy])
     if any(chunk.get("complete_part_retry") for chunk in chunks):
         sections.extend(
             [
