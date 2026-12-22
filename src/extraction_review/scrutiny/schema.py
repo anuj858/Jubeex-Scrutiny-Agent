@@ -58,7 +58,11 @@ from .rules import (
     get_catalogue,
     source_match_tokens,
 )
-from .source_inventories import volume_refs
+from .source_inventories import (
+    annexure_references,
+    current_petitioner_in_person_proof,
+    volume_refs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +117,15 @@ class EvidenceRef(BaseModel):
         description=(
             "For a configured comparison only, copy the matching operand id "
             "from the evaluation policy. Null for non-comparison evidence."
+        ),
+    )
+    entity_id: str | None = Field(
+        default=None,
+        description=(
+            "For a collection comparison, the identity of the same item across "
+            "sources, for example P11 for Annexure P-11. Use the indexed item "
+            "identity even when its actual filed marking differs. Null for "
+            "single-value comparisons. Never compare unrelated items."
         ),
     )
     value: str | None = Field(
@@ -700,6 +713,8 @@ _CONFLICT_STATED = re.compile(
 
 def _plain_review_text(text: str) -> str:
     value = " ".join((text or "").split()).strip()
+    value = re.sub(r"\bfolios\b", "printed page numbers", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bfolio\b", "printed page number", value, flags=re.IGNORECASE)
     value = re.sub(r"\bOCR excerpts?\b", "extracted text", value, flags=re.IGNORECASE)
     value = re.sub(r"\bexcerpts?\b", "pages", value, flags=re.IGNORECASE)
     value = re.sub(r"\bOCR\b", "extracted text", value, flags=re.IGNORECASE)
@@ -771,7 +786,7 @@ def _humanize_internal_review_reason(text: str, response: DefectResponse) -> str
         value,
         flags=re.IGNORECASE,
     ):
-        return "Not every PDF page required for this visual check was available for inspection."
+        return "Visual inspection was not completed for every required PDF page."
 
     if re.search(
         r"(?:required evidence|complete relevant document scope).+"
@@ -779,7 +794,7 @@ def _humanize_internal_review_reason(text: str, response: DefectResponse) -> str
         value,
         flags=re.IGNORECASE,
     ):
-        return "Some document pages required for this check were not available for inspection."
+        return "Evaluation was not completed for all document pages required by this check."
 
     if re.search(
         r"configured comparison outcome.+not returned", value, flags=re.IGNORECASE
@@ -2928,7 +2943,8 @@ _ADMITTED_UNCERTAINTY = re.compile(
     r"\b(?:cannot|could\s+not|unable\s+to|not\s+possible\s+to)\s+"
     r"(?:be\s+)?(?:determin(?:e|ed)|establish(?:ed)?|verif(?:y|ied)|"
     r"compar(?:e|ed)|confirm(?:ed)?|ascertain(?:ed)?|read)|"
-    r"\b(?:not|never)\s+(?:clearly\s+)?(?:established|determined|verified|confirmed)|"
+    r"\b(?:not|never)\s+(?:(?:clearly|fully|conclusively)\s+)?(?:established|determined|verified|confirmed|measured)|"
+    r"\bunmeasured\b|\bunavailable\s+for\s+(?:comparison|inspection|verification)\b|"
     r"\b(?:does|do|did)\s+not\s+(?:establish|prove|confirm|verify)\b|"
     r"\b(?:not\s+enough|insufficient)\s+(?:evidence|proof)\b|"
     r"\bno\s+(?:reliable\s+)?(?:measurement|assessment|observation|verification)\b|"
@@ -3200,6 +3216,113 @@ def apply_comparison_operand_policy(
         operand_id = str(ref.operand_id or "").strip().lower()
         if operand_id:
             refs_by_operand.setdefault(operand_id, []).append(ref)
+
+    # Three quotations from three documents do not prove a comparison when
+    # they concern different annexures. Require a per-item join before the
+    # generic operand-count contract can accept an asserted mismatch.
+    if any(item.get("field") == "annexure_reference" for item in operands):
+        required = {
+            str(item["id"]).lower(): str(item.get("source_document") or "")
+            for item in operands
+            if item.get("required", True)
+        }
+        entities: dict[str, set[str]] = {}
+        unassigned = False
+        for operand_id, refs in refs_by_operand.items():
+            source = next(
+                (
+                    str(o.get("source_document") or "")
+                    for o in operands
+                    if str(o.get("id") or "").lower() == operand_id
+                ),
+                "",
+            )
+            for ref in refs:
+                if not _ref_matches_document(ref, source, layout, chunks):
+                    continue
+                identity = re.sub(r"\W", "", ref.entity_id or "").upper()
+                if not re.fullmatch(r"[PAR](?:[IVX]+)?\d+", identity):
+                    unassigned = True
+                    continue
+                source_page = (layout or {}).get(ref.page, {})
+                labels = annexure_references(
+                    " ".join(parts_on_page(source_page.get("document_part")))
+                )
+                marks = annexure_references(ref.quote)
+                if (
+                    labels
+                    and marks
+                    and identity not in labels
+                    and identity not in marks
+                ):
+                    # Both the filed source identity and its actual quoted
+                    # mark concern another exhibit. Relabelling its entity_id
+                    # cannot manufacture a same-item comparison.
+                    unassigned = True
+                    continue
+                entities.setdefault(identity, set()).add(operand_id)
+        paired = {
+            identity
+            for identity, sources in entities.items()
+            if set(required).issubset(sources)
+        }
+        failed_items = {
+            mark
+            for item in response.elements
+            if item.state in {"missing", "incomplete"}
+            for mark in re.findall(
+                r"\b(?:ANNEXURE\s+)?([PAR]\s*[-–]?\s*\d+)\b", item.name, re.IGNORECASE
+            )
+        }
+        failed_items = {re.sub(r"\W", "", mark).upper() for mark in failed_items}
+        proved_items = failed_items & paired
+        indexed_items = set().union(
+            *(
+                annexure_references(_page_text(page))
+                for page in (layout or {}).values()
+                if "Index" in parts_on_page(page.get("document_part"))
+            )
+        )
+        missing_items = indexed_items - paired
+        if (
+            (not proved_items and (unassigned or not paired))
+            or (response.status == "defect_found" and not proved_items)
+            or (response.status == "compliant" and missing_items)
+        ):
+            detail = (
+                "The comparison did not pair the Index and filed source for the same "
+                "annexure. Its marking, description and filing page range have not "
+                "been verified against that item's own sources; references to different "
+                "annexures do not establish a mismatch."
+            )
+            if missing_items:
+                detail += (
+                    " Items not individually compared: "
+                    + ", ".join(sorted(missing_items))
+                    + "."
+                )
+            response.comparison_result = "not_evaluated"
+            response = _move_to_review(response, gap="ambiguous", detail=detail)
+            response.review_reason = detail
+            for item in response.elements:
+                if item.state in {"missing", "incomplete"}:
+                    item.state = "not_visible"
+                    item.detail = detail
+            return response
+        if response.status == "defect_found" and proved_items:
+            for item in response.elements:
+                own_items = {
+                    re.sub(r"\W", "", mark).upper()
+                    for mark in re.findall(
+                        r"\b([PAR]\s*[-–]?\s*\d+)\b", item.name, re.IGNORECASE
+                    )
+                }
+                if item.state in {
+                    "missing",
+                    "incomplete",
+                } and not own_items.intersection(proved_items):
+                    item.state = "not_visible"
+                    item.detail = "This item's source pairing was not verified; the separately paired mismatch establishes the reported defect."
 
     missing: list[str] = []
     wrong_source: list[str] = []
@@ -3512,7 +3635,6 @@ def apply_conclusive_decision_profile_policy(
     profile = _decision_profile(defect)
     if not profile or not layout:
         return response
-    corpus = _layout_text(layout)
     parts = _manifest_parts(layout)
     application_patterns = {
         "condonation_application": _CONDONATION_APPLICATION,
@@ -3547,11 +3669,13 @@ def apply_conclusive_decision_profile_policy(
             conclusive=True,
         )
 
+    representation = current_petitioner_in_person_proof(layout)
     if (
-        profile == "petitioner_in_person_representation"
-        and scope_complete
-        and _PETITIONER_IN_PERSON.search(corpus)
+        profile in {"petitioner_in_person_representation", "petitioner_in_person_memo"}
+        and representation
     ):
+        page, quote = representation
+        response.evidence = [EvidenceRef(page=page, quote=quote)]
         return _set_accuracy_outcome(
             response,
             status="not_applicable",
@@ -3660,31 +3784,13 @@ def apply_accuracy_policy(
     quotes = _grounded_refs(response)
     quote_text = "\n".join(ref.quote for ref in quotes)
     corpus = _layout_text(layout)
-    parts = _manifest_parts(layout)
 
-    if profile == "petitioner_in_person_memo" and scope_complete:
-        representation = {"memo of appearance", "vakalatnama", "aor's certificate"}
-        if (
-            parts is not None
-            and _PETITIONER_IN_PERSON.search(corpus)
-            and not (parts & representation)
-        ):
-            return _set_accuracy_outcome(
-                response,
-                status="not_applicable",
-                summary="The filing proceeds through the petitioner-in-person route.",
-                observed="No AOR representation document activates the Memo requirement.",
-                conclusion="The Memo of Appearance requirement does not apply.",
-            )
-
-    if profile == "petitioner_in_person_representation" and scope_complete:
-        if _PETITIONER_IN_PERSON.search(corpus):
-            return _set_accuracy_outcome(
-                response,
-                status="not_applicable",
-                summary="The filing is expressly made by a petitioner in person.",
-                observed="No appointed advocate activates this representation requirement.",
-                conclusion="The counsel-specific requirement does not apply.",
+    if profile in {"petitioner_in_person_memo", "petitioner_in_person_representation"}:
+        # Use the same current-execution proof as the pre-absence path; a
+        # historical PIP reference elsewhere in the paper book is insufficient.
+        if current_petitioner_in_person_proof(layout):
+            return apply_conclusive_decision_profile_policy(
+                defect, response, layout, scope_complete=scope_complete
             )
 
     if profile == "condonation_application" and _application_proof(
@@ -4025,6 +4131,18 @@ def apply_supported_evidence_policy(
     if response.status != "defect_found" or not response.evidence:
         return response
     address_claim = _address_claim(defect, response)
+    # A locality or PIN disproves total absence, not an incomplete address.
+    # Preserve the actual missing component and its party/page citation.
+    address_incomplete = address_claim and bool(
+        re.search(
+            r"\bincomplete\b|\b(?:house|building|premises|street|pin|postal)\b",
+            " ".join(
+                [response.summary, response.observed, response.conclusion]
+                + [item.detail for item in response.elements]
+            ),
+            re.IGNORECASE,
+        )
+    )
     omitted = _omitted_phrases(
         response.observed,
         response.conclusion,
@@ -4036,14 +4154,17 @@ def apply_supported_evidence_policy(
         for ref in response.evidence
         if not _quote_already_shows_claim(
             ref.quote or "",
-            address_claim=address_claim,
+            address_claim=address_claim and not address_incomplete,
             omitted=omitted,
         )
+        and not (address_incomplete and _place_fragment(quote_body(ref.quote or "")))
     ]
     if len(kept) == len(response.evidence):
         return response
     response.evidence = kept
     if not kept:
+        return response
+    if address_incomplete:
         return response
     detail, closing = _scoped_claim(address_claim)
     for item in response.elements:
@@ -4747,6 +4868,12 @@ def build_finding(
         refs = _evidence_from_chunks(chunks, defect)
     evidence = attach_evidence_boxes(
         refs, layout=layout, chunks=chunks, visual_index=visual_index
+    )
+    evidence = list(
+        {
+            (ref.page, ref.slot_id, ref.document_part, ref.quote): ref
+            for ref in evidence
+        }.values()
     )
     reviewed_global = list(coverage.pages_reviewed) or _pages_from_chunks(chunks)
     if not chunks and layout:

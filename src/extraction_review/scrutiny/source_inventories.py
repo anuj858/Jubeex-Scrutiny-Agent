@@ -128,7 +128,12 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
     names, current = [], []
     for labels, packet in packets:
         combined = _unique_chunks(current + packet)
-        if current and _evidence_cost(combined) > max_chars:
+        # At most two annexures per focused request: three source quotations
+        # per item fit the ordinary six-citation response budget. The merged
+        # inventory retains every packet's evidence rather than six samples.
+        if current and (
+            _evidence_cost(combined) > max_chars or (annexures and len(names) >= 2)
+        ):
             batches.append((names, current))
             names, current = [], []
             combined = packet
@@ -204,6 +209,79 @@ def filing_representation_context(layout):
         "completion, affidavit formalities or permission-to-appear requirements. "
         "Resolve any conflicting current-filing representation evidence explicitly."
     )
+
+
+def current_petitioner_in_person_proof(layout):
+    """Prove the current signer route, ignoring counsel in annexed proceedings.
+
+    A document labelled AOR's Certificate can be signed in person. Conversely,
+    an actual current Vakalatnama or an advocate execution block prevents this
+    shortcut. Unknown/empty petition pages are not affirmative proof.
+    """
+    if current_advocate_proof(layout):
+        return None
+    petition = []
+    proof = None
+    for number, page in sorted((layout or {}).items()):
+        labels = set(parts_on_page(page.get("document_part")))
+        current = labels.intersection(
+            {
+                "Main Petition",
+                "Cover Page",
+                "Vakalatnama",
+                "Memo of Appearance",
+                "AOR's Certificate",
+            }
+        )
+        if not current:
+            continue
+        text = re.sub(
+            r"<[^>]+>|[*_#]", " ", str(page.get("markdown") or page.get("text") or "")
+        )
+        if "Main Petition" in labels:
+            petition.append(text.strip())
+            found = re.search(
+                r"(?im)^\s*(?:petitioner|party)[ -]+in[ -]+person\s*$", text
+            )
+            if found:
+                proof = (int(number), found.group().strip())
+        # An affirmative appointment/execution is stronger than a role string.
+        if labels.intersection({"Vakalatnama", "Memo of Appearance"}) and text.strip():
+            return None
+        if re.search(
+            r"(?im)^\s*(?:drawn|filed|settled)\s+by\s*:?\s*\n[^\n]{0,100}\b(?:advocate|AOR)\b|"
+            r"^\s*(?:advocate[ -]+on[ -]+record|counsel\s+for\s+(?:the\s+)?petitioner)\s*$",
+            text,
+        ):
+            return None
+    return proof if petition and all(petition) else None
+
+
+def current_advocate_proof(layout):
+    """A current, named AOR execution/registration, never historic counsel."""
+    for number, page in sorted((layout or {}).items()):
+        if not set(parts_on_page(page.get("document_part"))).intersection(
+            {
+                "Main Petition",
+                "Cover Page",
+                "Advocate's Checklist",
+                "AOR's Certificate",
+                "Memo of Appearance",
+                "Vakalatnama",
+            }
+        ):
+            continue
+        text = re.sub(
+            r"<[^>]+>|[*_#]", " ", str(page.get("markdown") or page.get("text") or "")
+        )
+        for line in text.splitlines():
+            if re.search(
+                r"\b[A-Z][a-z]+\s+[A-Z][a-z]+.{0,80}\badvocate[ -]+on[ -]+record\b.{0,35}\b(?:code|reg(?:istration)?)\s*[:.#-]?\s*\d{2,}",
+                line,
+                re.IGNORECASE,
+            ):
+                return int(number), line.strip()
+    return None
 
 
 def index_entries(chunks):

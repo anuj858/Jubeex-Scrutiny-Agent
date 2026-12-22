@@ -135,7 +135,9 @@ different clauses, pages, document parts, or contradictory observations. \
 chunk_id is the excerpt label copied exactly, such as c1 from \
 “[c1 | Page 12 — Main Petition]”. Do not invent an id. Each quote must be a \
 verbatim passage that supports a distinct part of the decision. Return at most \
-six evidence items and do not repeat overlapping text. \
+six evidence items for an individual issue and do not repeat overlapping text. \
+For a collection comparison, retain the source quotations for every compared \
+item, even when the complete inventory needs more than six items. \
 If the quote is not in an excerpt, set chunk_id and page to null. Never \
 copy a page number from Authority or location_source — those are \
 official-rulebook locators, not pages of this filing.
@@ -180,7 +182,7 @@ contents, not an exact heading. A page headed INDEX can be a filing index when \
 it identifies this matter, inventories the papers/copies/court fees being filed, \
 and carries filing details or a Filed by endorsement. The master paper-book \
 index or a reference to a filing memo alone does not establish its presence.
-14. Treat visible stamps, handwritten dates, signatures, seals, folios and \
+14. Treat visible stamps, handwritten dates, signatures, seals, printed page numbers and \
 equivalent wording as evidence. A completed page-image assessment outranks OCR \
 silence or garbling. Use needs_review only when the rendered region itself is \
 unreadable or two equally reliable filing observations materially conflict.
@@ -1402,6 +1404,10 @@ def _drop_uncited_rules(text: str, defect: Any) -> str:
 
 def _clean_model_text(text: str, defect: Any) -> str:
     cleaned = _strip_rulebook_noise(text or "")
+    cleaned = re.sub(
+        r"\bfolios\b", "printed page numbers", cleaned, flags=re.IGNORECASE
+    )
+    cleaned = re.sub(r"\bfolio\b", "printed page number", cleaned, flags=re.IGNORECASE)
     cleaned = _CHUNK_ID.sub("", cleaned)
     cleaned = _PIPELINE_WORD.sub("", cleaned)
     cleaned = _drop_uncited_rules(cleaned, defect)
@@ -1946,6 +1952,16 @@ def _evaluation_policy_for_prompt(defect: Defect) -> str | None:
                 f"Normalize as {comparison.get('normalization', 'normalized_text')} and "
                 f"apply {comparison.get('operator', 'equals')}."
             )
+            if any(item.get("field") == "annexure_reference" for item in operands):
+                lines.append(
+                    "Join the collection by annexure identity: set evidence.entity_id "
+                    "to the same indexed item (P1, P2, etc.) on each of that item's "
+                    "source quotations. Return one element named 'Annexure P1', etc. "
+                    "Compare each item only with itself; three unrelated quotations "
+                    "are not a valid comparison. A List of Dates reference is optional "
+                    "for an item not mentioned there. A missing comparison is unresolved, "
+                    "not a positively failed marking, description or page range."
+                )
             outcomes = comparison.get("outcomes") or {}
             lines.append(
                 "If a required operand is missing or unreadable, return needs_review and "
@@ -2387,7 +2403,7 @@ def build_defect_prompt(
                 "Requirement writes that citation. Do not mention excerpt ids, "
                 "page numbers, location_source, SCI_CHECKLIST, handbook PDF pages, "
                 "or check_id in observed or conclusion. "
-                "evidence is a list of one or more non-overlapping items (maximum six), "
+                "evidence is a list of non-overlapping items (maximum six for an individual issue; retain every item's source quotations for a collection comparison), "
                 "{chunk_id, quote, operand_id, value}. Use null operand_id and value "
                 "for non-comparison evidence. chunk_id MUST be copied exactly from "
                 "the excerpt label (“[c1 | Main Petition, page 1]” → c1) and is "

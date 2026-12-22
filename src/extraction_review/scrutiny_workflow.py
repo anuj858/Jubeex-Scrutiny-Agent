@@ -90,6 +90,7 @@ from .scrutiny.page_evidence import (
 )
 from .scrutiny.prompts import (
     MAX_EVIDENCE_CHARS,
+    _evaluation_policy_for_prompt,
     build_defect_prompt,
     build_system_prompt,
     parse_scrutiny_date,
@@ -163,6 +164,7 @@ from .scrutiny.schema import (
 from .scrutiny.source_inventories import (
     application_annexure_scope,
     comparison_recheck_batches,
+    current_advocate_proof,
 )
 from .scrutiny.supporting_documents import (
     apply_application_scope_policy,
@@ -928,16 +930,37 @@ def _aggregate_complete_batch_responses(
     that adjudication; this helper returns ``needs_review`` as the safe interim
     state instead of publishing whichever batch happened to be most confident.
     """
-    defects = [item for item in responses if item.status == "defect_found"]
-    if defects and len(defects) == len(responses):
-        return max(defects, key=lambda item: item.confidence)
-    if responses and all(item.status == "compliant" for item in responses):
-        chosen = max(responses, key=lambda item: item.confidence)
+    chosen = max(responses, key=lambda item: item.confidence).model_copy(deep=True)
+    # Keep the complete structured inventory. The most confident batch is
+    # not a substitute for quotations and element results from every batch.
+    chosen.evidence = list(
+        {
+            (
+                ref.page,
+                ref.chunk_id,
+                ref.quote,
+                ref.operand_id,
+                ref.entity_id,
+                ref.value,
+            ): ref.model_copy(deep=True)
+            for item in responses
+            for ref in item.evidence
+        }.values()
+    )
+    chosen.elements = list(
+        {
+            (element.name, element.state, element.detail): element.model_copy(deep=True)
+            for item in responses
+            for element in item.elements
+        }.values()
+    )
+    if all(item.status == "defect_found" for item in responses):
+        return chosen
+    if all(item.status == "compliant" for item in responses):
         chosen.summary = "Every complete-evidence batch satisfied the requirement."
         return chosen
-    if responses and all(item.status == "not_applicable" for item in responses):
-        return max(responses, key=lambda item: item.confidence)
-    chosen = max(responses, key=lambda item: item.confidence)
+    if all(item.status == "not_applicable" for item in responses):
+        return chosen
     chosen.status = "needs_review"
     chosen.gap = chosen.gap or "ambiguous"
     chosen.gap_detail = chosen.gap_detail or (
@@ -973,6 +996,7 @@ def _complete_batch_adjudication_prompt(
         f"Requirement: {defect.requirement}\n"
         f"{date_section}"
         f"Operational note:\n{defect.ai_note or ''}\n\n"
+        f"Evaluation policy:\n{_evaluation_policy_for_prompt(defect) or ''}\n\n"
         "The batches together cover the complete relevant evidence scope. Treat "
         "their evidence references and element results as one filing. A statement "
         "that an item is absent from one batch does not prove it is absent from the "
@@ -1238,6 +1262,21 @@ def _prepare_defect_evaluation(
     use_pinecone: bool = False,
     vision_note: str | None = None,
 ) -> DefectFinding | _PreparedDefectEvaluation:
+    evaluation_config = getattr(defect, "evaluation_config", None) or {}
+    decision_profile = getattr(defect, "decision_profile", None)
+    operands = (evaluation_config.get("comparison") or {}).get("operands") or []
+    if any(
+        o.get("field") == "calculated_delay_days" for o in operands
+    ) and normalize_filing_type(filing_type) in {"slp_civil", "slp_criminal"}:
+        # Arbitration notice/contempt evidence remains required for those
+        # filing types. It must not force an SLP to inspect every annexure in
+        # order to compare an order date and a Registry delay figure.
+        defect = defect.model_copy(
+            update={
+                key: [part for part in getattr(defect, key) if part != "Annexures"]
+                for key in ("inspect_parts", "context_parts", "dependency_parts")
+            }
+        )
     owned = application_annexure_scope(defect, layout)
     if owned is not None and layout:
         # Ownership changes only this check's evidence view, never stored
@@ -1291,13 +1330,77 @@ def _prepare_defect_evaluation(
             )
             layout[number] = page
         evidence_workspace = EvidenceWorkspace.from_layout(layout)
+    # Resolve a proven current-filing exception before a manifest absence can
+    # turn the intentionally absent counsel document into a certain defect.
+    # This uses Hub-selected profiles and affirmative execution evidence.
+    if decision_profile in {
+        "petitioner_in_person_representation",
+        "petitioner_in_person_memo",
+    } and "AOR's Certificate" not in required_parts_for_defect(defect):
+        applicability = apply_conclusive_decision_profile_policy(
+            defect,
+            DefectResponse(
+                check_id=defect.check_id,
+                status="needs_review",
+                confidence=0,
+                summary="Representation has not been established.",
+                evidence=[],
+            ),
+            layout,
+            scope_complete=False,
+        )
+        if (
+            applicability.status == "not_applicable"
+            and applicability._conclusive_profile
+        ):
+            proof_chunks = [
+                {
+                    "record_id": f"representation:{ref.page}",
+                    "chunk_kind": "page",
+                    "page": ref.page,
+                    "document_part": layout[ref.page].get("document_part"),
+                    "text": str(
+                        layout[ref.page].get("markdown")
+                        or layout[ref.page].get("text")
+                        or ""
+                    ),
+                }
+                for ref in applicability.evidence
+                if ref.page in (layout or {})
+            ]
+            applicability = apply_evidence_pages(
+                applicability, proof_chunks, defect, layout
+            )
+            return build_finding(
+                defect,
+                applicability,
+                evidence_ids=[c["record_id"] for c in proof_chunks],
+                coverage=Coverage(
+                    chunks_reviewed=len(proof_chunks),
+                    pages_reviewed=[c["page"] for c in proof_chunks],
+                ),
+                chunks=proof_chunks,
+                layout=layout,
+                record=record,
+                visual_index=visual_index,
+            )
     presence_missing = missing_parts_in_layout(defect, layout)
     dependency_missing = missing_dependency_parts_in_layout(defect, layout)
+    absence_allowed = "conditional" not in set(
+        evaluation_config.get("modes") or []
+    ) or (
+        decision_profile
+        in {"petitioner_in_person_representation", "petitioner_in_person_memo"}
+        and current_advocate_proof(layout) is not None
+    )
     required_now = required_parts_for_defect(defect)
     certificate_check = (
         "AOR's Certificate" in required_now
         and "Advocate's Checklist" not in required_now
     )
+    # An applicable certificate remains required on either signer route.
+    # Its content is separate from the AOR-only representation obligation.
+    absence_allowed = absence_allowed or certificate_check
     # A certificate printed at the end of the Main Petition is still the
     # certificate. A checklist signature on a different document is not.
     if (
@@ -1311,6 +1414,7 @@ def _prepare_defect_evaluation(
         ]
     if (
         getattr(defect, "manifest_absence_proves_defect", False)
+        and absence_allowed
         and certificate_check
         and layout
         and not _layout_contains_aor_certificate(layout)
@@ -1322,7 +1426,7 @@ def _prepare_defect_evaluation(
             visual_index=visual_index,
             record=record if isinstance(record, dict) else None,
         )
-    if presence_missing and absence_defect_parts:
+    if absence_allowed and presence_missing and absence_defect_parts:
         return missing_document_finding(
             defect,
             [part for part in presence_missing if part in absence_defect_parts],
@@ -1335,8 +1439,10 @@ def _prepare_defect_evaluation(
             dependency_missing,
             record=record if isinstance(record, dict) else None,
         )
-    if manifest_absence_proven(defect, layout) and not (
-        certificate_check and _layout_contains_aor_certificate(layout)
+    if (
+        absence_allowed
+        and manifest_absence_proven(defect, layout)
+        and not (certificate_check and _layout_contains_aor_certificate(layout))
     ):
         return missing_document_finding(
             defect,
@@ -1881,11 +1987,13 @@ async def _finalize_defect_evaluation(
                     "against the Index and marked List of Dates references where present. "
                     "A List of Dates entry is not mandatory for every annexure. Split labels "
                     "route evidence and are not proof of visible marks. Physical PDF numbers, "
-                    "original court folios and printed filing numbers are different. Cite source "
+                    "original court page numbers and printed filing numbers are different. Cite source "
                     "passages for both sides. A present element means all applicable comparisons "
                     "for that item passed; otherwise detail the precise field, values and sources. "
                     "Do not demand identical description wording. Missing in this focused packet "
                     "does not establish absence from the whole filing.\n"
+                    "Set evidence.entity_id to the same indexed item on all of its "
+                    "source quotations, and evidence.operand_id to the configured source.\n"
                 )
             else:
                 repair_prompt += (

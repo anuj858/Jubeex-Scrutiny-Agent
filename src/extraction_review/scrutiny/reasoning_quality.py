@@ -89,6 +89,35 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
         + [element.detail for element in response.elements]
     )
     wording = check_requirement(defect).casefold()
+    if re.search(
+        r"did not pair.+same annexure|unavailable for comparison",
+        details,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        reasons.append(
+            "Rebuild the comparison per annexure. Set the same evidence.entity_id "
+            "on its Index, optional List of Dates and filed-document citations. "
+            "Do not compare unrelated annexures. Quote the actual conflicting field on "
+            "both sources; unavailability is not a failed comparison."
+        )
+    if "chronolog" in wording and re.search(r"date|year", details, re.IGNORECASE):
+        reasons.append(
+            "Separate the date-column value, narrative dates and the date on the "
+            "actual document. Establish actual attachment order from those documents. "
+            "A contradictory narrative year alone is a date inconsistency, not proof "
+            "that attachments or date-column rows were filed out of order."
+        )
+    if response.status == "needs_review" and re.search(
+        r"vernacular|untranslated", wording
+    ):
+        reasons.append(
+            "Identify an actual original-language document and its language before "
+            "activating a translation requirement. English translated material alone "
+            "does not prove that an untranslated original was filed. Reconcile the "
+            "complete page-language evidence, not just first and last examples. "
+            "If all relevant documents are established as English, return not_applicable; "
+            "do not speculate that another inspected page might be vernacular."
+        )
     if (
         "cause title" in wording
         and "status" in wording
