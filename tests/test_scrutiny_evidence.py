@@ -1778,8 +1778,18 @@ def test_comparison_operands_accept_each_configured_source() -> None:
             8: {"document_part": "Main Petition"},
         },
         [
-            {"excerpt_id": "c1", "document_part": "Impugned Order", "page": 2, "text": "Order dated 01.01.2026"},
-            {"excerpt_id": "c2", "document_part": "Main Petition", "page": 8, "text": "Impugned order dated 01.01.2026"},
+            {
+                "excerpt_id": "c1",
+                "document_part": "Impugned Order",
+                "page": 2,
+                "text": "Order dated 01.01.2026",
+            },
+            {
+                "excerpt_id": "c2",
+                "document_part": "Main Petition",
+                "page": 8,
+                "text": "Impugned order dated 01.01.2026",
+            },
         ],
     )
 
@@ -1841,8 +1851,18 @@ def test_comparison_result_enforces_configured_outcome() -> None:
             2: {"document_part": "Affidavit"},
         },
         [
-            {"excerpt_id": "c1", "document_part": "Main Petition", "page": 1, "text": "SLP (C) 10/2026"},
-            {"excerpt_id": "c2", "document_part": "Affidavit", "page": 2, "text": "SLP (C) 11/2026"},
+            {
+                "excerpt_id": "c1",
+                "document_part": "Main Petition",
+                "page": 1,
+                "text": "SLP (C) 10/2026",
+            },
+            {
+                "excerpt_id": "c2",
+                "document_part": "Affidavit",
+                "page": 2,
+                "text": "SLP (C) 11/2026",
+            },
         ],
     )
 
@@ -3036,7 +3056,7 @@ def test_petitioner_in_person_profile_skips_counsel_only_requirement() -> None:
     decided = apply_accuracy_policy(
         defect,
         response,
-        {1: {"document_part": "Cover Page", "text": "PETITIONER-IN-PERSON"}},
+        {1: {"document_part": "Main Petition", "text": "PETITIONER-IN-PERSON"}},
         scope_complete=True,
         visual_required=False,
         visual_complete=False,
@@ -3593,7 +3613,7 @@ def test_unlabelled_page_does_not_prove_a_document_is_missing() -> None:
     assert missing_parts_in_layout(defect, layout) is None
 
 
-def test_address_rows_are_not_quoted_as_a_missing_address() -> None:
+def test_partial_addresses_do_not_disprove_specific_missing_components() -> None:
     defect = _scrutiny_row(
         check_id="D-63",
         defect=(
@@ -3661,10 +3681,14 @@ def test_address_rows_are_not_quoted_as_a_missing_address() -> None:
     original = list(response.evidence)
     decided = apply_supported_evidence_policy(defect, response)
 
-    assert [item.quote for item in decided.evidence] == [kept]
+    assert [item.quote for item in decided.evidence] == [
+        kept,
+        original[1].quote,
+        original[2].quote,
+    ]
     assert "Pawan Kumar Gopinath Sharma" in decided.evidence[0].quote
-    assert "PIN" not in decided.conclusion
-    assert "PIN" not in decided.elements[0].detail
+    assert "PIN" in decided.conclusion
+    assert "PIN" in decided.elements[0].detail
     assert decided.status == "defect_found"
 
     address_only = DefectResponse(
@@ -3689,8 +3713,11 @@ def test_address_rows_are_not_quoted_as_a_missing_address() -> None:
     )
     dropped = apply_supported_evidence_policy(defect, address_only)
     reviewed = apply_grounded_defect_policy(dropped)
-    assert dropped.evidence == []
-    assert reviewed.status == "needs_review"
+    assert [item.quote for item in dropped.evidence] == [
+        original[1].quote,
+        original[2].quote,
+    ]
+    assert reviewed.status == "defect_found"
 
 
 def test_reasoning_drops_a_citation_the_requirement_does_not_contain() -> None:
@@ -4505,7 +4532,7 @@ def test_review_reason_translates_internal_visual_target_language() -> None:
     reason = review_reason_for_response(response)
 
     assert reason == (
-        "Not every PDF page required for this visual check was available for inspection."
+        "Visual inspection was not completed for every required PDF page."
     )
     assert "configured" not in reason.casefold()
     assert "target" not in reason.casefold()
@@ -4728,6 +4755,7 @@ async def _run_followup(monkeypatch, first: DefectResponse, **kwargs: object):
         calls.append(call_kwargs)
         label = str(call_kwargs["request_label"])
         labels = re.findall(r"\[(c\d+)\s*\|", str(call_kwargs.get("user_prompt") or ""))
+
         def bind_labels(response):
             response = response.model_copy(deep=True)
             request = response.evidence_request
@@ -4739,6 +4767,7 @@ async def _run_followup(monkeypatch, first: DefectResponse, **kwargs: object):
                     if number < len(labels):
                         ref.chunk_id = labels[number]
             return response
+
         if label.endswith(":context-followup"):
             second = kwargs.get("second")
             if not isinstance(second, DefectResponse):
@@ -4870,8 +4899,14 @@ async def test_decided_and_confident_rows_are_not_called_twice(monkeypatch) -> N
     for first in decided:
         fetched.clear()
         result, calls = await _run_followup(
-            monkeypatch, first,
-            layout={4: {"document_part": "Application", "text": _application_chunk()["text"]}},
+            monkeypatch,
+            first,
+            layout={
+                4: {
+                    "document_part": "Application",
+                    "text": _application_chunk()["text"],
+                }
+            },
         )
         assert len(calls) == 1
         assert fetched == []

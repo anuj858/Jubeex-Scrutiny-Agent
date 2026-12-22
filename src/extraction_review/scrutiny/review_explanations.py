@@ -90,6 +90,26 @@ def reconcile_review_explanation(
         known = f"The {len(coverage.visual_pages_reviewed)} required page images were inspected"
         if confirmed_readable:
             known += " and their recorded readability assessments are positive"
+        # Do not replace an unrelated, precise text/comparison blocker with
+        # a generic 'visual feature' explanation merely because the model also
+        # made a stale image-availability claim.
+        unresolved_text = [
+            e
+            for e in response.elements
+            if e.state == "not_visible"
+            and e.detail.strip()
+            and not re.search(
+                r"(?:images?|rendered pages?).{0,70}(?:unavailable|not available|not shown)",
+                e.detail,
+                re.IGNORECASE,
+            )
+        ]
+        if unresolved_text:
+            response.observed = known + "."
+            response.review_reason = response.gap_detail = "; ".join(
+                f"{e.name}: {e.detail}" for e in unresolved_text
+            )
+            return response
         response.observed = known + "."
         unresolved = []
         if re.search(r"\bA4\b|paper size|dimensions", wording, re.IGNORECASE):

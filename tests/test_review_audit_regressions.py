@@ -2589,3 +2589,306 @@ def test_refiling_declaration_context_is_retrieved_and_rendered_but_is_not_a_dep
         "marks": [],
     }
     assert 1 in _visual_index_for_defect(d, index)["pages"]
+
+
+@pytest.mark.parametrize("code", ["D-73", "D-74"])
+def test_current_pip_exception_precedes_manifest_absence(code):
+    from extraction_review.scrutiny_workflow import _prepare_defect_evaluation
+
+    catalogue = get_catalogue()
+    layout = {
+        24: {
+            "document_part": "Main Petition",
+            "text": "MAIN PETITION\nQuestions of law",
+        },
+        32: {
+            "document_part": "Main Petition",
+            "slot_id": "petition",
+            "local_page": 9,
+            "text": "Filed by Lakhan\nPETITIONER-IN-PERSON",
+        },
+        35: {
+            "document_part": "AOR's Certificate",
+            "text": "CERTIFICATE\nPETITIONER-IN-PERSON",
+        },
+        51: {
+            "document_part": "Annexure P-4",
+            "text": "Historic Advocate-on-record Code 3381",
+        },
+    }
+    result = _prepare_defect_evaluation(
+        catalogue.defect(code),
+        catalogue=catalogue,
+        record={},
+        chunks=[],
+        filing_type="SLP_CRIMINAL",
+        layout=layout,
+        absence_defect_parts=["Memo of Appearance", "Vakalatnama"],
+        model="unused",
+    )
+    assert result.status == "not_applicable"
+    assert result.evidence[0].document_part == "Main Petition"
+    assert result.evidence[0].page == 9
+    assert result.coverage.chunks_reviewed == 1
+
+
+def test_historical_pip_or_conflicting_current_appointment_is_not_an_exception():
+    from extraction_review.scrutiny.source_inventories import (
+        current_petitioner_in_person_proof,
+    )
+
+    assert (
+        current_petitioner_in_person_proof(
+            {
+                1: {"document_part": "Main Petition", "text": "Filed by counsel"},
+                20: {"document_part": "Annexure P-1", "text": "PETITIONER-IN-PERSON"},
+            }
+        )
+        is None
+    )
+    assert (
+        current_petitioner_in_person_proof(
+            {
+                1: {"document_part": "Main Petition", "text": "PETITIONER-IN-PERSON"},
+                2: {"document_part": "Vakalatnama", "text": "I appoint Advocate X"},
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "Font size is unmeasured for pages 92–93.",
+        "The filed annexure was unavailable for comparison.",
+        "The authority was not fully established.",
+    ],
+)
+def test_unmeasured_or_unavailable_is_not_a_proven_failed_element(detail):
+    item = response(
+        status="defect_found",
+        elements=[
+            ElementFinding(name="Decisive field", state="incomplete", detail=detail),
+        ],
+        evidence=[EvidenceRef(page=92, quote="APPLICATION")],
+    )
+    result = apply_element_status_contract_policy(item, scope_complete=True)
+    assert result.status == "needs_review"
+    assert result.elements[0].state == "not_visible"
+
+
+def test_specific_proven_failure_survives_an_independent_unmeasured_feature():
+    item = response(
+        status="defect_found",
+        elements=[
+            ElementFinding(
+                name="Typography", state="incomplete", detail="Font size is unmeasured."
+            ),
+            ElementFinding(
+                name="Required signature",
+                state="missing",
+                detail="The rendered signature field is blank.",
+            ),
+        ],
+        evidence=[EvidenceRef(page=92, quote="Signature: ______")],
+    )
+    result = apply_element_status_contract_policy(item, scope_complete=True)
+    assert result.status == "defect_found"
+    assert [e.state for e in result.elements] == ["not_visible", "missing"]
+
+
+@pytest.mark.parametrize(
+    "filed_identity,entity,expected",
+    [
+        ("P6", "P6", "needs_review"),
+        ("P6", "P11", "needs_review"),
+        ("P11", "P11", "defect_found"),
+    ],
+)
+def test_collection_comparisons_join_the_same_item_not_just_three_sources(
+    filed_identity, entity, expected
+):
+    from extraction_review.scrutiny.schema import apply_comparison_operand_policy
+    from extraction_review.scrutiny.reasoning_quality import reasoning_repair_reasons
+
+    defect = get_catalogue().defect("D-109")
+    layout = {
+        5: {"document_part": "Index", "text": "ANNEXURE P-11: application dated 2025"},
+        83: {
+            "document_part": "Annexure " + filed_identity,
+            "text": "ANNEXURE " + filed_identity + ": application dated 2024",
+        },
+    }
+    item = response(
+        status="defect_found",
+        comparison_result="failed",
+        elements=[
+            ElementFinding(
+                name="Annexure P11",
+                state="incomplete",
+                detail="The document date differs: 2025 versus 2024.",
+            ),
+        ],
+        evidence=[
+            EvidenceRef(
+                page=5,
+                quote=layout[5]["text"],
+                operand_id="indexed_annexure_reference",
+                entity_id="P11",
+            ),
+            EvidenceRef(
+                page=83,
+                quote=layout[83]["text"],
+                operand_id="filed_annexure_reference",
+                entity_id=entity,
+            ),
+        ],
+    )
+    result = apply_comparison_operand_policy(defect, item, layout)
+    result = apply_element_status_contract_policy(result, scope_complete=True)
+    assert result.status == expected
+    if expected == "needs_review":
+        assert reasoning_repair_reasons(result, defect)
+        assert "different annexures" in result.review_reason
+
+
+def test_completed_images_do_not_hide_a_specific_comparison_blocker():
+    item = response(
+        observed="The rendered pages were unavailable.",
+        elements=[
+            ElementFinding(
+                name="Registry delay endpoint",
+                state="not_visible",
+                detail="The Office Report does not identify the endpoint used for its 150-day figure.",
+            )
+        ],
+    )
+    result = reconcile_review_explanation(
+        get_catalogue().defect("D-362"),
+        item,
+        Coverage(
+            scope_complete=True, visual_complete=True, visual_pages_reviewed=[7, 23]
+        ),
+        {},
+        [],
+        {"pages": [7, 23]},
+    )
+    assert "150-day figure" in result.review_reason
+    assert "decisive visual feature" not in result.review_reason
+    assert "inspected" in result.observed
+
+
+@pytest.mark.parametrize(
+    "filing_type,expect_annexures",
+    [("SLP_CRIMINAL", False), ("ARBITRATION_PETITION", True)],
+)
+def test_limitation_evidence_scope_excludes_only_irrelevant_filing_type_sources(
+    filing_type, expect_annexures
+):
+    from extraction_review.scrutiny_workflow import (
+        _prepare_defect_evaluation,
+        _PreparedDefectEvaluation,
+    )
+
+    catalogue = get_catalogue()
+    defect = catalogue.defect("D-362")
+    layout = {
+        7: {"document_part": "Office Report on Limitation", "text": "Delay 150 days"},
+        23: {"document_part": "Impugned Order", "text": "Order dated 26.06.2025"},
+        24: {"document_part": "Main Petition", "text": "Special Leave Petition"},
+        38: {"document_part": "Annexure P-1", "text": "Notice invoking arbitration"},
+    }
+    result = _prepare_defect_evaluation(
+        defect,
+        catalogue=catalogue,
+        record={},
+        chunks=[],
+        filing_type=filing_type,
+        layout=layout,
+        model="unused",
+    )
+    assert isinstance(result, _PreparedDefectEvaluation)
+    assert (38 in {c["page"] for c in result.chunks}) == expect_annexures
+    assert "Annexures" in defect.inspect_parts  # shared catalogue is immutable
+
+
+def test_all_batch_inventory_is_retained_without_mutating_first_pass_results():
+    from extraction_review.scrutiny_workflow import _aggregate_complete_batch_responses
+
+    batches = [
+        response(
+            status="compliant",
+            confidence=0.9 if n == 1 else 0.8,
+            evidence=[
+                EvidenceRef(
+                    page=n,
+                    quote=f"ANNEXURE P-{n}",
+                    entity_id=f"P{n}",
+                    operand_id="filed_annexure_reference",
+                )
+            ],
+            elements=[
+                ElementFinding(
+                    name=f"Annexure P{n}", state="present", detail="Own sources match."
+                )
+            ],
+        )
+        for n in range(1, 12)
+    ]
+    result = _aggregate_complete_batch_responses(batches)
+    assert len(result.evidence) == len(result.elements) == 11
+    assert {ref.entity_id for ref in result.evidence} == {f"P{n}" for n in range(1, 12)}
+    assert len(batches[0].evidence) == 1
+
+
+def test_one_matched_annexure_cannot_prove_the_entire_index_matches():
+    from extraction_review.scrutiny.schema import apply_comparison_operand_policy
+
+    layout = {
+        5: {
+            "document_part": "Index",
+            "text": "ANNEXURE P-1: first order\nANNEXURE P-2: second order",
+        },
+        50: {"document_part": "Annexure P-1", "text": "ANNEXURE P-1: first order"},
+    }
+    item = response(
+        status="compliant",
+        comparison_result="passed",
+        evidence=[
+            EvidenceRef(
+                page=5,
+                quote="ANNEXURE P-1: first order",
+                entity_id="P1",
+                operand_id="indexed_annexure_reference",
+            ),
+            EvidenceRef(
+                page=50,
+                quote=layout[50]["text"],
+                entity_id="P1",
+                operand_id="filed_annexure_reference",
+            ),
+        ],
+    )
+    result = apply_comparison_operand_policy(
+        get_catalogue().defect("D-109"), item, layout
+    )
+    assert result.status == "needs_review"
+    assert "P2" in result.review_reason
+
+
+def test_current_named_aor_conflicts_with_pip_route_but_historical_counsel_does_not():
+    from extraction_review.scrutiny.source_inventories import (
+        current_petitioner_in_person_proof,
+    )
+
+    layout = {
+        1: {"document_part": "Main Petition", "text": "PETITIONER-IN-PERSON"},
+        2: {
+            "document_part": "Advocate's Checklist",
+            "text": "Aslam Ahmed Advocate-on-record Code 3381",
+        },
+    }
+    assert current_petitioner_in_person_proof(layout) is None
+    layout[2]["document_part"] = "Annexure P-1"
+    assert current_petitioner_in_person_proof(layout)[0] == 1
