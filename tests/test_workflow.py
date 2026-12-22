@@ -199,6 +199,77 @@ async def test_split_petition_skips_classify(
 
 
 @pytest.mark.asyncio
+async def test_split_petition_jev_skips_llama_split(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: Any,
+) -> None:
+    monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
+    saved: dict[str, object] = {}
+
+    async def fail_llama_split(*_args, **_kwargs):
+        raise AssertionError("LlamaSplit must not run for Jev")
+
+    async def fake_jev(page_texts, *, categories, page_count, client=None):
+        from extraction_review.jev_split import (
+            exchange_from_segments,
+            page_parts_from_segments,
+            segments_from_labels,
+        )
+        from extraction_review.llm import LlmUsage
+
+        labels = {page: "Cover Page" for page in range(1, page_count + 1)}
+        segments = segments_from_labels(labels, page_count=page_count)
+        return (
+            page_parts_from_segments(segments),
+            "jev",
+            exchange_from_segments(segments, categories=categories),
+            LlmUsage(model="typesafe/jev-1.16", calls=1),
+        )
+
+    def capture_upload(step, payload, **_kwargs):
+        saved["step"] = step
+        saved["payload"] = payload
+        return {"url": "https://example.test/split.json"}
+
+    monkeypatch.setattr(
+        "extraction_review.process_file._split_page_parts", fail_llama_split
+    )
+    monkeypatch.setattr(
+        "extraction_review.jev_split.split_pages_with_jev", fake_jev
+    )
+    monkeypatch.setattr(
+        "extraction_review.process_file.upload_step_json", capture_upload
+    )
+    file_id = fake.files.preload(path="tests/files/test.pdf")
+    handler = process_file_workflow.run(
+        start_event=FileEvent(
+            job_type="split_petition",
+            filing_type="SLP_CIVIL",
+            file_id=file_id,
+            split_engine="jev",
+        )
+    )
+    result = await handler
+    assert isinstance(result, BundlePrepared)
+    assert result.job_type == "split_petition"
+    payload = saved["payload"]
+    assert isinstance(payload, dict)
+    assert saved["step"] == "split"
+    for key in (
+        "job_type",
+        "filing_type",
+        "filename",
+        "parts",
+        "slot_pages",
+        "split_audit",
+        "split_review",
+        "usage",
+    ):
+        assert key in payload
+    assert "jev" in payload["usage"]
+
+
+@pytest.mark.asyncio
 async def test_extract_only_skips_index_and_limits_parse_scope(
     monkeypatch: pytest.MonkeyPatch,
     fake: Any,

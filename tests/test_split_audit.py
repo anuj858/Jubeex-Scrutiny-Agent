@@ -551,6 +551,41 @@ def test_annexure_series_p_petitioner_r_respondent() -> None:
     assert [label for label, _ in entries] == ["Annexure P-1", "Annexure R-1"]
 
 
+def test_markdown_index_table_keeps_application_and_annexure_ranges() -> None:
+    from extraction_review.split_audit import index_rows_with_printed_pages
+
+    text = """
+| S. No. | Particulars | Page No. |
+| 1. | APPLICATION SEEKING CLARIFICATION | 1-12 |
+| 2. | Annexure-A1 A Copy of the orders dated 22.07.2025 | 13-54 |
+| 3. | Annexure-A2 A Copy of the orders dated 04.02.2026 | 55-105 |
+"""
+    rows = index_rows_with_printed_pages(text)
+    by_part = {row.mapped_part: row for row in rows}
+    assert (by_part["Application 1"].start, by_part["Application 1"].end) == (1, 12)
+    assert (by_part["Annexure A-1"].start, by_part["Annexure A-1"].end) == (13, 54)
+    assert (by_part["Annexure A-2"].start, by_part["Annexure A-2"].end) == (55, 105)
+
+
+def test_index_serial_on_its_own_line_keeps_annexure_pages() -> None:
+    from extraction_review.split_audit import index_rows_with_printed_pages
+
+    text = """
+INDEX
+8.
+Synopsis, List of Dates & Events.
+B-M
+14.
+ANNEXURE P-4: Copy of the order dated 24.01.2025.
+29-32
+"""
+    rows = index_rows_with_printed_pages(text)
+    by_part = {row.mapped_part: row for row in rows}
+    assert by_part["Annexure P-4"].start == 29
+    assert by_part["Annexure P-4"].end == 32
+    assert by_part["Synopsis"].kind == "letter"
+
+
 def test_detached_index_page_column_zips_onto_rows() -> None:
     """Page numbers printed in their own column still attach to each document."""
     from extraction_review.split_audit import index_rows_with_printed_pages

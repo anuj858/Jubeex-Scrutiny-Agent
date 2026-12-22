@@ -25,7 +25,7 @@ from extraction_review.llm import (
 
 from .blocks import open_pdf
 
-JEV_MODEL = "typesafe/jev-1.14"
+JEV_MODEL = "typesafe/jev-1.16"
 # A score above this sends the page through the scan path.
 _OCR_PROBABILITY = 0.4
 

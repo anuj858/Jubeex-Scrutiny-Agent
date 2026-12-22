@@ -690,7 +690,22 @@ def extract_page_units(
                         and re.search(r"(?i)\bpage\s+no\.?\b", text[:1800])
                     )
                 )
-                if index_rows and (parsed_index_active or explicit_master_index):
+                opens_next_document = bool(
+                    re.search(
+                        r"(?i)proforma\s+for\s+first\s+listing|"
+                        r"listing\s+(?:proforma|performa)|"
+                        r"advocate.?s\s+check\s*list|"
+                        r"office\s+report\s+on\s+limitation|"
+                        r"^\s*synopsis\b",
+                        text[:1200],
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                )
+                if (
+                    index_rows
+                    and (parsed_index_active or explicit_master_index)
+                    and not opens_next_document
+                ):
                     text = "INDEX\nS.No. Particulars Page No.\n" + "\n".join(index_rows)
                     parsed_index_active = True
                 else:
@@ -2030,6 +2045,23 @@ def reconcile_compiled_split(
                     family_split_name(label) == ANNEXURE_FAMILY for label in new
                 )
             )
+            current_stamp = annexure_label_from_text(page_text.get(page, ""))
+            verified_stamped_annexure_continuation = bool(
+                new
+                and len(new) == 1
+                and family_split_name(new[0]) == ANNEXURE_FAMILY
+                and page > 1
+                and tuple(parts_on_page(result.get(page - 1))) == new
+                and (current_stamp is None or current_stamp == new[0])
+            )
+            # The master Index maps printed folios to every listed document.
+            # A matching folio can relabel the page even when the sheet itself
+            # repeats a heading from the enclosed record.
+            verified_index_folio_relabel = bool(
+                "master_index_and_folio" in evidence
+                and new
+                and indexed_labels == new
+            )
             # An explicit A-n/P-n/R-n opening followed immediately after the
             # proposed range by the next consecutive outer Annexure stamp is
             # a complete ownership envelope.  Index, Memo, pleading and
@@ -2168,6 +2200,8 @@ def reconcile_compiled_split(
             if (
                 breaks_protected_segment
                 and not verified_indexed_annexure_nesting
+                and not verified_stamped_annexure_continuation
+                and not verified_index_folio_relabel
                 and not verified_stamped_annexure_envelope
                 and not verified_exact_outer_relabel
                 and not verified_unmapped_document

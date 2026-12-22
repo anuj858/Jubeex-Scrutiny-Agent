@@ -1170,10 +1170,11 @@ async def split_petition_v2(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
-    """Same split as /v1/filings/split-petition. filing_type skips LlamaClassify."""
+    """Same request and split JSON as v1. filing_type skips LlamaClassify. Pages are labeled by Jev."""
     payload = body.model_dump(exclude_none=True)
     payload.pop("callback_url", None)
     payload["job_type"] = "split_petition"
+    payload["split_engine"] = "jev"
     event = _file_event_http(payload)
     return _accept_process_file(
         event,
