@@ -84,7 +84,6 @@ class TranslationEvent(StartEvent):
 
     model_tier: str
     download_url: str
-    source_language: str | None = None
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
@@ -308,7 +307,6 @@ class TranslationWorkflow(Workflow):
         source = await read_source_pages(
             pdf,
             model_tier=event.model_tier,
-            source_language=event.source_language,
         )
         ocr_flags = list(source.ocr_pages)
         scanned = any(ocr_flags)
@@ -363,10 +361,7 @@ class TranslationWorkflow(Workflow):
         assign_element_ids(pages)
 
         ctx.write_event_to_stream(Status(message=TRANSLATE_MESSAGE))
-        language = document_language(
-            [page.text for page in source.pages],
-            event.source_language,
-        )
+        language = document_language([page.text for page in source.pages])
         logger.info("document language: %s", language or "unknown")
         pages, flagged, usage = await translate_pages(
             pages, model=translator, source_language=language

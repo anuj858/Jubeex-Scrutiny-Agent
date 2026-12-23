@@ -19,45 +19,12 @@ VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
 GOOGLE_VISION_READER = "google-cloud-vision"
 _SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 _LINE_BREAKS = {"EOL_SURE_SPACE", "LINE_BREAK", "HYPHEN"}
-_LANGUAGE_HINTS = {
-    "hi": "hi",
-    "hindi": "hi",
-    "mr": "mr",
-    "marathi": "mr",
-    "pa": "pa",
-    "punjabi": "pa",
-    "gu": "gu",
-    "gujarati": "gu",
-    "bn": "bn",
-    "bengali": "bn",
-    "ta": "ta",
-    "tamil": "ta",
-    "te": "te",
-    "telugu": "te",
-    "kn": "kn",
-    "kannada": "kn",
-    "ml": "ml",
-    "malayalam": "ml",
-    "or": "or",
-    "odia": "or",
-    "ur": "ur",
-    "urdu": "ur",
-    "ne": "ne",
-    "nepali": "ne",
-    "ka": "ka",
-    "georgian": "ka",
-}
 
 _credentials: Any = None
 
 
 class VisionUnavailableError(RuntimeError):
     """Vision cannot be called: no credentials, API disabled, or quota."""
-
-
-def vision_language_hints(source_language: str | None) -> list[str]:
-    hint = _LANGUAGE_HINTS.get((source_language or "").strip().lower())
-    return [hint, "en"] if hint else []
 
 
 def _google_credentials() -> Any:
@@ -101,7 +68,6 @@ async def vision_page_lines(
     *,
     page: int,
     scale: float,
-    source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> list[SourceLine]:
     """OCR one page image. ``scale`` is image pixels per PDF point."""
@@ -110,9 +76,6 @@ async def vision_page_lines(
         "image": {"content": base64.b64encode(png).decode("ascii")},
         "features": [{"type": "DOCUMENT_TEXT_DETECTION"}],
     }
-    hints = vision_language_hints(source_language)
-    if hints:
-        request["imageContext"] = {"languageHints": hints}
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=120)
     try:

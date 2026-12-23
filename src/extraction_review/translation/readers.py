@@ -41,57 +41,6 @@ from .translate import post_openrouter
 SARVAM_PARSE_URL = "https://api.sarvam.ai/doc-ai/v1/job/parse"
 SARVAM_API = "https://api.sarvam.ai"
 _SARVAM_TERMINAL = {"completed", "partially_completed", "failed", "rejected"}
-_SARVAM_LANGUAGES = {
-    "hi": "hi-IN",
-    "hindi": "hi-IN",
-    "pa": "pa-IN",
-    "punjabi": "pa-IN",
-    "kn": "kn-IN",
-    "kannada": "kn-IN",
-    "ta": "ta-IN",
-    "tamil": "ta-IN",
-    "gu": "gu-IN",
-    "gujarati": "gu-IN",
-    "mr": "mr-IN",
-    "marathi": "mr-IN",
-    "te": "te-IN",
-    "telugu": "te-IN",
-    "ml": "ml-IN",
-    "malayalam": "ml-IN",
-    "or": "od-IN",
-    "od": "od-IN",
-    "odia": "od-IN",
-    "oriya": "od-IN",
-    "bn": "bn-IN",
-    "bengali": "bn-IN",
-    "as": "as-IN",
-    "assamese": "as-IN",
-    "ne": "ne-IN",
-    "nepali": "ne-IN",
-    "ur": "ur-IN",
-    "urdu": "ur-IN",
-    "sa": "sa-IN",
-    "sanskrit": "sa-IN",
-    "kok": "kok-IN",
-    "konkani": "kok-IN",
-    "mai": "mai-IN",
-    "maithili": "mai-IN",
-    "sd": "sd-IN",
-    "sindhi": "sd-IN",
-    "brx": "brx-IN",
-    "bodo": "brx-IN",
-    "doi": "doi-IN",
-    "dogri": "doi-IN",
-    "ks": "ks-IN",
-    "kashmiri": "ks-IN",
-    "mni": "mni-IN",
-    "manipuri": "mni-IN",
-    "meitei": "mni-IN",
-    "sat": "sat-IN",
-    "santali": "sat-IN",
-    "en": "en-IN",
-    "english": "en-IN",
-}
 _TAG_TYPES = {
     "title": "heading",
     "heading": "heading",
@@ -138,40 +87,18 @@ def slice_pdf(pdf: bytes, start: int, end: int) -> bytes:
         output.close()
 
 
-def sarvam_language(source_language: str | None) -> str | None:
-    if not source_language:
-        return None
-    token = source_language.strip().replace("_", "-")
-    mapped = _SARVAM_LANGUAGES.get(token.lower())
-    if mapped:
-        return mapped
-    if re.fullmatch(r"[a-z]{2,3}-[A-Za-z]{2}", token):
-        return token
-    return None
+def sarvam_form() -> dict[str, str]:
+    return {"output_format": "json", "content_type": "mixed"}
 
 
-def sarvam_form(source_language: str | None) -> dict[str, str]:
-    form = {"output_format": "json", "content_type": "mixed"}
-    language = sarvam_language(source_language)
-    if language:
-        form["language"] = language
-    return form
-
-
-def mistral_ocr_body(
-    pdf: bytes,
-    *,
-    source_language: str | None,
-) -> dict[str, Any]:
+def mistral_ocr_body(pdf: bytes) -> dict[str, Any]:
     encoded = base64.b64encode(pdf).decode("ascii")
-    hint = f" The document may be in {source_language}." if source_language else ""
     prompt = (
         "Read this scanned legal PDF with OCR. Return JSON blocks in the source "
         "language. Do not translate. Do not invent case numbers, dates, or amounts. "
         'Schema: {"blocks":[{"page":1,"type":"heading|paragraph|list_item|table",'
         '"level":1,"ordered":true,"source":"source text","rows":[["cell"]]}]}. '
         "page starts at 1 for this file. Copy the OCR words into source."
-        f"{hint}"
     )
     return {
         "model": MISTRAL_OCR_FORMAT_MODEL,
@@ -478,7 +405,6 @@ async def read_scanned_blocks(
     pdf: bytes,
     *,
     model_tier: str,
-    source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[Block], int, LlmUsage]:
     document = open_pdf(pdf)
@@ -491,7 +417,6 @@ async def read_scanned_blocks(
     return await _read_mistral(
         pdf,
         page_count=page_count,
-        source_language=source_language,
         client=client,
     )
 
@@ -500,7 +425,6 @@ async def _read_mistral(
     pdf: bytes,
     *,
     page_count: int,
-    source_language: str | None,
     client: httpx.AsyncClient | None,
 ) -> tuple[list[Block], int, LlmUsage]:
     blocks: list[Block] = []
@@ -508,7 +432,7 @@ async def _read_mistral(
     for start, end in page_groups(page_count, MISTRAL_PAGE_GROUP):
         part = slice_pdf(pdf, start, end)
         payload, call_usage = await post_openrouter(
-            mistral_ocr_body(part, source_language=source_language),
+            mistral_ocr_body(part),
             client=client,
         )
         usage = usage.plus(call_usage)
@@ -525,7 +449,6 @@ async def _read_sarvam(
     pdf: bytes,
     *,
     page_count: int,
-    source_language: str | None,
     client: httpx.AsyncClient | None,
 ) -> tuple[list[Block], int]:
     key = (os.getenv("SARVAM_API_KEY") or "").strip()
@@ -542,7 +465,6 @@ async def _read_sarvam(
                 http,
                 part,
                 api_key=key,
-                source_language=source_language,
                 page_offset=start,
             )
             blocks.extend(part_blocks)
@@ -560,14 +482,13 @@ async def _sarvam_group(
     pdf: bytes,
     *,
     api_key: str,
-    source_language: str | None,
     page_offset: int,
 ) -> tuple[list[Block], int]:
     headers = {"api-subscription-key": api_key}
     response = await client.post(
         SARVAM_PARSE_URL,
         headers=headers,
-        data=sarvam_form(source_language),
+        data=sarvam_form(),
         files={"file": ("pages.pdf", pdf, "application/pdf")},
     )
     if response.status_code >= 400:

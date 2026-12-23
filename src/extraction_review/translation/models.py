@@ -96,7 +96,6 @@ class TranslationIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     model_tier: str = "high"
-    source_language: str | None = None
     download_url: str | None = None
     file_url: str | None = None
     callback_url: str | None = None
@@ -118,7 +117,6 @@ class TranslationIn(BaseModel):
         raise ValueError("model_tier must be high or low")
 
     @field_validator(
-        "source_language",
         "download_url",
         "file_url",
         "callback_url",

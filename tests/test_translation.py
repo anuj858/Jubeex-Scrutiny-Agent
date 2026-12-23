@@ -284,7 +284,6 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
             "model_tier": "LOW",
             "handwritten_or_scanned": True,
             "file_url": "https://example.com/scan.pdf",
-            "source_language": "hi",
         },
     )
     assert response.status_code == 202
@@ -583,8 +582,8 @@ async def test_one_scanned_page_sends_the_whole_file_to_ocr(
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del source_language, client, model_tier
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del client, model_tier
         document = pymupdf.open(stream=pdf, filetype="pdf")
         try:
             blocks = [
@@ -632,8 +631,8 @@ async def test_broken_font_text_is_sent_to_ocr(monkeypatch: pytest.MonkeyPatch) 
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del pdf, source_language, client, model_tier
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del pdf, client, model_tier
         block = Block(id="b1", page=1, type="paragraph", source="readable words")
         return [block], 1, LlmUsage(model="mistral")
 
@@ -659,8 +658,8 @@ async def test_a_blank_pdf_is_read_as_a_scan(monkeypatch: pytest.MonkeyPatch) ->
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del pdf, source_language, client, model_tier
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del pdf, client, model_tier
         block = Block(id="b1", page=1, type="paragraph", source="scanned words")
         return [block], 1, LlmUsage(model="mistral")
 
@@ -683,8 +682,8 @@ async def test_scan_falls_back_to_the_tier_reader_when_vision_is_off(
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del pdf, source_language, client
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del pdf, client
         assert model_tier == "low"
         block = Block(id="b1", page=1, type="paragraph", source="गु.र.नं. ४२/२०२१")
         return [block], 1, LlmUsage(model="mistral")
@@ -1191,7 +1190,6 @@ def test_the_whole_file_keeps_one_source_language() -> None:
     )
     assert document_language([meitei]) == "Meitei"
     assert document_language(["याचिकाकर्ता के विद्वान अधिवक्ता"]) == "Hindi"
-    assert document_language([meitei], "mni") == "Meitei"
     prompt = page_user_prompt(
         [Element(id="p1e1", kind="paragraph", text=meitei)],
         source_language="Meitei",
@@ -1686,7 +1684,7 @@ def test_both_tiers_read_scans_with_mistral() -> None:
 
 
 def test_low_scan_request_uses_mistral_ocr() -> None:
-    body = mistral_ocr_body(b"%PDF-1.4", source_language="pa")
+    body = mistral_ocr_body(b"%PDF-1.4")
     plugin = body["plugins"][0]
     assert plugin["id"] == "file-parser"
     assert plugin["pdf"]["engine"] == MISTRAL_OCR_ENGINE
@@ -1726,12 +1724,10 @@ def test_mistral_annotation_becomes_blocks_without_a_model() -> None:
 
 
 def test_high_scan_form_uses_sarvam_parse() -> None:
-    form = sarvam_form("odia")
+    form = sarvam_form()
     assert form["output_format"] == "json"
     assert form["content_type"] == "mixed"
-    assert form["language"] == "od-IN"
-    assert sarvam_form("Santali")["language"] == "sat-IN"
-    assert sarvam_form("kok")["language"] == "kok-IN"
+    assert "language" not in form
 
 
 @pytest.mark.parametrize(
@@ -1825,9 +1821,8 @@ def _patch_pipeline(
         pdf: bytes,
         *,
         model_tier: str,
-        source_language=None,
     ):
-        del pdf, source_language
+        del pdf
         seen.append(f"read:{model_tier}")
         return MagicMock(
             pages=[_source("Case No. 123 of 2024.")],

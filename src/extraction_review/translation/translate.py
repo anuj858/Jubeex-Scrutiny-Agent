@@ -217,11 +217,8 @@ _LANGUAGE_NAMES = {
 }
 
 
-def document_language(texts: list[str], hint: str | None = None) -> str | None:
-    """The one language of the whole file. A caller hint wins when it is given."""
-    if hint and hint.strip():
-        key = hint.strip().lower().replace("_", "-")
-        return _LANGUAGE_NAMES.get(key, hint.strip())
+def document_language(texts: list[str]) -> str | None:
+    """The one language of the whole file, from the script on the page."""
     joined = " ".join(texts)
     counts: dict[str, int] = {}
     for char in joined:

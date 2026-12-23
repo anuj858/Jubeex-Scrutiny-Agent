@@ -1124,7 +1124,6 @@ async def create_translation(
     """Translate one PDF into an English PDF and DOCX. Poll GET /v1/jobs/{job_id}."""
     event = TranslationEvent(
         model_tier=body.model_tier,
-        source_language=body.source_language,
         download_url=body.resolved_pdf_url(),
         organization_id=body.organization_id,
         workspace_id=body.workspace_id,

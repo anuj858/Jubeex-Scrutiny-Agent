@@ -95,7 +95,6 @@ async def read_source_pages(
     pdf: bytes,
     *,
     model_tier: str,
-    source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> SourceRead:
     ocr_flags, detect_usage = await page_ocr_flags(pdf, client=client)
@@ -116,7 +115,6 @@ async def read_source_pages(
             pdf,
             ocr_indexes,
             model_tier=model_tier,
-            source_language=source_language,
             client=client,
         )
         for index, page in ocr_pages.items():
@@ -140,13 +138,12 @@ async def _read_ocr_pages(
     indexes: list[int],
     *,
     model_tier: str,
-    source_language: str | None,
     client: httpx.AsyncClient | None,
 ) -> tuple[dict[int, SourcePage], str, str, LlmUsage, int]:
     """OCR only the pages Jev marked, and put them back on their original numbers."""
     part = _pdf_of_pages(pdf, indexes)
     try:
-        pages = await _vision_pages(part, source_language=source_language, client=client)
+        pages = await _vision_pages(part, client=client)
         found = {
             indexes[page.page - 1]: _renumber(page, indexes[page.page - 1] + 1)
             for page in pages
@@ -158,7 +155,6 @@ async def _read_ocr_pages(
         blocks, reader_pages, usage = await read_scanned_blocks(
             part,
             model_tier=model_tier,
-            source_language=source_language,
             client=client,
         )
         sizes = page_sizes(part)
@@ -238,7 +234,6 @@ def _text_layer_pages(pdf: bytes) -> list[SourcePage]:
 async def _vision_pages(
     pdf: bytes,
     *,
-    source_language: str | None,
     client: httpx.AsyncClient | None,
 ) -> list[SourcePage]:
     document = open_pdf(pdf)
@@ -263,7 +258,6 @@ async def _vision_pages(
                 png,
                 page=index,
                 scale=scale,
-                source_language=source_language,
                 client=client,
             )
         return SourcePage(
