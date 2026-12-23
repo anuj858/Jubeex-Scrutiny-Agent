@@ -10,6 +10,25 @@ from extraction_review.jev_split import (
     segments_from_labels,
     split_pages_with_jev,
 )
+from extraction_review.process_file import split_engine
+
+
+def test_split_engine_defaults_to_llama(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SPLIT_ENGINE", raising=False)
+    assert split_engine() == "llama"
+
+
+def test_split_engine_reads_llama_or_jev(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPLIT_ENGINE", "JEV")
+    assert split_engine() == "jev"
+    monkeypatch.setenv("SPLIT_ENGINE", "llama")
+    assert split_engine() == "llama"
+
+
+def test_split_engine_rejects_unknown_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPLIT_ENGINE", "weave")
+    with pytest.raises(ValueError, match="SPLIT_ENGINE must be llama or jev"):
+        split_engine()
 
 
 def test_consecutive_pages_become_one_segment() -> None:

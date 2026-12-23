@@ -1,8 +1,8 @@
 """Request tiers, block schema, and the model ids for legal PDF translation.
 
 Model matrix:
-- read: PDF text layer, else Google Cloud Vision; Mistral OCR (low) or
-  Sarvam Parse (high) when Vision is unavailable.
+- read: PDF text layer, else Google Cloud Vision, then Mistral OCR
+  when Vision is unavailable.
 - layout: Gemini Flash for both tiers.
 - translate: DeepSeek Flash (low) or Gemini Flash (high), same style guide.
 """
@@ -24,15 +24,12 @@ MISTRAL_OCR_ENGINE = "mistral-ocr"
 MISTRAL_OCR_FORMAT_MODEL = "upstage/solar-mini4"
 # OpenRouter moves to this carrier when the first one is rate-limited upstream.
 MISTRAL_OCR_FALLBACK_MODEL = DEEPSEEK_TRANSLATOR
-SARVAM_PARSE_READER = "sarvam-document-ai-parse"
-SARVAM_PARSE_MODEL = "sarvam-vision-v1"
 
 # Rebuilds each page as source-language elements from the image plus OCR words.
 # It never translates; the translator never sees the image.
 LAYOUT_MODEL = GEMINI_TRANSLATOR
 
 MISTRAL_PAGE_GROUP = 1
-SARVAM_PAGE_GROUP = 20
 
 
 def select_translator(model_tier: str) -> str:
@@ -93,16 +90,28 @@ class FlaggedBlock(BaseModel):
 class TranslationIn(BaseModel):
     """POST /v1/translations. model_tier defaults to high."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(
+        extra="ignore",
+        json_schema_extra={
+            "examples": [
+                {
+                    "model_tier": "high",
+                    "download_url": "https://example.com/petition.pdf",
+                    "organization_id": "your-organization-id",
+                    "translation_id": "your-translation-id",
+                    "user_id": "your-user-profile-id",
+                }
+            ]
+        },
+    )
 
     model_tier: str = "high"
-    source_language: str | None = None
     download_url: str | None = None
     file_url: str | None = None
     callback_url: str | None = None
-    organization_id: str | None = None
-    workspace_id: str | None = None
-    user_id: str | None = None
+    organization_id: str = Field(min_length=1)
+    translation_id: str = Field(min_length=1)
+    user_id: str = Field(min_length=1)
 
     @field_validator("model_tier", mode="before")
     @classmethod
@@ -118,12 +127,11 @@ class TranslationIn(BaseModel):
         raise ValueError("model_tier must be high or low")
 
     @field_validator(
-        "source_language",
         "download_url",
         "file_url",
         "callback_url",
         "organization_id",
-        "workspace_id",
+        "translation_id",
         "user_id",
         mode="before",
     )
@@ -140,6 +148,12 @@ class TranslationIn(BaseModel):
     def _require_pdf(self) -> TranslationIn:
         if not (self.download_url or self.file_url):
             raise ValueError("download_url or file_url is required")
+        if not self.organization_id:
+            raise ValueError("organization_id is required")
+        if not self.translation_id:
+            raise ValueError("translation_id is required")
+        if not self.user_id:
+            raise ValueError("user_id is required")
         return self
 
     def resolved_pdf_url(self) -> str:

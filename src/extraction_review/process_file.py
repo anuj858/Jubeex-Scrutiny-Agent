@@ -115,6 +115,7 @@ _SPLIT_RECONCILIATION_ALIASES = {
     "targeted": "guarded",
     "legacy_full": "legacy",
 }
+_SPLIT_ENGINES = frozenset({"llama", "jev"})
 DEFAULT_SLOT_UPLOAD_CONCURRENCY = 8
 DEFAULT_LLAMA_UPLOAD_MAX_ATTEMPTS = 6
 DEFAULT_LLAMA_LARGE_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -210,6 +211,18 @@ def split_reconciliation_mode() -> str:
 def split_python_rules_enabled() -> bool:
     """Compatibility predicate for local OCR, reconciliation and audit."""
     return split_reconciliation_mode() != "llama_only"
+
+
+def split_engine() -> str:
+    """Page-label engine for ``split_petition``. ``SPLIT_ENGINE`` is ``llama`` or ``jev``.
+
+    Both ``POST /v1/filings/split-petition`` and ``POST /v2/filings/split-petition``
+    read this one setting. Unset means LlamaSplit.
+    """
+    configured = (os.getenv("SPLIT_ENGINE") or "llama").strip().lower()
+    if configured not in _SPLIT_ENGINES:
+        raise ValueError("SPLIT_ENGINE must be llama or jev")
+    return configured
 
 
 def split_output_selection(value: str | None = None) -> dict[str, Any]:
@@ -1081,7 +1094,6 @@ class FileEvent(StartEvent):
     special_categories: list[str] | None = None
     model_tier: str | None = None
     court: str | None = None
-    split_engine: str | None = None
     version: int | None = None
     scrutiny_date: str | None = None
     completed_checks: list[str] = Field(default_factory=list)
@@ -1283,7 +1295,6 @@ class PrepareState(BaseModel):
     file_hash: str | None = None
     filing_type: str | None = None
     job_type: str | None = None
-    split_engine: str | None = None
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
@@ -4270,7 +4281,6 @@ class ProcessFileWorkflow(Workflow):
             state.filename = filename
             state.file_hash = file_hash
             state.job_type = echo["job_type"]
-            state.split_engine = (event.split_engine or "").strip() or None
             state.organization_id = echo["organization_id"]
             state.workspace_id = echo["workspace_id"]
             state.user_id = echo["user_id"]
@@ -4432,7 +4442,14 @@ class ProcessFileWorkflow(Workflow):
         split_mode = split_reconciliation_mode()
         output_selection = split_output_selection()
         use_python_rules = split_mode != "llama_only"
-        logger.info("[SplitMode] mode=%s file=%s", split_mode, state.filename)
+        petition_split = (state.job_type or "").strip().lower() in PETITION_SPLIT_JOB_TYPES
+        use_jev = petition_split and split_engine() == "jev"
+        logger.info(
+            "[SplitMode] mode=%s engine=%s file=%s",
+            split_mode,
+            "jev" if use_jev else "llama",
+            state.filename,
+        )
         split_input_id = state.file_id
 
         async def run_llama_split(
@@ -4552,7 +4569,6 @@ class ProcessFileWorkflow(Workflow):
         ) = _combined_split_configuration(
             split_config, page_units, page_count=pdf_page_count
         )
-        use_jev = (state.split_engine or "").strip().lower() == "jev"
         jev_usage = None
         if use_jev:
             from .jev_split import categories_from_split_config, split_pages_with_jev

@@ -46,7 +46,6 @@ from extraction_review.translation.models import (
     GEMINI_TRANSLATOR,
     MISTRAL_OCR_ENGINE,
     MISTRAL_OCR_FORMAT_MODEL,
-    SARVAM_PARSE_READER,
     Block,
     select_reader,
     select_reader_model,
@@ -66,9 +65,7 @@ from extraction_review.translation.readers import (
     _pdf_script,
     blocks_from_mistral_payload,
     blocks_from_ocr_tsv,
-    blocks_from_sarvam_payload,
     mistral_ocr_body,
-    sarvam_form,
 )
 from extraction_review.translation.render import story_pdf
 from extraction_review.translation.sources import read_source_pages
@@ -94,7 +91,6 @@ from extraction_review.translation.workflow import (
     REFLOW_MESSAGE,
     TRANSLATE_MESSAGE,
     TranslationEvent,
-    clear_translation_cache,
     workflow,
 )
 from extraction_review.worker import process_message
@@ -250,7 +246,12 @@ def test_translation_defaults_a_missing_tier_to_high(
         seen.append(event.model_tier)  # type: ignore[attr-defined]
 
     monkeypatch.setattr("extraction_review.api._start_translation", _capture)
-    base = {"download_url": "https://example.com/petition.pdf"}
+    base = {
+        "download_url": "https://example.com/petition.pdf",
+        "organization_id": "org-1",
+        "translation_id": "tr-1",
+        "user_id": "user-1",
+    }
     for payload in (
         base,
         {**base, "model_tier": None},
@@ -269,6 +270,9 @@ def test_translation_accepts_high_and_low(client: TestClient) -> None:
             json={
                 "model_tier": tier,
                 "download_url": "https://example.com/petition.pdf",
+                "organization_id": "org-1",
+                "translation_id": "tr-1",
+                "user_id": "user-1",
             },
         )
         assert response.status_code == 202
@@ -284,7 +288,9 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
             "model_tier": "LOW",
             "handwritten_or_scanned": True,
             "file_url": "https://example.com/scan.pdf",
-            "source_language": "hi",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
         },
     )
     assert response.status_code == 202
@@ -296,13 +302,106 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
         {
             "model_tier": "medium",
             "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
         },
-        {"model_tier": "high"},
+        {
+            "model_tier": "high",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
+        },
+        {"download_url": "https://example.com/a.pdf"},
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "  ",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "  ",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": "  ",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": None,
+            "translation_id": "tr-1",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": None,
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": None,
+        },
     ],
 )
 def test_translation_rejects_bad_request(client: TestClient, payload: dict) -> None:
     response = client.post("/v1/translations", json=payload)
     assert response.status_code == 422
+
+
+def test_translation_event_requires_both_ids() -> None:
+    try:
+        TranslationEvent(
+            model_tier="high",
+            download_url="https://example.com/petition.pdf",
+            organization_id="org-1",
+            user_id="user-1",
+        )
+        raise AssertionError("missing translation_id must fail")
+    except Exception as exc:
+        assert "translation_id" in str(exc)
+    try:
+        TranslationEvent(
+            model_tier="high",
+            download_url="https://example.com/petition.pdf",
+            translation_id="tr-1",
+            user_id="user-1",
+        )
+        raise AssertionError("missing organization_id must fail")
+    except Exception as exc:
+        assert "organization_id" in str(exc)
+    try:
+        TranslationEvent(
+            model_tier="high",
+            download_url="https://example.com/petition.pdf",
+            organization_id="org-1",
+            translation_id="tr-1",
+        )
+        raise AssertionError("missing user_id must fail")
+    except Exception as exc:
+        assert "user_id" in str(exc)
 
 
 def test_translation_uses_the_ingestion_queue() -> None:
@@ -439,7 +538,6 @@ def test_translation_poll_returns_only_the_public_fields(
         "block_count": 12,
         "flagged_blocks": [],
         "omitted_block_ids": [],
-        "cached": False,
         "usage": {
             "cost_usd": 0.04,
             "prompt_tokens": 100,
@@ -583,8 +681,8 @@ async def test_one_scanned_page_sends_the_whole_file_to_ocr(
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del source_language, client, model_tier
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del client, model_tier
         document = pymupdf.open(stream=pdf, filetype="pdf")
         try:
             blocks = [
@@ -632,8 +730,8 @@ async def test_broken_font_text_is_sent_to_ocr(monkeypatch: pytest.MonkeyPatch) 
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del pdf, source_language, client, model_tier
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del pdf, client, model_tier
         block = Block(id="b1", page=1, type="paragraph", source="readable words")
         return [block], 1, LlmUsage(model="mistral")
 
@@ -659,8 +757,8 @@ async def test_a_blank_pdf_is_read_as_a_scan(monkeypatch: pytest.MonkeyPatch) ->
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del pdf, source_language, client, model_tier
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del pdf, client, model_tier
         block = Block(id="b1", page=1, type="paragraph", source="scanned words")
         return [block], 1, LlmUsage(model="mistral")
 
@@ -683,8 +781,8 @@ async def test_scan_falls_back_to_the_tier_reader_when_vision_is_off(
     async def _vision(*_args: object, **_kwargs: object):
         raise VisionUnavailableError("Cloud Vision 403")
 
-    async def _scan(pdf: bytes, *, model_tier: str, source_language=None, client=None):
-        del pdf, source_language, client
+    async def _scan(pdf: bytes, *, model_tier: str, client=None):
+        del pdf, client
         assert model_tier == "low"
         block = Block(id="b1", page=1, type="paragraph", source="गु.र.नं. ४२/२०२१")
         return [block], 1, LlmUsage(model="mistral")
@@ -928,6 +1026,69 @@ async def test_a_fallback_ocr_cannot_veto_the_layout(
 
 
 # Translate layer
+
+
+def test_neighbouring_text_is_not_copied_into_an_element() -> None:
+    element = Element(
+        id="p2e4",
+        kind="paragraph",
+        text="(2013) 14 SCC 527 : [2013] SCR 293",
+        english=(
+            "Appeal allowed. The arrest took place in the early morning at "
+            "the doorstep of the appellant. The High Court noted that no "
+            "recovery memo was prepared. The seized sample must be linked "
+            "with the tested sample. The appellant is not guilty. "
+            "(2013) 14 SCC 527 : [2013] SCR 293"
+        ),
+    )
+    reason = review_element(element)
+    assert reason and "added text" in reason
+
+
+def test_a_section_cue_does_not_lock_a_source_word() -> None:
+    from extraction_review.translation.translate import LockedTerm, keep_locked_terms
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi. NDPS Act ki section 15.",
+                )
+            ],
+        )
+    ]
+    kept = keep_locked_terms(
+        [LockedTerm(source="kaani", english="poppy husk", cue="section 15")],
+        pages,
+        "Meitei",
+    )
+    assert kept == []
+    kept = keep_locked_terms(
+        [
+            LockedTerm(
+                source="kaani",
+                english="opium",
+                cue="kaani kilo 10 purammi",
+            )
+        ],
+        pages,
+        "Meitei",
+    )
+    assert [(term.source, term.english) for term in kept] == [("kaani", "opium")]
+
+
+def test_repeated_english_word_is_flagged() -> None:
+    element = Element(
+        id="p1e1",
+        kind="paragraph",
+        text="Haaijabada, waarep loure",
+        english="Held, held: there was no independent witness.",
+    )
+    reason = review_element(element)
+    assert reason and "held" in reason.casefold()
 
 
 def test_changed_case_number_is_flagged() -> None:
@@ -1191,7 +1352,6 @@ def test_the_whole_file_keeps_one_source_language() -> None:
     )
     assert document_language([meitei]) == "Meitei"
     assert document_language(["याचिकाकर्ता के विद्वान अधिवक्ता"]) == "Hindi"
-    assert document_language([meitei], "mni") == "Meitei"
     prompt = page_user_prompt(
         [Element(id="p1e1", kind="paragraph", text=meitei)],
         source_language="Meitei",
@@ -1219,6 +1379,296 @@ def test_the_whole_file_keeps_one_source_language() -> None:
     assert "official English judgment" in _VERIFY_PROMPT
     assert correct_indian_names("STATE OF UTTER PRADESH") == "STATE OF UTTAR PRADESH"
     assert correct_indian_names("State of Utter Pradesh") == "State of Uttar Pradesh"
+    assert "same source word keeps one English reading" in LEGAL_ENGLISH_PROMPT
+    assert "A cited provision does not rename" in LEGAL_ENGLISH_PROMPT
+    assert "same source word keeps the same English" in _VERIFY_PROMPT
+
+
+def test_whole_file_lock_is_sent_to_every_translation_batch() -> None:
+    from extraction_review.translation.translate import (
+        LockedTerm,
+        keep_locked_terms,
+        locked_term_problem,
+    )
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="Kilo 10 gi kaani phaagatpa",
+                )
+            ],
+        ),
+    ]
+    kept = keep_locked_terms(
+        [
+            LockedTerm(source="kaani", english="opium"),
+            LockedTerm(source="missing-word", english="opium"),
+        ],
+        pages,
+        "Meitei",
+    )
+    assert [(term.source, term.english) for term in kept] == [("kaani", "opium")]
+    from extraction_review.translation.translate import (
+        _VERIFY_PROMPT,
+        document_source_text,
+        sentence_windows,
+    )
+
+    assert "kaani" not in LEGAL_ENGLISH_PROMPT
+    assert "kaani" not in _VERIFY_PROMPT
+    assert "Read the whole sentence before writing its English" in LEGAL_ENGLISH_PROMPT
+    windows = sentence_windows(pages)
+    prompt = page_user_prompt(
+        pages[1].elements,
+        source_language="Meitei",
+        document_context=document_source_text(pages),
+        locked_terms=kept,
+        windows=windows,
+    )
+    assert "kaani = opium" in prompt
+    assert "waakatlibasina kaani kilo 10 purammi" in prompt
+    assert "Kilo 10 gi kaani phaagatpa" in prompt
+    assert "What this document is and what it says" in prompt
+    assert windows["p2e1"]["paragraph_before"] == "waakatlibasina kaani kilo 10 purammi"
+    assert "paragraph_before" in prompt
+    assert "paragraph_after" in prompt or windows["p2e1"]["paragraph_after"] == ""
+    missed = Element(
+        id="p2e1",
+        kind="paragraph",
+        text="Kilo 10 gi kaani phaagatpa",
+        english="Recovery of 10 kg of poppy husk.",
+    )
+    assert locked_term_problem(missed, kept)
+    settled = Element(
+        id="p2e1",
+        kind="paragraph",
+        text="Kilo 10 gi kaani phaagatpa",
+        english="Recovery of 10 kg of opium.",
+    )
+    assert locked_term_problem(settled, kept) is None
+
+
+def test_translator_reads_a_sentence_split_across_elements() -> None:
+    from extraction_review.translation.translate import sentence_windows
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibadagi phaakhi haairiba potki sharuktugi",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="mashaktu waayel chattharibana waaroishin oina puthoktri.",
+                )
+            ],
+        ),
+    ]
+    windows = sentence_windows(pages)
+    full = (
+        "waakatlibadagi phaakhi haairiba potki sharuktugi "
+        "mashaktu waayel chattharibana waaroishin oina puthoktri."
+    )
+    assert windows["p1e1"]["sentence"] == full
+    assert windows["p2e1"]["sentence"] == full
+    assert windows["p1e1"]["paragraph"] == full
+    assert windows["p2e1"]["paragraph_before"] == (
+        "waakatlibadagi phaakhi haairiba potki sharuktugi"
+    )
+
+
+def test_same_source_word_can_keep_two_senses_in_one_file() -> None:
+    from extraction_review.translation.suggestions import filter_suggestions
+    from extraction_review.translation.translate import (
+        LockedTerm,
+        TermSense,
+        keep_locked_terms,
+        locked_term_note,
+        locked_term_problem,
+    )
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi",
+                    english="The appellant carried 10 kg of opium.",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="Mahakna kaani loubukta tharak-i.",
+                    english="He sowed cannabis in the field.",
+                )
+            ],
+        ),
+    ]
+    kept = keep_locked_terms(
+        [
+            LockedTerm(
+                source="kaani",
+                senses=[
+                    TermSense(english="opium", ids=["p1e1"], cue="10 kg seizure"),
+                    TermSense(english="cannabis", ids=["p2e1"], cue="sown in the field"),
+                ],
+            )
+        ],
+        pages,
+        "Meitei",
+    )
+    assert len(kept) == 1
+    assert kept[0].english_for("p1e1") == "opium"
+    assert kept[0].english_for("p2e1") == "cannabis"
+    note = locked_term_note(kept)
+    assert "p1e1 = opium" in note
+    assert "p2e1 = cannabis" in note
+    opium = pages[0].elements[0]
+    cannabis = pages[1].elements[0]
+    assert locked_term_problem(opium, kept) is None
+    assert locked_term_problem(cannabis, kept) is None
+    wrong = Element(
+        id="p2e1",
+        kind="paragraph",
+        text="Mahakna kaani loubukta tharak-i.",
+        english="He sowed opium in the field.",
+    )
+    assert locked_term_problem(wrong, kept)
+    kept_open = filter_suggestions(
+        [
+            {
+                "id": "p2e1",
+                "page": 2,
+                "sentence": "He sowed cannabis in the field.",
+                "source_word": "kaani",
+                "current": "cannabis",
+                "alternatives": ["cannabis", "opium"],
+                "reason": "substance",
+                "legal_effect": "The substance can change the charge.",
+            }
+        ],
+        pages,
+        [
+            LockedTerm(
+                source="kaani",
+                senses=[TermSense(english="opium", ids=["p1e1"])],
+            )
+        ],
+    )
+    assert len(kept_open) == 1
+    assert kept_open[0].id == "p2e1"
+
+
+@pytest.mark.asyncio
+async def test_translate_pages_keeps_one_english_for_a_repeated_source_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from extraction_review.translation.translate import (
+        DocumentBriefOut,
+        LockedTerm,
+        translate_pages,
+    )
+
+    prompts: list[str] = []
+    models: list[str] = []
+
+    async def _call(**kwargs: object):
+        prompts.append(str(kwargs["user_content"]))
+        models.append(getattr(kwargs["response_model"], "__name__", ""))
+        if getattr(kwargs["response_model"], "__name__", "") == "DocumentBriefOut":
+            return (
+                DocumentBriefOut(
+                    document="A criminal appeal about a 10 kg seizure.",
+                    terms=[LockedTerm(source="kaani", english="opium")],
+                ),
+                LlmUsage(model="gemini", calls=1),
+                {},
+            )
+        return (
+            TranslatedPage(
+                elements=[
+                    TranslatedElement(
+                        id="p1e1",
+                        english="The appellant was carrying 10 kg of opium.",
+                        rows=[],
+                    ),
+                    TranslatedElement(
+                        id="p2e1",
+                        english="On recovery of 10 kg of opium.",
+                        rows=[],
+                    ),
+                ]
+            ),
+            LlmUsage(model="gemini", calls=1),
+            {},
+        )
+
+    monkeypatch.setattr(
+        "extraction_review.translation.translate.call_openrouter_structured", _call
+    )
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="Kilo 10 gi kaani phaagatpa",
+                )
+            ],
+        ),
+    ]
+    pages, flagged, usage, locked = await translate_pages(
+        pages, model="google/gemini-3.8-flash", source_language="Meitei"
+    )
+    assert flagged == []
+    assert [(term.source, term.english) for term in locked] == [("kaani", "opium")]
+    assert "DocumentBriefOut" in models
+    assert "opium" in (pages[0].elements[0].english or "")
+    assert "opium" in (pages[1].elements[0].english or "")
+    assert any("What this document is and what it says" in prompt for prompt in prompts)
+    assert any("criminal appeal about a 10 kg seizure" in prompt for prompt in prompts)
+    assert usage["calls"] >= 3
 
 
 def test_verdict_filter_keeps_an_ambiguous_substance_and_drops_a_clear_section() -> None:
@@ -1289,6 +1739,30 @@ def test_verdict_filter_keeps_an_ambiguous_substance_and_drops_a_clear_section()
     assert "different substances" in suggestion.legal_effect
     assert not hasattr(suggestion, "longest")
     assert pages[0].elements[0].english == "The appellant carried 10 kg of poppy straw."
+    from extraction_review.translation.suggestions import _SUGGEST_PROMPT
+    from extraction_review.translation.translate import LockedTerm
+
+    assert "the rest of the file settle one reading" in _SUGGEST_PROMPT
+    assert "two different things in this PDF" in _SUGGEST_PROMPT
+    assert "kaani" not in _SUGGEST_PROMPT
+    assert "more than one controlled substance is a plausible reading, suggest that word" not in _SUGGEST_PROMPT
+    dropped = filter_suggestions(
+        [
+            {
+                "id": "p1e3",
+                "page": 1,
+                "sentence": "The appellant carried 10 kg of poppy straw.",
+                "source_word": "kaani",
+                "current": "poppy straw",
+                "alternatives": ["opium", "poppy straw", "cannabis"],
+                "reason": "substance",
+                "legal_effect": "Opium, poppy straw, and cannabis are different substances.",
+            }
+        ],
+        pages,
+        [LockedTerm(source="kaani", english="opium")],
+    )
+    assert dropped == []
 
 
 def test_verdict_filter_keeps_every_outcome_changing_kind() -> None:
@@ -1686,7 +2160,7 @@ def test_both_tiers_read_scans_with_mistral() -> None:
 
 
 def test_low_scan_request_uses_mistral_ocr() -> None:
-    body = mistral_ocr_body(b"%PDF-1.4", source_language="pa")
+    body = mistral_ocr_body(b"%PDF-1.4")
     plugin = body["plugins"][0]
     assert plugin["id"] == "file-parser"
     assert plugin["pdf"]["engine"] == MISTRAL_OCR_ENGINE
@@ -1725,15 +2199,6 @@ def test_mistral_annotation_becomes_blocks_without_a_model() -> None:
     assert "123" in blocks[1].source
 
 
-def test_high_scan_form_uses_sarvam_parse() -> None:
-    form = sarvam_form("odia")
-    assert form["output_format"] == "json"
-    assert form["content_type"] == "mixed"
-    assert form["language"] == "od-IN"
-    assert sarvam_form("Santali")["language"] == "sat-IN"
-    assert sarvam_form("kok")["language"] == "kok-IN"
-
-
 @pytest.mark.parametrize(
     ("osd", "expected"),
     [
@@ -1770,29 +2235,6 @@ def test_scan_words_of_every_indian_script_are_kept() -> None:
 
 def test_digits_of_every_indian_script_become_western() -> None:
     assert indic_to_western("\uabf1\uabf2 \u1c53\u1c54 \u0be7\u0be8") == "12 34 12"
-    blocks = blocks_from_sarvam_payload(
-        {
-            "pages": [
-                {
-                    "page_number": 1,
-                    "blocks": [
-                        {"text": "शीर्षक", "tag": "Title"},
-                        {
-                            "text": "",
-                            "tag": "Table",
-                            "rows": [["केस", "123"], ["साल", "2024"]],
-                        },
-                    ],
-                }
-            ]
-        },
-        page_offset=20,
-    )
-    assert blocks[0].type == "heading"
-    assert blocks[0].page == 21
-    assert blocks[1].type == "table"
-    assert blocks[1].rows == [["केस", "123"], ["साल", "2024"]]
-    assert SARVAM_PARSE_READER == "sarvam-document-ai-parse"
 
 
 def test_filing_parse_languages_stay_english_and_hindi() -> None:
@@ -1825,9 +2267,8 @@ def _patch_pipeline(
         pdf: bytes,
         *,
         model_tier: str,
-        source_language=None,
     ):
-        del pdf, source_language
+        del pdf
         seen.append(f"read:{model_tier}")
         return MagicMock(
             pages=[_source("Case No. 123 of 2024.")],
@@ -1853,10 +2294,12 @@ def _patch_pipeline(
     async def _translate(pages, *, model: str, source_language=None):
         del source_language
         seen.append(model)
-        return pages, [], {"calls": 1, "cost_usd": None}
+        return pages, [], {"calls": 1, "cost_usd": None}, []
 
-    async def _suggestions(pages, *, model: str, source_language=None):
-        del pages, model, source_language
+    async def _suggestions(
+        pages, *, model: str, source_language=None, locked_terms=None
+    ):
+        del pages, model, source_language, locked_terms
         return [], LlmUsage(model="suggestions")
 
     async def _render(pages):
@@ -1878,34 +2321,32 @@ def _patch_pipeline(
 
 
 @pytest.mark.asyncio
-async def test_typed_low_selects_deepseek_and_caches(
+async def test_typed_low_selects_deepseek(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clear_translation_cache()
     seen: list[str] = []
     _patch_pipeline(monkeypatch, reader="pymupdf", seen=seen)
-    event = TranslationEvent(
-        model_tier="low",
-        download_url="https://example.com/petition.pdf",
+    result = await _finish(
+        TranslationEvent(
+            model_tier="low",
+            download_url="https://example.com/petition.pdf",
+            organization_id="org-1",
+            translation_id="tr-1",
+            user_id="user-1",
+        )
     )
-    first = await _finish(event)
-    second = await _finish(event)
     assert seen == ["read:low", DEEPSEEK_TRANSLATOR]
-    assert first.reader == "pymupdf"
-    assert first.translator == DEEPSEEK_TRANSLATOR
-    assert first.page_count == 1
-    assert first.block_count == 1
-    assert first.renderer == "pymupdf-story"
-    assert first.cached is False
-    assert second.cached is True
-    assert second.translator == DEEPSEEK_TRANSLATOR
+    assert result.reader == "pymupdf"
+    assert result.translator == DEEPSEEK_TRANSLATOR
+    assert result.page_count == 1
+    assert result.block_count == 1
+    assert result.renderer == "pymupdf-story"
 
 
 @pytest.mark.asyncio
 async def test_scan_high_writes_the_rendered_pdf_without_review(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clear_translation_cache()
     seen: list[str] = []
     _patch_pipeline(monkeypatch, reader="google-cloud-vision", seen=seen)
     rendered: dict[str, bytes] = {}
@@ -1933,6 +2374,9 @@ async def test_scan_high_writes_the_rendered_pdf_without_review(
         TranslationEvent(
             model_tier="high",
             download_url="https://example.com/scan.pdf",
+            organization_id="org-1",
+            translation_id="tr-1",
+            user_id="user-1",
         )
     )
     assert seen == [
@@ -1957,6 +2401,9 @@ async def test_worker_accepts_translation_kind() -> None:
         "event": {
             "model_tier": "low",
             "download_url": "https://example.com/petition.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
         },
     }
     job = MagicMock()

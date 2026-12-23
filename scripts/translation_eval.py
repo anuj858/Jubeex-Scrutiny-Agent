@@ -24,10 +24,8 @@ import pymupdf
 from docx import Document
 
 from extraction_review.s3_artifacts import put_object_bytes
-from extraction_review.translation import workflow as translation_workflow
 from extraction_review.translation.workflow import (
     TranslationEvent,
-    clear_translation_cache,
     workflow,
 )
 
@@ -125,6 +123,9 @@ async def run_case(name: str, case: dict, tier: str) -> dict:
         start_event=TranslationEvent(
             model_tier=tier,
             download_url=url,
+            organization_id="evaluation_org",
+            translation_id=name,
+            user_id="evaluation_user",
         )
     )
     async for event in handler.stream_events():
@@ -163,9 +164,6 @@ async def main() -> None:
     parser.add_argument("--only", default=",".join(CASES))
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    clear_translation_cache()
-    # Every eval run must exercise the pipeline, not the S3 cache.
-    translation_workflow.load_cached_translation = lambda *_args, **_kwargs: None
     names = [name.strip() for name in args.only.split(",") if name.strip()]
     reports = await asyncio.gather(*(run_case(name, CASES[name], args.tier) for name in names), return_exceptions=True)
     summary = {}

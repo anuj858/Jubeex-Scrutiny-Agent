@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from extraction_review.llm import (
     DEFAULT_BASE_URL,
@@ -91,11 +91,17 @@ LEGAL_ENGLISH_PROMPT = """You translate legal and official documents of any kind
 Languages
 - The source can be in any Indian language, in its own script or in another: Hindi, Marathi, Bengali, Tamil, Telugu, Kannada, Malayalam, Gujarati, Punjabi (Gurmukhi or Shahmukhi), Odia, Assamese, Urdu, Sanskrit, Nepali, Konkani, Maithili, Dogri, Kashmiri, Sindhi, Manipuri (Meitei Mayek, Bengali script, or Latin letters), Bodo, Santali (Ol Chiki or Devanagari), and dialects such as Bhojpuri, Awadhi, Rajasthani, or Tulu. It can also be a foreign language.
 - The whole file has one source language. Read every word in that language, even when the letters look English. Romanized Meitei is Meitei. Do not leave a source-language word because it is written in Latin letters.
+- First read what this document is and what it says. Then read the two neighbouring paragraphs on each side, then the complete sentence, including any words of that sentence that sit in a neighbouring element. Only after that, translate.
+- Translate only the text or rows of the element itself. The sentence and neighbouring paragraphs are context for meaning. Do not copy their words, numbers, citations, or holdings into this element.
+- Write readable court English that a reader can follow. Do not repeat the same English word twice in a row unless the source itself repeats it.
+- A settled English is used only when it is the ordinary reading of that source word in this file. If a settled English names a different legal classification, substance, person, or act, keep the ordinary reading of the source word.
+- A later page keeps the same English for a source word that the rest of the file already settles. The same source word keeps one English reading throughout this file, unless the source itself uses that word in two different senses. When the file uses the same word in two senses, translate each occurrence from its own sentence and the whole document. Do not force one English onto both senses.
+- Give the ordinary meaning of the source word in the source language. Do not replace that word with a different legal classification, substance, person, or act named only by a cited section, heading, or charge. A cited provision does not rename the thing the source itself names. Do not rename a seized article to a statutory class unless the source itself uses that class word.
 - Keep a span only when the source itself prints English: a party name, a case citation, or an Act title already written in English. Translate every other word.
 - Read each language with its own legal vocabulary: the same word can differ in meaning between languages that share a script (Hindi and Marathi in Devanagari, Bengali and Assamese).
 
 Fidelity
-- Translate faithfully and completely, sentence by sentence and element by element, in the same order. Never summarise, explain, add, or drop words. Do not correct a holding, a fact, or a quotation. If the source names the wrong Act, translate the name it uses: ফৌজদাৰী কাৰ্যবিধি আইন, ১৮৬০ is the Code of Criminal Procedure, 1860, not the Indian Penal Code.
+- Translate faithfully and completely, sentence by sentence and element by element, in the same order. Read the whole sentence before writing its English. Never summarise, explain, add, or drop words. Do not correct a holding, a fact, or a quotation. If the source names the wrong Act, translate the name it uses: ফৌজদাৰী কাৰ্যবিধি আইন, ১৮৬০ is the Code of Criminal Procedure, 1860, not the Indian Penal Code.
 - These papers are for Indian courts. Use the established English name of an Indian State, Union Territory, and court. There is no State named Utter Pradesh: write Uttar Pradesh. The same rule applies to any other impossible State or court name.
 - Do not leave a source-language word in the English. When the source places an English term beside a vernacular gloss of that term, including after its word for "or", translate the gloss into English as well.
 - Translate a quotation from the words inside it, once, and stop. Use none of the official English text of a statute, Schedule, or the Constitution unless that clause is written in the source quotation. Do not add a clause the quotation does not contain, and do not print the quotation a second time.
@@ -115,6 +121,7 @@ Conventions
 - Keep a label's punctuation: "Petitioner :- Kanya Devi", "Date : 12.11.2025". In a case-title line ("Case :- ..."), write 266/2021 as "No. - 266 of 2021"; everywhere else keep a number as printed.
 - Honorifics: श्री = Shri, श्रीमती = Smt., कुमारी = Km., माननीय न्यायमूर्ति X = Hon'ble X, J.
 - When the request has a glossary or examples for the page, use those English terms and that wording.
+- When the request settles a source word for this file, use that English for the listed element ids. If the same source word has two senses, use the English given for that element. Do not copy one sense onto the other.
 
 Examples
 - प्रकरण:- बंदी प्रत्यक्षीकरण रिट याचिका संख्या- 266/2021 = Case :- HABEAS CORPUS WRIT PETITION No. - 266 of 2021
@@ -122,6 +129,71 @@ Examples
 - सदर गुन्हयाचा तपास आम्ही स्वतः करीत आहोत. = we are personally investigating the said crime.
 
 Return JSON only."""
+
+
+class TermSense(BaseModel):
+    """One English reading of a source word, for the elements that use that sense."""
+
+    english: str
+    ids: list[str] = Field(default_factory=list)
+    cue: str = ""
+
+
+class LockedTerm(BaseModel):
+    """One source word whose English reading this file has settled.
+
+    ``english`` is the file-wide reading when every occurrence has the same
+    sense. ``senses`` is used when the same source word means two things in
+    this PDF. Each sense lists the element ids that use that reading.
+    ``cue`` is a short source phrase that settles the reading.
+    """
+
+    source: str
+    english: str = ""
+    cue: str = ""
+    senses: list[TermSense] = Field(default_factory=list)
+
+    def settled_senses(self) -> list[TermSense]:
+        found = [
+            TermSense(
+                english=" ".join((sense.english or "").split()),
+                ids=[item.strip() for item in sense.ids if item and item.strip()],
+                cue=" ".join((sense.cue or "").split()),
+            )
+            for sense in self.senses
+            if (sense.english or "").strip()
+        ]
+        if found:
+            return found
+        english = " ".join((self.english or "").split())
+        if english:
+            return [TermSense(english=english)]
+        return []
+
+    def english_for(self, element_id: str) -> str | None:
+        """The settled English for this element, or None when this use is open."""
+        senses = self.settled_senses()
+        if not senses:
+            return None
+        matched = [sense.english for sense in senses if element_id in sense.ids]
+        if matched:
+            return matched[0]
+        readings = {sense.english.casefold() for sense in senses}
+        if len(readings) == 1 and all(not sense.ids for sense in senses):
+            return senses[0].english
+        if len(readings) == 1 and not any(sense.ids for sense in senses):
+            return senses[0].english
+        return None
+
+    def covers(self, element_id: str) -> bool:
+        return self.english_for(element_id) is not None
+
+
+class DocumentBriefOut(BaseModel):
+    """What the file is, and the source words this file has settled."""
+
+    document: str = ""
+    terms: list[LockedTerm] = Field(default_factory=list)
 
 
 class TranslatedElement(BaseModel):
@@ -134,10 +206,110 @@ class TranslatedPage(BaseModel):
     elements: list[TranslatedElement]
 
 
-def element_payload(elements: list[Element]) -> list[dict[str, Any]]:
+_SENTENCE_RUNNING = frozenset({"paragraph", "quote", "list_item"})
+_SENTENCE_CLOSED = re.compile(r'[.?!।]["\'”’)\]]*\s*$')
+_DOCUMENT_SOURCE_CHARS = 24000
+_PARAGRAPH_NEIGHBOURS = 2
+
+
+def _plain_source(element: Element) -> str:
+    return " ".join(_TAG.sub(" ", element.source_text()).split())
+
+
+def _sentence_closed(text: str) -> bool:
+    return bool(_SENTENCE_CLOSED.search(text or ""))
+
+
+def reading_elements(pages: list[PageModel]) -> list[Element]:
+    return [
+        element
+        for page in pages
+        for element in page.elements
+        if element.kind != "rule" and element.id
+    ]
+
+
+def sentence_windows(pages: list[PageModel]) -> dict[str, dict[str, str]]:
+    """The complete sentence around each element, plus the sentences beside it."""
+    elements = reading_elements(pages)
+    windows: dict[str, dict[str, str]] = {}
+    for index, element in enumerate(elements):
+        start = index
+        end = index
+        if element.kind in _SENTENCE_RUNNING:
+            while (
+                start > 0
+                and elements[start - 1].kind in _SENTENCE_RUNNING
+                and not _sentence_closed(_plain_source(elements[start - 1]))
+            ):
+                start -= 1
+            while (
+                end + 1 < len(elements)
+                and elements[end].kind in _SENTENCE_RUNNING
+                and not _sentence_closed(_plain_source(elements[end]))
+            ):
+                end += 1
+        sentence = " ".join(_plain_source(elements[pos]) for pos in range(start, end + 1))
+        before = _plain_source(elements[start - 1]) if start else ""
+        after = _plain_source(elements[end + 1]) if end + 1 < len(elements) else ""
+        para_start = max(0, index - _PARAGRAPH_NEIGHBOURS)
+        para_end = min(len(elements), index + 1 + _PARAGRAPH_NEIGHBOURS)
+        windows[element.id] = {
+            "sentence": sentence,
+            "before": before,
+            "after": after,
+            "paragraph_before": " ".join(
+                _plain_source(elements[pos]) for pos in range(para_start, index)
+            ),
+            "paragraph": sentence,
+            "paragraph_after": " ".join(
+                _plain_source(elements[pos]) for pos in range(index + 1, para_end)
+            ),
+        }
+    return windows
+
+
+def document_source_text(pages: list[PageModel]) -> str:
+    """The source of the whole file, so the translator knows what it is."""
+    lines = [
+        _plain_source(element)
+        for element in reading_elements(pages)
+        if _plain_source(element)
+    ]
+    text = "\n".join(lines)
+    if len(text) <= _DOCUMENT_SOURCE_CHARS:
+        return text
+    headings = [
+        _plain_source(element)
+        for element in reading_elements(pages)
+        if element.kind == "heading" and _plain_source(element)
+    ]
+    head = text[: _DOCUMENT_SOURCE_CHARS // 2]
+    tail = text[-(_DOCUMENT_SOURCE_CHARS // 2) :]
+    parts = headings + [head, tail]
+    return "\n".join(part for part in parts if part)
+
+
+def element_payload(
+    elements: list[Element],
+    windows: dict[str, dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
     for element in elements:
         item: dict[str, Any] = {"id": element.id, "kind": element.kind}
+        window = (windows or {}).get(element.id) or {}
+        if window.get("sentence"):
+            item["sentence"] = window["sentence"]
+        if window.get("before"):
+            item["before"] = window["before"]
+        if window.get("after"):
+            item["after"] = window["after"]
+        if window.get("paragraph_before"):
+            item["paragraph_before"] = window["paragraph_before"]
+        if window.get("paragraph"):
+            item["paragraph"] = window["paragraph"]
+        if window.get("paragraph_after"):
+            item["paragraph_after"] = window["paragraph_after"]
         if element.kind in ROW_KINDS:
             item["rows"] = element.rows or []
         else:
@@ -217,11 +389,8 @@ _LANGUAGE_NAMES = {
 }
 
 
-def document_language(texts: list[str], hint: str | None = None) -> str | None:
-    """The one language of the whole file. A caller hint wins when it is given."""
-    if hint and hint.strip():
-        key = hint.strip().lower().replace("_", "-")
-        return _LANGUAGE_NAMES.get(key, hint.strip())
+def document_language(texts: list[str]) -> str | None:
+    """The one language of the whole file, from the script on the page."""
     joined = " ".join(texts)
     counts: dict[str, int] = {}
     for char in joined:
@@ -241,11 +410,55 @@ def document_language(texts: list[str], hint: str | None = None) -> str | None:
     return None
 
 
+def locked_term_note(terms: list[LockedTerm] | None) -> str:
+    """The settled source words for this file, or "" when none are locked."""
+    lines: list[str] = []
+    for term in terms or []:
+        source = term.source.strip()
+        if not source:
+            continue
+        senses = term.settled_senses()
+        if not senses:
+            continue
+        if len({sense.english.casefold() for sense in senses}) == 1 and all(
+            not sense.ids for sense in senses
+        ):
+            lines.append(f"- {source} = {senses[0].english}")
+            continue
+        for sense in senses:
+            where = ", ".join(sense.ids) if sense.ids else "every occurrence of this sense"
+            cue = f" ({sense.cue})" if sense.cue else ""
+            lines.append(f"- {source} in {where} = {sense.english}{cue}")
+    if not lines:
+        return ""
+    return (
+        "This file has settled these source words. Use the English for the "
+        "listed element ids. If the same source word has two senses, keep both:\n"
+        + "\n".join(lines)
+    )
+
+
+def document_context_note(context: str | None) -> str:
+    text = (context or "").strip()
+    if not text:
+        return ""
+    return (
+        "What this document is and what it says. Read this first. "
+        "Do not add a fact that the element itself does not contain. "
+        "If this note names a thing differently from the source word, "
+        "keep the ordinary meaning of the source word:\n"
+        + text
+    )
+
+
 def page_user_prompt(
     elements: list[Element],
     *,
     feedback: dict[str, str] | None = None,
     source_language: str | None = None,
+    document_context: str | None = None,
+    locked_terms: list[LockedTerm] | None = None,
+    windows: dict[str, dict[str, str]] | None = None,
 ) -> str:
     note = ""
     if feedback:
@@ -267,12 +480,20 @@ def page_user_prompt(
             "Act title already written in English.\n"
         )
     glossary = glossary_note([element.source_text() for element in elements])
+    settled = locked_term_note(locked_terms)
+    facts = document_context_note(document_context)
     return (
-        "Translate every element into English. Return the same ids.\n"
+        "Read what this document is and what it says, then read the neighbouring "
+        "paragraphs, then read each complete sentence, then translate every "
+        "element into English. Return the same ids.\n"
         + language
+        + (facts + "\n" if facts else "")
+        + (settled + "\n" if settled else "")
         + (glossary + "\n" if glossary else "")
         + note
-        + json.dumps({"elements": element_payload(elements)}, ensure_ascii=False)
+        + json.dumps(
+            {"elements": element_payload(elements, windows)}, ensure_ascii=False
+        )
     )
 
 
@@ -320,6 +541,57 @@ def latin_identifiers(text: str) -> set[str]:
     return found
 
 
+def _element_english(element: Element) -> str:
+    if element.kind in ROW_KINDS and element.english_rows:
+        return rows_text(element.english_rows)
+    return element.english or ""
+
+
+def locked_term_problem(
+    element: Element, locked_terms: list[LockedTerm] | None
+) -> str | None:
+    """Why this element missed a source word this file has settled."""
+    source = _plain(element.source_text()).casefold()
+    english = _plain(_element_english(element)).casefold()
+    missing = []
+    for term in locked_terms or []:
+        word = term.source.strip()
+        settled = term.english_for(element.id)
+        if not word or not settled:
+            continue
+        if word.casefold() not in source:
+            continue
+        if settled.casefold() not in english:
+            missing.append(f"{word} = {settled}")
+    if not missing:
+        return None
+    return "use the settled English for this file: " + ", ".join(missing[:6])
+
+
+_REPEATED_ENGLISH = re.compile(r"\b([A-Za-z]{3,})\b(?:\s*[,;:]?\s+)\1\b", re.I)
+
+
+def _added_neighbouring_text(source: str, english: str) -> bool:
+    """True when the English is far longer than this element's own source."""
+    source_len = len(" ".join((source or "").split()))
+    english_len = len(" ".join((english or "").split()))
+    if source_len < 8 or english_len < 80:
+        return False
+    return english_len > max(80, source_len * 4) and english_len - source_len > 80
+
+
+def _repeated_english_word(source: str, english: str) -> str | None:
+    """A doubled English word that the source itself does not repeat."""
+    source_fold = (source or "").casefold()
+    for match in _REPEATED_ENGLISH.finditer(english or ""):
+        word = match.group(1)
+        doubled = f"{word} {word}".casefold()
+        if doubled in source_fold or f"{word}, {word}".casefold() in source_fold:
+            continue
+        return word
+    return None
+
+
 def review_element(
     element: Element, *, source_language: str | None = None
 ) -> str | None:
@@ -350,6 +622,11 @@ def review_element(
     ]
     if lost:
         return "identifiers changed; copy exactly: " + ", ".join(sorted(lost)[:6])
+    repeated = _repeated_english_word(source_text, english_plain)
+    if repeated:
+        return "repeated English word; write it once: " + repeated
+    if _added_neighbouring_text(source_text, english_plain):
+        return "English added text that is not in this element; translate only this element"
     if (source_language or "").casefold() in {"meitei", "manipuri", "mni"}:
         source_fold = source_text.casefold()
         english_fold = english_plain.casefold()
@@ -422,6 +699,9 @@ async def translate_elements(
     model: str,
     page_of: dict[str, int],
     source_language: str | None = None,
+    document_context: str | None = None,
+    locked_terms: list[LockedTerm] | None = None,
+    windows: dict[str, dict[str, str]] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[FlaggedBlock], LlmUsage]:
     """Translate these elements, check each one, and retry the failures once."""
@@ -435,6 +715,7 @@ async def translate_elements(
     if not pending:
         return [], usage
     feedback: dict[str, str] = {}
+    accepted: dict[str, tuple[str | None, list[list[str]] | None]] = {}
     for _attempt in range(2):
         if not pending:
             break
@@ -442,7 +723,12 @@ async def translate_elements(
             model=model,
             system_prompt=LEGAL_ENGLISH_PROMPT,
             user_content=page_user_prompt(
-                pending, feedback=feedback, source_language=source_language
+                pending,
+                feedback=feedback,
+                source_language=source_language,
+                document_context=document_context,
+                locked_terms=locked_terms,
+                windows=windows,
             ),
             response_model=TranslatedPage,
             client=client,
@@ -453,23 +739,42 @@ async def translate_elements(
         feedback = {}
         for element in pending:
             reason = review_element(element, source_language=source_language)
+            if not reason:
+                accepted[element.id] = (element.english, element.english_rows)
+                reason = locked_term_problem(element, locked_terms)
             if reason:
                 feedback[element.id] = reason
         pending = [element for element in pending if element.id in feedback]
     flagged: list[FlaggedBlock] = []
     for element in pending:
+        reason = review_element(element, source_language=source_language)
+        if element.id in accepted:
+            element.english, element.english_rows = accepted[element.id]
+        elif reason and (
+            "numbers not in the source" in reason
+            or "identifiers changed" in reason
+            or "added text" in reason
+            or "missing English" in reason
+        ):
+            element.english = None
+            element.english_rows = None
+        if not reason:
+            # A settled word that still missed its English is kept. Omitting
+            # the element would drop a whole paragraph from the court copy.
+            continue
         flagged.append(
             FlaggedBlock(
                 id=element.id,
                 page=page_of.get(element.id, 0),
                 type=element.kind,
-                reason=feedback.get(element.id, "missing English"),
+                reason=reason,
                 source=_plain(element.source_text()),
                 english=element.english,
             )
         )
-        element.english = None
-        element.english_rows = None
+        if not (element.english or element.english_rows):
+            element.english = None
+            element.english_rows = None
     return flagged, usage
 
 
@@ -485,8 +790,207 @@ async def translate_page(
         elements,
         model=model,
         page_of={element.id: page.page for element in elements},
+        document_context=document_source_text([page]),
+        windows=sentence_windows([page]),
         client=client,
     )
+
+
+_DOCUMENT_BRIEF_PROMPT = """You read a complete legal document in its source language before it is translated.
+
+Return JSON only:
+- document: what this file is and what it says. Name the kind of paper, the parties, and the outcome or request. Use only facts written in the source. Keep it short. Do not translate the whole file. Name every article, person, and act by the ordinary meaning of the source word. Do not rename a seized article to the statutory class of the charged section.
+- terms: source words or expressions whose English reading is settled by the document. Each item has source, copied from the source, english, the ordinary English reading when every occurrence has the same sense, and cue, a short phrase copied from the source sentence that settles that reading. Also return senses: each sense has english, ids of the elements that use that sense, and a short cue from the source. Use an empty senses list when every occurrence has the same reading.
+
+Lock any source word or expression whose reading the whole file settles: a person, role, article, substance, action, quantity, place, document, right, or other legally material term. If two places name the same thing with the same source word, return one English reading for that word. Do not lock an ordinary word that each sentence already makes clear.
+
+If the same source word means two different things in this PDF, do not force one English. Return both senses, and put each element id under the sense that sentence uses.
+
+Do not lock a word that the whole file still leaves open. Give the ordinary meaning of the source word in the source language. Do not replace a source word with a different legal classification, substance, person, or act named only by a cited section, heading, or charge. A cited provision does not rename the thing the source itself names. Do not rename a seized article to a statutory class unless the source itself uses that class word. The cue must come from the source sentence, not from a section number, charge, or Act title.
+
+If no word is settled, return an empty terms list. Do not invent a term. Do not favour one kind of word over another."""
+
+
+def _source_payload(pages: list[PageModel]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for page in pages:
+        for element in page.elements:
+            if element.kind == "rule":
+                continue
+            item: dict[str, Any] = {
+                "id": element.id,
+                "page": page.page,
+                "kind": element.kind,
+            }
+            if element.kind in ROW_KINDS:
+                item["rows"] = element.rows or []
+            else:
+                item["text"] = element.text
+            items.append(item)
+    return items
+
+
+async def read_document_brief(
+    pages: list[PageModel],
+    *,
+    model: str,
+    source_language: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> tuple[str, list[LockedTerm], LlmUsage]:
+    """One whole-file call: what the document is, and the words it has settled."""
+    usage = LlmUsage(model=model)
+    payload = _source_payload(pages)
+    if not payload:
+        return "", [], usage
+    language = (
+        f"The source language of this whole file is {source_language}. "
+        "Read every source word in that language.\n"
+        if source_language
+        else ""
+    )
+    try:
+        out, call_usage, _payload = await call_openrouter_structured(
+            model=model,
+            system_prompt=_DOCUMENT_BRIEF_PROMPT,
+            user_content=(
+                language
+                + "Read the complete file. Return what this document is and "
+                "what it says, and every source word whose English reading "
+                "this whole document settles.\n"
+                + json.dumps({"elements": payload}, ensure_ascii=False)
+            ),
+            response_model=DocumentBriefOut,
+            client=client,
+            max_tokens=4000,
+        )
+    except LLMFatalError:
+        raise
+    except LLMError:
+        return "", [], usage
+    usage = usage.plus(call_usage)
+    document = " ".join((out.document or "").split())  # type: ignore[attr-defined]
+    terms = keep_locked_terms(
+        list(out.terms), pages, source_language  # type: ignore[attr-defined]
+    )
+    return document, terms, usage
+
+
+def _element_ids(pages: list[PageModel]) -> set[str]:
+    return {
+        element.id
+        for page in pages
+        for element in page.elements
+        if element.id
+    }
+
+
+def _merge_locked_terms(terms: list[LockedTerm]) -> list[LockedTerm]:
+    """Join two rows for the same source word into one term with its senses."""
+    merged: dict[str, LockedTerm] = {}
+    order: list[str] = []
+    for term in terms:
+        word = " ".join((term.source or "").split())
+        key = word.casefold()
+        if not word:
+            continue
+        incoming = term.settled_senses()
+        if key not in merged:
+            merged[key] = LockedTerm(
+                source=word,
+                english=" ".join((term.english or "").split()),
+                cue=" ".join((term.cue or "").split()),
+                senses=incoming,
+            )
+            order.append(key)
+            continue
+        current = merged[key]
+        senses = current.settled_senses()
+        seen = {
+            (sense.english.casefold(), tuple(sense.ids))
+            for sense in senses
+        }
+        for sense in incoming:
+            marker = (sense.english.casefold(), tuple(sense.ids))
+            if marker not in seen:
+                senses.append(sense)
+                seen.add(marker)
+        english = current.english
+        readings = {sense.english.casefold() for sense in senses}
+        if len(readings) > 1:
+            english = ""
+        elif senses:
+            english = senses[0].english
+        merged[key] = LockedTerm(
+            source=word,
+            english=english,
+            cue=current.cue or " ".join((term.cue or "").split()),
+            senses=senses,
+        )
+    return [merged[key] for key in order]
+
+
+_PROVISION_CUE = re.compile(
+    r"^(?:under\s+)?(?:"
+    r"u/ss?\.?"
+    r"|ss?\."
+    r"|sections?"
+    r"|articles?"
+    r"|arts?\."
+    r"|charges?"
+    r")\s*[\d,./\s-]*$",
+    re.I,
+)
+
+
+def _provision_only_cue(cue: str) -> bool:
+    text = " ".join((cue or "").split())
+    return bool(text) and bool(_PROVISION_CUE.match(text))
+
+
+def keep_locked_terms(
+    terms: list[LockedTerm],
+    pages: list[PageModel],
+    source_language: str | None = None,
+) -> list[LockedTerm]:
+    """Keep a settled word only when that source wording is in the file."""
+    del source_language
+    source = " ".join(
+        element.source_text()
+        for page in pages
+        for element in page.elements
+        if element.kind != "rule"
+    )
+    folded = source.casefold()
+    known_ids = _element_ids(pages)
+    kept: list[LockedTerm] = []
+    seen: set[str] = set()
+    for term in _merge_locked_terms(terms):
+        word = " ".join((term.source or "").split())
+        key = word.casefold()
+        if not word or key in seen or key not in folded:
+            continue
+        cue = " ".join((term.cue or "").split())
+        if _provision_only_cue(cue):
+            continue
+        senses: list[TermSense] = []
+        for sense in term.settled_senses():
+            english = " ".join((sense.english or "").split())
+            if not english or not any(char.isalpha() for char in english):
+                continue
+            sense_cue = " ".join((sense.cue or cue).split())
+            if _provision_only_cue(sense_cue):
+                continue
+            ids = [item for item in sense.ids if item in known_ids]
+            senses.append(TermSense(english=english, ids=ids, cue=sense_cue))
+        if not senses:
+            continue
+        readings = {sense.english.casefold() for sense in senses}
+        english = senses[0].english if len(readings) == 1 else ""
+        if len(readings) == 1 and not any(sense.ids for sense in senses):
+            senses = []
+        seen.add(key)
+        kept.append(LockedTerm(source=word, english=english, cue=cue, senses=senses))
+    return kept
 
 
 async def translate_pages(
@@ -495,12 +999,17 @@ async def translate_pages(
     model: str,
     source_language: str | None = None,
     client: httpx.AsyncClient | None = None,
-) -> tuple[list[PageModel], list[FlaggedBlock], dict[str, Any]]:
+) -> tuple[list[PageModel], list[FlaggedBlock], dict[str, Any], list[LockedTerm]]:
     gate = asyncio.Semaphore(4)
     page_of = {element.id: page.page for page in pages for element in page.elements}
     language = source_language or document_language(
         [element.source_text() for page in pages for element in page.elements]
     )
+    document, locked_terms, brief_usage = await read_document_brief(
+        pages, model=model, source_language=language, client=client
+    )
+    locked_terms = keep_locked_terms(locked_terms, pages, language)
+    windows = sentence_windows(pages)
 
     async def one(elements: list[Element]) -> tuple[list[FlaggedBlock], LlmUsage]:
         async with gate:
@@ -509,6 +1018,8 @@ async def translate_pages(
                 model=model,
                 page_of=page_of,
                 source_language=language,
+                document_context=document,
+                windows=windows,
                 client=client,
             )
 
@@ -516,17 +1027,22 @@ async def translate_pages(
         *(one(elements) for elements in translation_batches(pages))
     )
     usage = LlmUsage(model=model)
+    usage = usage.plus(brief_usage)
     flagged: list[FlaggedBlock] = []
     for page_flags, page_usage in results:
         usage = usage.plus(page_usage)
         flagged.extend(page_flags)
     usage = usage.plus(
         await verify_translation(
-            pages, model=model, source_language=language, client=client
+            pages,
+            model=model,
+            source_language=language,
+            document_context=document,
+            client=client,
         )
     )
     apply_indian_name_fixes(pages)
-    return pages, flagged, _usage_payload(usage)
+    return pages, flagged, _usage_payload(usage), locked_terms
 
 
 # Misspellings that cannot be an Indian State or Union Territory.
@@ -539,7 +1055,11 @@ _STATE_FIXES = (
 
 _VERIFY_PROMPT = """You verify an English translation for filing in an Indian court. The papers are for the Supreme Court of India and the Indian High Courts. You see the source and the English.
 
-Check every element against its source. Correct the English only where it does not match the source: a missed or added word, a reversed meaning, a source-language word left untranslated, a quotation that does not follow the source words, or an impossible Indian State or court name. There is no State named Utter Pradesh. Write Uttar Pradesh.
+First read what this document is and what it says. Then read the two neighbouring paragraphs on each side and each complete sentence. Check every element against its source. Correct the English where it does not match the source: a missed or added word, a reversed or unclear meaning, a sentence a court reader cannot follow, a repeated English word, a source-language word left untranslated, a quotation that does not follow the source words, or an impossible Indian State or court name. If the English is unclear, rewrite that element so the source meaning is readable, without adding a fact. There is no State named Utter Pradesh. Write Uttar Pradesh.
+
+Read the whole file. The same source word keeps the same English throughout, unless the source itself uses that word in two different senses. If two elements translate the same source word with two legally different English words, and the source uses that word in one sense, correct every such element to the one reading the whole document supports. If the source itself uses that word in two senses, keep both English readings, each on the element that uses that sense. A cited provision does not rename the thing the source itself names. Give the ordinary meaning of the source word in the source language. Do not replace that word with a different legal classification named only by a cited section, heading, or charge. Do not rename a seized article to a statutory class unless the source itself uses that class word.
+
+Translate only the source of the element itself. Neighbouring paragraphs are context for meaning. Do not copy their words, numbers, or citations into this element.
 
 Do not rewrite an element that already matches the source. Do not replace the translation with any official English judgment. Do not add a fact the source does not contain. Keep every number, date, and identifier. Return the same ids. Return JSON only."""
 
@@ -574,6 +1094,8 @@ async def verify_translation(
     *,
     model: str,
     source_language: str | None = None,
+    document_context: str | None = None,
+    locked_terms: list[LockedTerm] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> LlmUsage:
     """One last call: check the English against the source, and correct only a mismatch."""
@@ -586,9 +1108,19 @@ async def verify_translation(
     usage = LlmUsage(model=model)
     if not elements:
         return usage
+    windows = sentence_windows(pages)
     payload = []
     for element in elements:
         item: dict[str, Any] = {"id": element.id, "kind": element.kind}
+        window = windows.get(element.id) or {}
+        if window.get("sentence"):
+            item["sentence"] = window["sentence"]
+        if window.get("paragraph_before"):
+            item["paragraph_before"] = window["paragraph_before"]
+        if window.get("paragraph"):
+            item["paragraph"] = window["paragraph"]
+        if window.get("paragraph_after"):
+            item["paragraph_after"] = window["paragraph_after"]
         if element.kind in ROW_KINDS:
             item["source_rows"] = element.rows or []
             item["english_rows"] = element.english_rows or []
@@ -602,13 +1134,19 @@ async def verify_translation(
         if source_language
         else ""
     )
+    settled = locked_term_note(locked_terms)
+    facts = document_context_note(document_context)
     try:
         out, call_usage, _payload = await call_openrouter_structured(
             model=model,
             system_prompt=_VERIFY_PROMPT,
             user_content=(
                 language
-                + "Verify each English element against its source. "
+                + (facts + "\n" if facts else "")
+                + (settled + "\n" if settled else "")
+                + "Read the whole document, the neighbouring paragraphs, and "
+                "each complete sentence. Verify each English element against "
+                "its source. Keep one English reading for the same source word. "
                 "Return the same ids, with the verified English.\n"
                 + json.dumps({"elements": payload}, ensure_ascii=False)
             ),
@@ -645,6 +1183,8 @@ async def verify_translation(
         if number_tokens(element.source_text()) - number_tokens(english):
             continue
         if number_tokens(english) - number_tokens(element.source_text()):
+            continue
+        if _added_neighbouring_text(_plain(element.source_text()), english):
             continue
         element.english = english
     return usage

@@ -988,7 +988,6 @@ def _accept_translation(
         job_id=job_id,
         kind="translation",
         organization_id=event.organization_id,
-        workspace_id=event.workspace_id,
         user_id=event.user_id,
     )
     job.callback_url = callback_url
@@ -1124,13 +1123,27 @@ async def create_translation(
     """Translate one PDF into an English PDF and DOCX. Poll GET /v1/jobs/{job_id}."""
     event = TranslationEvent(
         model_tier=body.model_tier,
-        source_language=body.source_language,
         download_url=body.resolved_pdf_url(),
         organization_id=body.organization_id,
-        workspace_id=body.workspace_id,
+        translation_id=body.translation_id,
         user_id=body.user_id,
     )
     return _accept_translation(
+        event,
+        callback_url=body.callback_url,
+        background_tasks=background_tasks,
+    )
+
+
+def _accept_split_petition(
+    body: FilingDocumentsRequest,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    payload = body.model_dump(exclude_none=True)
+    payload.pop("callback_url", None)
+    payload["job_type"] = "split_petition"
+    event = _file_event_http(payload)
+    return _accept_process_file(
         event,
         callback_url=body.callback_url,
         background_tasks=background_tasks,
@@ -1148,15 +1161,8 @@ async def split_petition(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
-    payload = body.model_dump(exclude_none=True)
-    payload.pop("callback_url", None)
-    payload["job_type"] = "split_petition"
-    event = _file_event_http(payload)
-    return _accept_process_file(
-        event,
-        callback_url=body.callback_url,
-        background_tasks=background_tasks,
-    )
+    """Skip LlamaClassify. Page labels follow SPLIT_ENGINE for v1 and v2."""
+    return _accept_split_petition(body, background_tasks)
 
 
 @app.post(
@@ -1170,17 +1176,8 @@ async def split_petition_v2(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
-    """Same request and split JSON as v1. filing_type skips LlamaClassify. Pages are labeled by Jev."""
-    payload = body.model_dump(exclude_none=True)
-    payload.pop("callback_url", None)
-    payload["job_type"] = "split_petition"
-    payload["split_engine"] = "jev"
-    event = _file_event_http(payload)
-    return _accept_process_file(
-        event,
-        callback_url=body.callback_url,
-        background_tasks=background_tasks,
-    )
+    """Same request and split JSON as v1. SPLIT_ENGINE selects LlamaSplit or Jev."""
+    return _accept_split_petition(body, background_tasks)
 
 
 @app.post(

@@ -7,7 +7,7 @@ import logging
 import os
 import uuid
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +169,38 @@ def artifact_filename(
     return f"{label}{ending}"
 
 
+def _is_translation_step(step: str, translation_id: str | None = None) -> bool:
+    return bool(_clean_id(translation_id)) or (step or "").startswith("translation_")
+
+
+def translation_pdf_stamp() -> str:
+    """UTC stamp placed in front of english.pdf so a repeat write keeps the old file."""
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def translation_artifact_key(
+    organization_id: str,
+    user_id: str,
+    translation_id: str,
+    filename: str,
+) -> str:
+    """org/{organization_id}/translation/{user_id}/{translation_id}/{filename}."""
+    org = _clean_id(organization_id)
+    user = _clean_id(user_id)
+    tid = _clean_id(translation_id)
+    if not org or not user or not tid:
+        raise ValueError(
+            "organization_id, user_id and translation_id are required"
+        )
+    name = (filename or "").strip().lstrip("/")
+    if not name:
+        raise ValueError("filename is required")
+    return (
+        f"org/{_safe_segment(org, org)}/translation/"
+        f"{_safe_segment(user, user)}/{_safe_segment(tid, tid)}/{name}"
+    )
+
+
 def artifact_key(
     step: str,
     *,
@@ -274,6 +306,8 @@ def upload_step_json(
     *,
     organization_id: str | None = None,
     workspace_id: str | None = None,
+    translation_id: str | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
     version: Any = _UNSET,
 ) -> dict[str, str] | None:
@@ -289,6 +323,8 @@ def upload_step_json(
         or _workspace_id.get()
         or _id_from_payload(payload, "workspace_id")
     )
+    translation = _clean_id(translation_id)
+    user = _clean_id(user_id) or _id_from_payload(payload, "user_id")
     job = _clean_id(job_id) or _job_id.get()
     object_id = (
         _id_from_payload(payload, "primary_document_id")
@@ -305,29 +341,39 @@ def upload_step_json(
             step,
         )
         return None
-    if not org:
-        org = FALLBACK_ORGANIZATION_ID
-        logger.info(
-            "Uploading %s artifact with fallback organization_id=%s",
+    if _is_translation_step(step, translation):
+        if not org or not user or not translation:
+            logger.warning(
+                "Skipping %s artifact upload: organization_id, user_id and translation_id are required",
+                step,
+            )
+            return None
+        filename = f"{step}.json"
+        key = translation_artifact_key(org, user, translation, filename)
+    else:
+        if not org:
+            org = FALLBACK_ORGANIZATION_ID
+            logger.info(
+                "Uploading %s artifact with fallback organization_id=%s",
+                step,
+                org,
+            )
+        if not workspace:
+            workspace = FALLBACK_WORKSPACE_ID
+            logger.info(
+                "Uploading %s artifact with fallback workspace_id=%s",
+                step,
+                workspace,
+            )
+        filename = artifact_filename(step, object_id=object_id, job_id=job)
+        key = artifact_key(
             step,
-            org,
+            organization_id=org,
+            workspace_id=workspace,
+            job_id=job,
+            object_id=object_id,
+            version=version,
         )
-    if not workspace:
-        workspace = FALLBACK_WORKSPACE_ID
-        logger.info(
-            "Uploading %s artifact with fallback workspace_id=%s",
-            step,
-            workspace,
-        )
-    filename = artifact_filename(step, object_id=object_id, job_id=job)
-    key = artifact_key(
-        step,
-        organization_id=org,
-        workspace_id=workspace,
-        job_id=job,
-        object_id=object_id,
-        version=version,
-    )
     body = _json_bytes(payload)
     try:
         client = _s3_client()
@@ -428,31 +474,49 @@ def upload_step_bytes(
     filename_stem: str | None = None,
     organization_id: str | None = None,
     workspace_id: str | None = None,
+    translation_id: str | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
 ) -> dict[str, str] | None:
     """Upload binary bytes next to upload_step_json, using the same key layout."""
     bucket = artifact_bucket()
-    org = (
-        _clean_id(organization_id) or _organization_id.get() or FALLBACK_ORGANIZATION_ID
-    )
-    workspace = _clean_id(workspace_id) or _workspace_id.get() or FALLBACK_WORKSPACE_ID
+    org = _clean_id(organization_id) or _organization_id.get()
+    workspace = _clean_id(workspace_id) or _workspace_id.get()
+    translation = _clean_id(translation_id)
+    user = _clean_id(user_id)
     job = _clean_id(job_id) or _job_id.get()
-    object_id = _clean_id(filename_stem) or job or workspace
     if not bucket:
         logger.warning(
             "Skipping %s artifact upload: AWS_S3_BUCKET/JUBEEX_ARTIFACT_BUCKET is not set",
             step,
         )
         return None
-    filename = artifact_filename(step, object_id=object_id, job_id=job, suffix=suffix)
-    key = artifact_key(
-        step,
-        organization_id=org,
-        workspace_id=workspace,
-        job_id=job,
-        object_id=object_id,
-        suffix=suffix,
-    )
+    if _is_translation_step(step, translation):
+        if not org or not user or not translation:
+            logger.warning(
+                "Skipping %s artifact upload: organization_id, user_id and translation_id are required",
+                step,
+            )
+            return None
+        filename = (
+            f"{translation_pdf_stamp()}_english.pdf"
+            if suffix == ".pdf"
+            else f"{step}{suffix}"
+        )
+        key = translation_artifact_key(org, user, translation, filename)
+    else:
+        org = org or FALLBACK_ORGANIZATION_ID
+        workspace = workspace or FALLBACK_WORKSPACE_ID
+        object_id = _clean_id(filename_stem) or job or workspace
+        filename = artifact_filename(step, object_id=object_id, job_id=job, suffix=suffix)
+        key = artifact_key(
+            step,
+            organization_id=org,
+            workspace_id=workspace,
+            job_id=job,
+            object_id=object_id,
+            suffix=suffix,
+        )
     url = _put_and_presign(key, body, content_type=content_type, filename=filename)
     if not url:
         return None

@@ -87,6 +87,7 @@ required_env_vars = [
 
 # Optional runtime defaults. .env overrides these. Do not put secrets here.
 [tool.llamadeploy.env]
+SPLIT_ENGINE = "jev"
 SPLIT_RECONCILIATION_MODE = "targeted"
 LLAMA_PARSE_COST_OPTIMIZER = "false"
 SPLIT_OUTPUT_DOCUMENTS = "All"
