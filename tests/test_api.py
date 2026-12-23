@@ -573,7 +573,6 @@ def test_split_petition_accepts(
     )
     assert response.status_code == 202
     assert captured["event"].job_type == "split_petition"
-    assert captured["event"].split_engine is None
 
 
 def test_split_petition_v2_accepts_like_split(
@@ -602,7 +601,6 @@ def test_split_petition_v2_accepts_like_split(
     assert body["job_id"]
     assert body["poll_url"] == f"/v1/jobs/{body['job_id']}"
     assert captured["event"].job_type == "split_petition"
-    assert captured["event"].split_engine == "jev"
     assert captured["event"].filing_type == "SLP_CIVIL"
 
 

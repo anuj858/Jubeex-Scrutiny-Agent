@@ -26,6 +26,10 @@
           "value": "cost_effective"
         },
         {
+          "name": "SPLIT_ENGINE",
+          "value": "jev"
+        },
+        {
           "name": "SPLIT_OUTPUT_DOCUMENTS",
           "value": "All"
         },

@@ -1136,14 +1136,7 @@ async def create_translation(
     )
 
 
-@app.post(
-    "/v1/filings/split-petition",
-    response_model=JobAccepted,
-    status_code=status.HTTP_202_ACCEPTED,
-    tags=["filings"],
-    dependencies=[Depends(require_api_key)],
-)
-async def split_petition(
+def _accept_split_petition(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
@@ -1156,6 +1149,21 @@ async def split_petition(
         callback_url=body.callback_url,
         background_tasks=background_tasks,
     )
+
+
+@app.post(
+    "/v1/filings/split-petition",
+    response_model=JobAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["filings"],
+    dependencies=[Depends(require_api_key)],
+)
+async def split_petition(
+    body: FilingDocumentsRequest,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    """Skip LlamaClassify. Page labels follow SPLIT_ENGINE for v1 and v2."""
+    return _accept_split_petition(body, background_tasks)
 
 
 @app.post(
@@ -1169,17 +1177,8 @@ async def split_petition_v2(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
-    """Same request and split JSON as v1. filing_type skips LlamaClassify. Pages are labeled by Jev."""
-    payload = body.model_dump(exclude_none=True)
-    payload.pop("callback_url", None)
-    payload["job_type"] = "split_petition"
-    payload["split_engine"] = "jev"
-    event = _file_event_http(payload)
-    return _accept_process_file(
-        event,
-        callback_url=body.callback_url,
-        background_tasks=background_tasks,
-    )
+    """Same request and split JSON as v1. SPLIT_ENGINE selects LlamaSplit or Jev."""
+    return _accept_split_petition(body, background_tasks)
 
 
 @app.post(
