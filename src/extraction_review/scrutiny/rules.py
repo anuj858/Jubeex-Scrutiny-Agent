@@ -747,7 +747,7 @@ class Catalogue(_Strict):
     petition_specials: dict[str, list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def _unique_normalized_defect_codes(self) -> "Catalogue":
+    def _unique_normalized_defect_codes(self) -> Catalogue:
         seen: dict[str, str] = {}
         for defect in self.defects:
             raw = defect.check_id.strip()

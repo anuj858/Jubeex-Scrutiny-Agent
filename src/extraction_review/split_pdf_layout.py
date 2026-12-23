@@ -231,6 +231,20 @@ def extract_split_layout(
                     re.search(r"particulars|page\s+no", text, re.IGNORECASE)
                 )
                 table_text = None
+                head = "\n".join(text.splitlines()[:10])
+                opens_next_document = bool(
+                    re.search(
+                        r"(?i)proforma\s+for\s+first\s+listing|"
+                        r"listing\s+(?:proforma|performa)|"
+                        r"advocate.?s\s+check\s*list|"
+                        r"office\s+report\s+on\s+limitation|"
+                        r"^\s*synopsis\b",
+                        head,
+                        re.MULTILINE,
+                    )
+                )
+                if index_active and opens_next_document:
+                    index_active = False
                 volume_index = bool(
                     is_heading
                     and re.search(
@@ -377,6 +391,12 @@ def printed_folio_evidence(text: str) -> PrintedFolioEvidence | None:
     for line in reversed(lines):
         if re.fullmatch(r"[\W_]+", line):
             continue
+        if re.fullmatch(r"(?i)true\s+copy", line):
+            continue
+        if re.fullmatch(r"(?i)annexure[\s\-]*[a-z]?[\s\-]*\d+", line):
+            continue
+        if re.fullmatch(r"[B-Zb-z]\d", line):
+            continue
         prefixed = re.fullmatch(r"A(\d{1,2})", line, re.IGNORECASE)
         if prefixed:
             return PrintedFolioEvidence(
@@ -440,6 +460,8 @@ def index_printed_folio(text: str) -> tuple[str, int, str] | None:
     # still requires repeated equal offsets or matching endpoints before it can
     # claim neighbouring physical pages.  Reporter counters remain excluded.
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if lines and re.fullmatch(r"(?i)annexure[\s\-]*[a-z]?[\s\-]*\d+", lines[-1]):
+        lines = lines[:-1]
     if not lines or _REPORTED_JUDGMENT_PAGE_RE.search(text or ""):
         return None
     prefixed = re.fullmatch(r"A(\d{1,2})", lines[0], re.IGNORECASE)

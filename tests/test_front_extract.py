@@ -18,8 +18,8 @@ from extraction_review.extract_record import (
     finalize_front_extract,
     merge_dropped_party_schedule,
 )
-from extraction_review.scrutiny.catalogue_db import special_category_names_from_rows
 from extraction_review.process_file import FileEvent
+from extraction_review.scrutiny.catalogue_db import special_category_names_from_rows
 from extraction_review.split_upload import (
     build_extract_pack_markdown,
     build_front_extract_pack_markdown,

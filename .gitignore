@@ -50,3 +50,5 @@ output_samples/
 /worker-task-v[0-9]*.json
 scrutiny_harness/
 extract_capture/
+output/
+postman/

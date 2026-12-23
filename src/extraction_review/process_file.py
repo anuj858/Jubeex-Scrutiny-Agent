@@ -1081,6 +1081,7 @@ class FileEvent(StartEvent):
     special_categories: list[str] | None = None
     model_tier: str | None = None
     court: str | None = None
+    split_engine: str | None = None
     version: int | None = None
     scrutiny_date: str | None = None
     completed_checks: list[str] = Field(default_factory=list)
@@ -1282,6 +1283,7 @@ class PrepareState(BaseModel):
     file_hash: str | None = None
     filing_type: str | None = None
     job_type: str | None = None
+    split_engine: str | None = None
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
@@ -3115,7 +3117,7 @@ async def ingest_remote_file(
 
 async def _download_file_bytes(client: AsyncLlamaCloud, file_id: str) -> bytes:
     """Download original PDF bytes via the files content presigned URL."""
-    fid = file_id[4:] if file_id.startswith("dfl-") else file_id
+    fid = file_id.removeprefix("dfl-")
     presigned = await client.files.content(fid, project_id=project_id)
     url = getattr(presigned, "url", None)
     if not url:
@@ -4268,6 +4270,7 @@ class ProcessFileWorkflow(Workflow):
             state.filename = filename
             state.file_hash = file_hash
             state.job_type = echo["job_type"]
+            state.split_engine = (event.split_engine or "").strip() or None
             state.organization_id = echo["organization_id"]
             state.workspace_id = echo["workspace_id"]
             state.user_id = echo["user_id"]
@@ -4549,9 +4552,23 @@ class ProcessFileWorkflow(Workflow):
         ) = _combined_split_configuration(
             split_config, page_units, page_count=pdf_page_count
         )
-        page_parts, split_job_id, llama_split = await run_llama_split(
-            api_configuration=split_api_configuration
-        )
+        use_jev = (state.split_engine or "").strip().lower() == "jev"
+        jev_usage = None
+        if use_jev:
+            from .jev_split import categories_from_split_config, split_pages_with_jev
+
+            ctx.write_event_to_stream(
+                Status(level="info", message="Labeling pages with Jev")
+            )
+            page_parts, split_job_id, llama_split, jev_usage = await split_pages_with_jev(
+                {unit.pdf_page: unit.text for unit in page_units},
+                categories=categories_from_split_config(split_config),
+                page_count=pdf_page_count,
+            )
+        else:
+            page_parts, split_job_id, llama_split = await run_llama_split(
+                api_configuration=split_api_configuration
+            )
         boundary_job_id = split_job_id
         boundary_exchange = llama_split
         boundary_validation = _boundary_proposals_from_exchange(
@@ -4624,13 +4641,16 @@ class ProcessFileWorkflow(Workflow):
             parse_seconds,
             pdf_page_count,
         )
-        boundary_usage = await collect_optional_usage(
-            llama_cloud_client, product="split", job_id=split_job_id
-        )
+        if use_jev:
+            boundary_usage = None
+        else:
+            boundary_usage = await collect_optional_usage(
+                llama_cloud_client, product="split", job_id=split_job_id
+            )
         usage_jobs = [
             *(state.llamacloud_jobs or []),
             split_parse_usage,
-            boundary_usage,
+            *([boundary_usage] if boundary_usage is not None else []),
         ]
         usage_summary = summarize_llamacloud_usage(usage_jobs)
         logger.info("[Usage] %s", usage_status_message(usage_summary))
@@ -4695,6 +4715,50 @@ class ProcessFileWorkflow(Workflow):
             authoritative_segments=authoritative_boundary_segments,
         )
         page_parts = structured.page_parts
+        from .split_repair import assign_pages_from_index_folios
+
+        page_parts = assign_pages_from_index_folios(
+            page_parts,
+            {unit.pdf_page: unit.text for unit in structured.page_units},
+            pdf_bytes,
+            pdf_page_count,
+        )
+        from .split_repair import close_main_petition_block
+
+        page_parts = close_main_petition_block(
+            page_parts,
+            {unit.pdf_page: unit.text for unit in structured.page_units},
+            pdf_page_count,
+        )
+        from .split_repair import carry_stamped_annexure_continuations
+
+        page_parts = carry_stamped_annexure_continuations(
+            page_parts,
+            {unit.pdf_page: unit.text for unit in structured.page_units},
+            pdf_page_count,
+        )
+        if use_jev:
+            unresolved = [
+                page
+                for page in range(1, pdf_page_count + 1)
+                if not parts_on_page(page_parts.get(page))
+                or parts_on_page(page_parts.get(page)) == ["Undefined"]
+            ]
+            if unresolved:
+                from .jev_split import (
+                    categories_from_split_config,
+                    split_pages_with_jev,
+                )
+
+                extra_parts, _job, _exchange, extra_usage = await split_pages_with_jev(
+                    {unit.pdf_page: unit.text for unit in structured.page_units},
+                    categories=categories_from_split_config(split_config),
+                    page_count=pdf_page_count,
+                    pages=unresolved,
+                )
+                page_parts.update(extra_parts)
+                if jev_usage is not None:
+                    jev_usage = jev_usage.plus(extra_usage)
         reconciliation_changes = getattr(structured, "reconciliation_changes", [])
         logger.info(
             "[SplitReconciliation] mode=%s committed_pages=%s",
@@ -5181,7 +5245,14 @@ class ProcessFileWorkflow(Workflow):
                         "file_id": state.file_id,
                         "organization_id": state.organization_id,
                         "workspace_id": state.workspace_id,
-                        "usage": {"llamacloud": usage_summary},
+                        "usage": {
+                            "llamacloud": usage_summary,
+                            **(
+                                {"jev": jev_usage.model_dump(mode="json")}
+                                if jev_usage is not None
+                                else {}
+                            ),
+                        },
                         "has_duplicates": has_duplicates,
                         "parts": [
                             {

@@ -31,10 +31,12 @@ from .document_parts import (
     EvidenceQuery,
     _part_match,
     canonical_document_part_id,
-    document_subtype_id as infer_document_subtype_id,
     family_split_name,
     parts_on_page,
     pool_search_queries,
+)
+from .document_parts import (
+    document_subtype_id as infer_document_subtype_id,
 )
 from .parsed_document import build_semantic_chunks, coerce_structured_pages
 
@@ -986,9 +988,7 @@ def _flatten_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     for key, value in metadata.items():
         if value is None:
             continue
-        if isinstance(value, (str, int, float, bool)):
-            flat[key] = value
-        elif isinstance(value, list) and all(isinstance(v, str) for v in value):
+        if isinstance(value, (str, int, float, bool)) or isinstance(value, list) and all(isinstance(v, str) for v in value):
             flat[key] = value
         else:
             flat[key] = str(value)

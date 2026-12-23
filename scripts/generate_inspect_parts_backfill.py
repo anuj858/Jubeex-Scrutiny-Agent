@@ -11,7 +11,6 @@ import argparse
 import json
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CATALOGUE = ROOT / "scrutiny_harness/rules/sci_registry_defects.v1.json"
 DEFAULT_OUTPUT = ROOT / "outputs/db/sync_inspect_parts_from_catalogue.sql"

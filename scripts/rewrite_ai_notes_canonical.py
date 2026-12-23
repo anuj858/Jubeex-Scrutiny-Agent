@@ -14,7 +14,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-
 SECTION_RE = re.compile(
     r"(?im)^\s*(APPLICABILITY|SCOPE|DOCUMENTS? AND PORTIONS? TO INSPECT|"
     r"INSPECTION|WHAT THE REQUIREMENT MEANS|VERIFICATION|TEST|"
