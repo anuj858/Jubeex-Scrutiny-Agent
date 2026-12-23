@@ -29,7 +29,6 @@ from .models import (
     MISTRAL_OCR_FALLBACK_MODEL,
     MISTRAL_OCR_FORMAT_MODEL,
     MISTRAL_PAGE_GROUP,
-    SARVAM_PAGE_GROUP,
     Block,
     BlockType,
     SourceBatch,
@@ -38,32 +37,10 @@ from .models import (
 )
 from .translate import post_openrouter
 
-SARVAM_PARSE_URL = "https://api.sarvam.ai/doc-ai/v1/job/parse"
-SARVAM_API = "https://api.sarvam.ai"
-_SARVAM_TERMINAL = {"completed", "partially_completed", "failed", "rejected"}
-_TAG_TYPES = {
-    "title": "heading",
-    "heading": "heading",
-    "header": "heading",
-    "section-header": "heading",
-    "section_header": "heading",
-    "h1": "heading",
-    "h2": "heading",
-    "h3": "heading",
-    "list": "list_item",
-    "list-item": "list_item",
-    "list_item": "list_item",
-    "table": "table",
-    "paragraph": "paragraph",
-    "text": "paragraph",
-}
 _HEADING = re.compile(r"^(#{1,6})\s+(\S.*)$")
 _MD_ORDERED = re.compile(r"^(\d{1,3})[.)]\s+(\S.*)$")
 _MD_BULLET = re.compile(r"^[-*•]\s+(\S.*)$")
 _MD_RULE = re.compile(r"^:?-{3,}:?$")
-_TR = re.compile(r"<tr[^>]*>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
-_TD = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.IGNORECASE | re.DOTALL)
-_HTML_TAG = re.compile(r"<[^>]+>")
 
 
 def page_groups(page_count: int, group_size: int) -> list[tuple[int, int]]:
@@ -85,10 +62,6 @@ def slice_pdf(pdf: bytes, start: int, end: int) -> bytes:
     finally:
         source.close()
         output.close()
-
-
-def sarvam_form() -> dict[str, str]:
-    return {"output_format": "json", "content_type": "mixed"}
 
 
 def mistral_ocr_body(pdf: bytes) -> dict[str, Any]:
@@ -284,123 +257,6 @@ def blocks_from_schema(payload: dict[str, Any], *, page_offset: int) -> list[Blo
     return blocks
 
 
-def blocks_from_sarvam_payload(payload: Any, *, page_offset: int) -> list[Block]:
-    found: list[dict[str, Any]] = []
-    _walk_sarvam(payload, 1, found)
-    blocks: list[Block] = []
-    for item in found:
-        block_type = _TAG_TYPES.get(str(item.get("tag") or "").strip().lower())
-        if block_type is None:
-            continue
-        reported = int(item.get("page") or 1)
-        page = page_offset + max(reported, 1)
-        rows = _coerce_rows(item.get("rows"))
-        text = str(item.get("text") or "").strip()
-        if block_type == "table" and not rows:
-            rows = _html_rows(text)
-        if block_type == "list_item" and item.get("ordered") is None:
-            ordered = bool(_MD_ORDERED.match(text))
-        else:
-            ordered = item.get("ordered")
-        source = text or rows_text(rows)
-        if block_type == "table":
-            source = rows_text(rows) or _HTML_TAG.sub(" ", text)
-            source = " ".join(source.split())
-        if not source and not rows:
-            continue
-        level = 1 if str(item.get("tag") or "").lower() in {"title", "h1"} else 2
-        blocks.append(
-            Block(
-                id="",
-                page=page,
-                type=block_type,
-                level=level if block_type == "heading" else None,
-                ordered=bool(ordered) if block_type == "list_item" else None,
-                source=source,
-                rows=rows if block_type == "table" else None,
-            )
-        )
-    return blocks
-
-
-def _walk_sarvam(node: Any, page: int, found: list[dict[str, Any]]) -> None:
-    if isinstance(node, list):
-        for item in node:
-            _walk_sarvam(item, page, found)
-        return
-    if not isinstance(node, dict):
-        return
-    page_no = node.get("page_number", node.get("page", page))
-    try:
-        page_no = int(page_no)
-    except (TypeError, ValueError):
-        page_no = page
-    tag = (
-        node.get("tag")
-        or node.get("block_type")
-        or node.get("label")
-        or node.get("type")
-    )
-    text = node.get("text")
-    if text is None:
-        text = node.get("content") if isinstance(node.get("content"), str) else None
-    children = any(
-        isinstance(node.get(key), (dict, list))
-        for key in ("blocks", "elements", "children")
-    )
-    if (
-        isinstance(tag, str)
-        and _TAG_TYPES.get(tag.strip().lower())
-        and text is not None
-        and not children
-    ):
-        found.append(
-            {
-                "tag": tag,
-                "text": text,
-                "page": page_no,
-                "rows": node.get("rows") or node.get("cells"),
-                "ordered": node.get("ordered"),
-            }
-        )
-        return
-    for value in node.values():
-        if isinstance(value, (dict, list)):
-            _walk_sarvam(value, page_no, found)
-
-
-def _coerce_rows(value: Any) -> list[list[str]] | None:
-    if not isinstance(value, list) or not value:
-        return None
-    rows: list[list[str]] = []
-    for row in value:
-        if isinstance(row, list):
-            rows.append([str(cell or "").strip() for cell in row])
-        elif isinstance(row, dict):
-            cells = row.get("cells") or row.get("columns") or []
-            if isinstance(cells, list):
-                rows.append(
-                    [
-                        str(
-                            cell.get("text") if isinstance(cell, dict) else cell or ""
-                        ).strip()
-                        for cell in cells
-                    ]
-                )
-    return rows or None
-
-
-def _html_rows(text: str) -> list[list[str]] | None:
-    rows: list[list[str]] = []
-    for row_html in _TR.findall(text or ""):
-        cells = [
-            " ".join(_HTML_TAG.sub(" ", cell).split()) for cell in _TD.findall(row_html)
-        ]
-        if any(cells):
-            rows.append(cells)
-    return rows or None
-
-
 async def read_scanned_blocks(
     pdf: bytes,
     *,
@@ -443,86 +299,6 @@ async def _read_mistral(
             )
         blocks.extend(page_blocks)
     return assign_block_ids(blocks), page_count, usage
-
-
-async def _read_sarvam(
-    pdf: bytes,
-    *,
-    page_count: int,
-    client: httpx.AsyncClient | None,
-) -> tuple[list[Block], int]:
-    key = (os.getenv("SARVAM_API_KEY") or "").strip()
-    if not key:
-        raise RuntimeError("SARVAM_API_KEY is not set")
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=180)
-    blocks: list[Block] = []
-    pages = 0
-    try:
-        for start, end in page_groups(page_count, SARVAM_PAGE_GROUP):
-            part = slice_pdf(pdf, start, end)
-            part_blocks, part_pages = await _sarvam_group(
-                http,
-                part,
-                api_key=key,
-                page_offset=start,
-            )
-            blocks.extend(part_blocks)
-            pages += part_pages
-    finally:
-        if owns_client:
-            await http.aclose()
-    if not blocks:
-        raise RuntimeError("Sarvam Parse returned no text blocks.")
-    return assign_block_ids(blocks), pages or page_count
-
-
-async def _sarvam_group(
-    client: httpx.AsyncClient,
-    pdf: bytes,
-    *,
-    api_key: str,
-    page_offset: int,
-) -> tuple[list[Block], int]:
-    headers = {"api-subscription-key": api_key}
-    response = await client.post(
-        SARVAM_PARSE_URL,
-        headers=headers,
-        data=sarvam_form(),
-        files={"file": ("pages.pdf", pdf, "application/pdf")},
-    )
-    if response.status_code >= 400:
-        raise RuntimeError(f"Sarvam Parse failed ({response.status_code})")
-    job_id = str((response.json() or {}).get("job_id") or "").strip()
-    if not job_id:
-        raise RuntimeError("Sarvam Parse did not return a job id")
-    pages = 0
-    for _poll in range(90):
-        status_response = await client.get(
-            f"{SARVAM_API}/doc-ai/v1/job/{job_id}/status",
-            headers=headers,
-        )
-        if status_response.status_code >= 400:
-            raise RuntimeError(f"Sarvam Parse failed ({status_response.status_code})")
-        body = status_response.json() or {}
-        status = str(body.get("status") or "").lower()
-        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-        pages = int(usage.get("pages_processed") or pages)
-        if status in {"completed", "partially_completed"}:
-            results = await client.get(
-                f"{SARVAM_API}/doc-ai/v1/job/{job_id}/results",
-                headers=headers,
-            )
-            if results.status_code >= 400:
-                raise RuntimeError(f"Sarvam Parse failed ({results.status_code})")
-            return (
-                blocks_from_sarvam_payload(results.json(), page_offset=page_offset),
-                pages,
-            )
-        if status in _SARVAM_TERMINAL:
-            raise RuntimeError(f"Sarvam Parse {status}")
-        await asyncio.sleep(2)
-    raise RuntimeError("Sarvam Parse timed out")
 
 
 _OCR_LANGS = (

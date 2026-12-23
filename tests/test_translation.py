@@ -46,7 +46,6 @@ from extraction_review.translation.models import (
     GEMINI_TRANSLATOR,
     MISTRAL_OCR_ENGINE,
     MISTRAL_OCR_FORMAT_MODEL,
-    SARVAM_PARSE_READER,
     Block,
     select_reader,
     select_reader_model,
@@ -66,9 +65,7 @@ from extraction_review.translation.readers import (
     _pdf_script,
     blocks_from_mistral_payload,
     blocks_from_ocr_tsv,
-    blocks_from_sarvam_payload,
     mistral_ocr_body,
-    sarvam_form,
 )
 from extraction_review.translation.render import story_pdf
 from extraction_review.translation.sources import read_source_pages
@@ -1723,13 +1720,6 @@ def test_mistral_annotation_becomes_blocks_without_a_model() -> None:
     assert "123" in blocks[1].source
 
 
-def test_high_scan_form_uses_sarvam_parse() -> None:
-    form = sarvam_form()
-    assert form["output_format"] == "json"
-    assert form["content_type"] == "mixed"
-    assert "language" not in form
-
-
 @pytest.mark.parametrize(
     ("osd", "expected"),
     [
@@ -1766,29 +1756,6 @@ def test_scan_words_of_every_indian_script_are_kept() -> None:
 
 def test_digits_of_every_indian_script_become_western() -> None:
     assert indic_to_western("\uabf1\uabf2 \u1c53\u1c54 \u0be7\u0be8") == "12 34 12"
-    blocks = blocks_from_sarvam_payload(
-        {
-            "pages": [
-                {
-                    "page_number": 1,
-                    "blocks": [
-                        {"text": "शीर्षक", "tag": "Title"},
-                        {
-                            "text": "",
-                            "tag": "Table",
-                            "rows": [["केस", "123"], ["साल", "2024"]],
-                        },
-                    ],
-                }
-            ]
-        },
-        page_offset=20,
-    )
-    assert blocks[0].type == "heading"
-    assert blocks[0].page == 21
-    assert blocks[1].type == "table"
-    assert blocks[1].rows == [["केस", "123"], ["साल", "2024"]]
-    assert SARVAM_PARSE_READER == "sarvam-document-ai-parse"
 
 
 def test_filing_parse_languages_stay_english_and_hindi() -> None:
