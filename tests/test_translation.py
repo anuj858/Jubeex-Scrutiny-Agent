@@ -91,7 +91,6 @@ from extraction_review.translation.workflow import (
     REFLOW_MESSAGE,
     TRANSLATE_MESSAGE,
     TranslationEvent,
-    clear_translation_cache,
     workflow,
 )
 from extraction_review.worker import process_message
@@ -435,7 +434,6 @@ def test_translation_poll_returns_only_the_public_fields(
         "block_count": 12,
         "flagged_blocks": [],
         "omitted_block_ids": [],
-        "cached": False,
         "usage": {
             "cost_usd": 0.04,
             "prompt_tokens": 100,
@@ -1840,34 +1838,29 @@ def _patch_pipeline(
 
 
 @pytest.mark.asyncio
-async def test_typed_low_selects_deepseek_and_caches(
+async def test_typed_low_selects_deepseek(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clear_translation_cache()
     seen: list[str] = []
     _patch_pipeline(monkeypatch, reader="pymupdf", seen=seen)
-    event = TranslationEvent(
-        model_tier="low",
-        download_url="https://example.com/petition.pdf",
+    result = await _finish(
+        TranslationEvent(
+            model_tier="low",
+            download_url="https://example.com/petition.pdf",
+        )
     )
-    first = await _finish(event)
-    second = await _finish(event)
     assert seen == ["read:low", DEEPSEEK_TRANSLATOR]
-    assert first.reader == "pymupdf"
-    assert first.translator == DEEPSEEK_TRANSLATOR
-    assert first.page_count == 1
-    assert first.block_count == 1
-    assert first.renderer == "pymupdf-story"
-    assert first.cached is False
-    assert second.cached is True
-    assert second.translator == DEEPSEEK_TRANSLATOR
+    assert result.reader == "pymupdf"
+    assert result.translator == DEEPSEEK_TRANSLATOR
+    assert result.page_count == 1
+    assert result.block_count == 1
+    assert result.renderer == "pymupdf-story"
 
 
 @pytest.mark.asyncio
 async def test_scan_high_writes_the_rendered_pdf_without_review(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clear_translation_cache()
     seen: list[str] = []
     _patch_pipeline(monkeypatch, reader="google-cloud-vision", seen=seen)
     rendered: dict[str, bytes] = {}
