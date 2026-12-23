@@ -90,14 +90,26 @@ class FlaggedBlock(BaseModel):
 class TranslationIn(BaseModel):
     """POST /v1/translations. model_tier defaults to high."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(
+        extra="ignore",
+        json_schema_extra={
+            "examples": [
+                {
+                    "download_url": "https://example.com/petition.pdf",
+                    "organization_id": "your-organization-id",
+                    "translation_id": "your-translation-id",
+                    "model_tier": "high",
+                }
+            ]
+        },
+    )
 
     model_tier: str = "high"
     download_url: str | None = None
     file_url: str | None = None
     callback_url: str | None = None
-    organization_id: str | None = None
-    workspace_id: str | None = None
+    organization_id: str = Field(min_length=1)
+    translation_id: str = Field(min_length=1)
     user_id: str | None = None
 
     @field_validator("model_tier", mode="before")
@@ -118,7 +130,7 @@ class TranslationIn(BaseModel):
         "file_url",
         "callback_url",
         "organization_id",
-        "workspace_id",
+        "translation_id",
         "user_id",
         mode="before",
     )
@@ -135,6 +147,10 @@ class TranslationIn(BaseModel):
     def _require_pdf(self) -> TranslationIn:
         if not (self.download_url or self.file_url):
             raise ValueError("download_url or file_url is required")
+        if not self.organization_id:
+            raise ValueError("organization_id is required")
+        if not self.translation_id:
+            raise ValueError("translation_id is required")
         return self
 
     def resolved_pdf_url(self) -> str:

@@ -988,7 +988,6 @@ def _accept_translation(
         job_id=job_id,
         kind="translation",
         organization_id=event.organization_id,
-        workspace_id=event.workspace_id,
         user_id=event.user_id,
     )
     job.callback_url = callback_url
@@ -1126,7 +1125,7 @@ async def create_translation(
         model_tier=body.model_tier,
         download_url=body.resolved_pdf_url(),
         organization_id=body.organization_id,
-        workspace_id=body.workspace_id,
+        translation_id=body.translation_id,
         user_id=body.user_id,
     )
     return _accept_translation(

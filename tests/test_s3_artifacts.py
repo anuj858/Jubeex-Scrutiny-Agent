@@ -10,8 +10,105 @@ from extraction_review.s3_artifacts import (
     artifact_key,
     recorded_artifacts,
     set_job_context,
+    translation_artifact_key,
+    upload_step_bytes,
     upload_step_json,
 )
+
+STAMP = "20261223T172845123456Z"
+
+
+def test_translation_pdf_uses_organization_and_translation_id() -> None:
+    assert translation_artifact_key(
+        "org-1", "tr-9", "translated.pdf", stamp=STAMP
+    ) == ("org/org-1/translation/tr-9/20261223T172845123456Z/translated.pdf")
+
+
+def test_translation_repeat_id_gets_a_new_timestamp_folder() -> None:
+    first = translation_artifact_key(
+        "org-1", "tr-9", "translated.pdf", stamp="20261223T172845123456Z"
+    )
+    second = translation_artifact_key(
+        "org-1", "tr-9", "translated.pdf", stamp="20261223T172846123456Z"
+    )
+    assert first != second
+    assert first.endswith("/translated.pdf")
+    assert second.endswith("/translated.pdf")
+
+
+def test_translation_artifact_key_requires_both_ids() -> None:
+    try:
+        translation_artifact_key("", "tr-9", "translated.pdf")
+        raise AssertionError("missing organization_id must fail")
+    except ValueError as exc:
+        assert "organization_id and translation_id are required" in str(exc)
+    try:
+        translation_artifact_key("org-1", "  ", "translated.pdf")
+        raise AssertionError("missing translation_id must fail")
+    except ValueError as exc:
+        assert "organization_id and translation_id are required" in str(exc)
+
+
+def test_translation_upload_requires_both_ids(monkeypatch) -> None:
+    monkeypatch.setenv("AWS_S3_BUCKET", "jubeex-893338224943-ap-south-1-an")
+    monkeypatch.setattr(
+        "extraction_review.s3_artifacts._s3_client",
+        lambda: (_ for _ in ()).throw(AssertionError("S3 must not be called")),
+    )
+    set_job_context("job-tr", None, None)
+    assert (
+        upload_step_json(
+            "translation_blocks",
+            {"ok": True},
+            organization_id="org-1",
+        )
+        is None
+    )
+    assert (
+        upload_step_bytes(
+            "translation_pdf",
+            b"%PDF",
+            content_type="application/pdf",
+            suffix=".pdf",
+            translation_id="tr-1",
+        )
+        is None
+    )
+
+
+def test_translation_pdf_upload_uses_required_ids(monkeypatch) -> None:
+    calls: dict[str, object] = {}
+
+    class FakeS3:
+        def put_object(self, **kwargs):
+            calls["put"] = kwargs
+
+        def generate_presigned_url(self, method, Params, ExpiresIn):
+            return "https://s3.example/translated.pdf"
+
+    monkeypatch.setenv("AWS_S3_BUCKET", "jubeex-893338224943-ap-south-1-an")
+    monkeypatch.setattr(
+        "extraction_review.s3_artifacts._s3_client",
+        lambda: FakeS3(),
+    )
+    set_job_context("job-tr", "org-1", None)
+    monkeypatch.setattr(
+        "extraction_review.s3_artifacts.translation_stamp",
+        lambda: STAMP,
+    )
+    record = upload_step_bytes(
+        "translation_pdf",
+        b"%PDF",
+        content_type="application/pdf",
+        suffix=".pdf",
+        organization_id="org-1",
+        translation_id="tr-9",
+    )
+    assert record is not None
+    assert record["key"] == (
+        "org/org-1/translation/tr-9/20261223T172845123456Z/translated.pdf"
+    )
+    assert calls["put"]["Key"] == record["key"]
 
 
 def test_artifact_key_matches_filing_workspace_layout() -> None:

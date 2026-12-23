@@ -123,6 +123,8 @@ async def run_case(name: str, case: dict, tier: str) -> dict:
         start_event=TranslationEvent(
             model_tier=tier,
             download_url=url,
+            organization_id="evaluation_org",
+            translation_id=name,
         )
     )
     async for event in handler.stream_events():

@@ -246,7 +246,11 @@ def test_translation_defaults_a_missing_tier_to_high(
         seen.append(event.model_tier)  # type: ignore[attr-defined]
 
     monkeypatch.setattr("extraction_review.api._start_translation", _capture)
-    base = {"download_url": "https://example.com/petition.pdf"}
+    base = {
+        "download_url": "https://example.com/petition.pdf",
+        "organization_id": "org-1",
+        "translation_id": "tr-1",
+    }
     for payload in (
         base,
         {**base, "model_tier": None},
@@ -265,6 +269,8 @@ def test_translation_accepts_high_and_low(client: TestClient) -> None:
             json={
                 "model_tier": tier,
                 "download_url": "https://example.com/petition.pdf",
+                "organization_id": "org-1",
+                "translation_id": "tr-1",
             },
         )
         assert response.status_code == 202
@@ -280,6 +286,8 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
             "model_tier": "LOW",
             "handwritten_or_scanned": True,
             "file_url": "https://example.com/scan.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
         },
     )
     assert response.status_code == 202
@@ -291,13 +299,69 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
         {
             "model_tier": "medium",
             "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
         },
-        {"model_tier": "high"},
+        {
+            "model_tier": "high",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+        },
+        {"download_url": "https://example.com/a.pdf"},
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "translation_id": "tr-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "  ",
+            "translation_id": "tr-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "  ",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": None,
+            "translation_id": "tr-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": None,
+        },
     ],
 )
 def test_translation_rejects_bad_request(client: TestClient, payload: dict) -> None:
     response = client.post("/v1/translations", json=payload)
     assert response.status_code == 422
+
+
+def test_translation_event_requires_both_ids() -> None:
+    try:
+        TranslationEvent(
+            model_tier="high",
+            download_url="https://example.com/petition.pdf",
+            organization_id="org-1",
+        )
+        raise AssertionError("missing translation_id must fail")
+    except Exception as exc:
+        assert "translation_id" in str(exc)
+    try:
+        TranslationEvent(
+            model_tier="high",
+            download_url="https://example.com/petition.pdf",
+            translation_id="tr-1",
+        )
+        raise AssertionError("missing organization_id must fail")
+    except Exception as exc:
+        assert "organization_id" in str(exc)
 
 
 def test_translation_uses_the_ingestion_queue() -> None:
@@ -2226,6 +2290,8 @@ async def test_typed_low_selects_deepseek(
         TranslationEvent(
             model_tier="low",
             download_url="https://example.com/petition.pdf",
+            organization_id="org-1",
+            translation_id="tr-1",
         )
     )
     assert seen == ["read:low", DEEPSEEK_TRANSLATOR]
@@ -2267,6 +2333,8 @@ async def test_scan_high_writes_the_rendered_pdf_without_review(
         TranslationEvent(
             model_tier="high",
             download_url="https://example.com/scan.pdf",
+            organization_id="org-1",
+            translation_id="tr-1",
         )
     )
     assert seen == [
@@ -2291,6 +2359,8 @@ async def test_worker_accepts_translation_kind() -> None:
         "event": {
             "model_tier": "low",
             "download_url": "https://example.com/petition.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
         },
     }
     job = MagicMock()
