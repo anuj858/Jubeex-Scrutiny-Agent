@@ -9,10 +9,12 @@ Layers, cheapest that is still exact at each step:
 - layout: Gemini Flash turns the page image and the read lines into
   source-language elements; code rejects any number it did not read. A typed
   text layer is used as it stands, unless any page in the file needs OCR.
-- translate: DeepSeek (low) or Gemini (high) translates the elements as text,
-  with one retry on a failed check before an element is left out.
-- suggestions: one call finds every legally material ambiguity. The
-  English PDF keeps the translator's wording.
+- translate: one whole-file call says what the document is and what
+  it says. DeepSeek (low) or Gemini (high) then reads that note, the
+  two neighbouring paragraphs, and each complete sentence before
+  translating. A failed check is retried once.
+- suggestions: one call finds every legally material ambiguity that the
+  whole file still leaves open. The English PDF keeps the translator's wording.
 - render: print HTML through Chromium for the PDF.
 """
 
@@ -246,11 +248,13 @@ class TranslationWorkflow(Workflow):
         ctx.write_event_to_stream(Status(message=TRANSLATE_MESSAGE))
         language = document_language([page.text for page in source.pages])
         logger.info("document language: %s", language or "unknown")
-        pages, flagged, usage = await translate_pages(
+        pages, flagged, usage, _locked_terms = await translate_pages(
             pages, model=translator, source_language=language
         )
         suggestions, suggestion_usage = await find_verdict_suggestions(
-            pages, model=translator, source_language=language
+            pages,
+            model=translator,
+            source_language=language,
         )
         element_count = sum(len(page.elements) for page in pages)
         add_true_copy_line(pages)

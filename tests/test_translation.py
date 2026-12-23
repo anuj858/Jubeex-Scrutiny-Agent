@@ -924,6 +924,69 @@ async def test_a_fallback_ocr_cannot_veto_the_layout(
 # Translate layer
 
 
+def test_neighbouring_text_is_not_copied_into_an_element() -> None:
+    element = Element(
+        id="p2e4",
+        kind="paragraph",
+        text="(2013) 14 SCC 527 : [2013] SCR 293",
+        english=(
+            "Appeal allowed. The arrest took place in the early morning at "
+            "the doorstep of the appellant. The High Court noted that no "
+            "recovery memo was prepared. The seized sample must be linked "
+            "with the tested sample. The appellant is not guilty. "
+            "(2013) 14 SCC 527 : [2013] SCR 293"
+        ),
+    )
+    reason = review_element(element)
+    assert reason and "added text" in reason
+
+
+def test_a_section_cue_does_not_lock_a_source_word() -> None:
+    from extraction_review.translation.translate import LockedTerm, keep_locked_terms
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi. NDPS Act ki section 15.",
+                )
+            ],
+        )
+    ]
+    kept = keep_locked_terms(
+        [LockedTerm(source="kaani", english="poppy husk", cue="section 15")],
+        pages,
+        "Meitei",
+    )
+    assert kept == []
+    kept = keep_locked_terms(
+        [
+            LockedTerm(
+                source="kaani",
+                english="opium",
+                cue="kaani kilo 10 purammi",
+            )
+        ],
+        pages,
+        "Meitei",
+    )
+    assert [(term.source, term.english) for term in kept] == [("kaani", "opium")]
+
+
+def test_repeated_english_word_is_flagged() -> None:
+    element = Element(
+        id="p1e1",
+        kind="paragraph",
+        text="Haaijabada, waarep loure",
+        english="Held, held: there was no independent witness.",
+    )
+    reason = review_element(element)
+    assert reason and "held" in reason.casefold()
+
+
 def test_changed_case_number_is_flagged() -> None:
     element = Element(
         id="p1e1",
@@ -1212,6 +1275,296 @@ def test_the_whole_file_keeps_one_source_language() -> None:
     assert "official English judgment" in _VERIFY_PROMPT
     assert correct_indian_names("STATE OF UTTER PRADESH") == "STATE OF UTTAR PRADESH"
     assert correct_indian_names("State of Utter Pradesh") == "State of Uttar Pradesh"
+    assert "same source word keeps one English reading" in LEGAL_ENGLISH_PROMPT
+    assert "A cited provision does not rename" in LEGAL_ENGLISH_PROMPT
+    assert "same source word keeps the same English" in _VERIFY_PROMPT
+
+
+def test_whole_file_lock_is_sent_to_every_translation_batch() -> None:
+    from extraction_review.translation.translate import (
+        LockedTerm,
+        keep_locked_terms,
+        locked_term_problem,
+    )
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="Kilo 10 gi kaani phaagatpa",
+                )
+            ],
+        ),
+    ]
+    kept = keep_locked_terms(
+        [
+            LockedTerm(source="kaani", english="opium"),
+            LockedTerm(source="missing-word", english="opium"),
+        ],
+        pages,
+        "Meitei",
+    )
+    assert [(term.source, term.english) for term in kept] == [("kaani", "opium")]
+    from extraction_review.translation.translate import (
+        _VERIFY_PROMPT,
+        document_source_text,
+        sentence_windows,
+    )
+
+    assert "kaani" not in LEGAL_ENGLISH_PROMPT
+    assert "kaani" not in _VERIFY_PROMPT
+    assert "Read the whole sentence before writing its English" in LEGAL_ENGLISH_PROMPT
+    windows = sentence_windows(pages)
+    prompt = page_user_prompt(
+        pages[1].elements,
+        source_language="Meitei",
+        document_context=document_source_text(pages),
+        locked_terms=kept,
+        windows=windows,
+    )
+    assert "kaani = opium" in prompt
+    assert "waakatlibasina kaani kilo 10 purammi" in prompt
+    assert "Kilo 10 gi kaani phaagatpa" in prompt
+    assert "What this document is and what it says" in prompt
+    assert windows["p2e1"]["paragraph_before"] == "waakatlibasina kaani kilo 10 purammi"
+    assert "paragraph_before" in prompt
+    assert "paragraph_after" in prompt or windows["p2e1"]["paragraph_after"] == ""
+    missed = Element(
+        id="p2e1",
+        kind="paragraph",
+        text="Kilo 10 gi kaani phaagatpa",
+        english="Recovery of 10 kg of poppy husk.",
+    )
+    assert locked_term_problem(missed, kept)
+    settled = Element(
+        id="p2e1",
+        kind="paragraph",
+        text="Kilo 10 gi kaani phaagatpa",
+        english="Recovery of 10 kg of opium.",
+    )
+    assert locked_term_problem(settled, kept) is None
+
+
+def test_translator_reads_a_sentence_split_across_elements() -> None:
+    from extraction_review.translation.translate import sentence_windows
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibadagi phaakhi haairiba potki sharuktugi",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="mashaktu waayel chattharibana waaroishin oina puthoktri.",
+                )
+            ],
+        ),
+    ]
+    windows = sentence_windows(pages)
+    full = (
+        "waakatlibadagi phaakhi haairiba potki sharuktugi "
+        "mashaktu waayel chattharibana waaroishin oina puthoktri."
+    )
+    assert windows["p1e1"]["sentence"] == full
+    assert windows["p2e1"]["sentence"] == full
+    assert windows["p1e1"]["paragraph"] == full
+    assert windows["p2e1"]["paragraph_before"] == (
+        "waakatlibadagi phaakhi haairiba potki sharuktugi"
+    )
+
+
+def test_same_source_word_can_keep_two_senses_in_one_file() -> None:
+    from extraction_review.translation.suggestions import filter_suggestions
+    from extraction_review.translation.translate import (
+        LockedTerm,
+        TermSense,
+        keep_locked_terms,
+        locked_term_note,
+        locked_term_problem,
+    )
+
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi",
+                    english="The appellant carried 10 kg of opium.",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="Mahakna kaani loubukta tharak-i.",
+                    english="He sowed cannabis in the field.",
+                )
+            ],
+        ),
+    ]
+    kept = keep_locked_terms(
+        [
+            LockedTerm(
+                source="kaani",
+                senses=[
+                    TermSense(english="opium", ids=["p1e1"], cue="10 kg seizure"),
+                    TermSense(english="cannabis", ids=["p2e1"], cue="sown in the field"),
+                ],
+            )
+        ],
+        pages,
+        "Meitei",
+    )
+    assert len(kept) == 1
+    assert kept[0].english_for("p1e1") == "opium"
+    assert kept[0].english_for("p2e1") == "cannabis"
+    note = locked_term_note(kept)
+    assert "p1e1 = opium" in note
+    assert "p2e1 = cannabis" in note
+    opium = pages[0].elements[0]
+    cannabis = pages[1].elements[0]
+    assert locked_term_problem(opium, kept) is None
+    assert locked_term_problem(cannabis, kept) is None
+    wrong = Element(
+        id="p2e1",
+        kind="paragraph",
+        text="Mahakna kaani loubukta tharak-i.",
+        english="He sowed opium in the field.",
+    )
+    assert locked_term_problem(wrong, kept)
+    kept_open = filter_suggestions(
+        [
+            {
+                "id": "p2e1",
+                "page": 2,
+                "sentence": "He sowed cannabis in the field.",
+                "source_word": "kaani",
+                "current": "cannabis",
+                "alternatives": ["cannabis", "opium"],
+                "reason": "substance",
+                "legal_effect": "The substance can change the charge.",
+            }
+        ],
+        pages,
+        [
+            LockedTerm(
+                source="kaani",
+                senses=[TermSense(english="opium", ids=["p1e1"])],
+            )
+        ],
+    )
+    assert len(kept_open) == 1
+    assert kept_open[0].id == "p2e1"
+
+
+@pytest.mark.asyncio
+async def test_translate_pages_keeps_one_english_for_a_repeated_source_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from extraction_review.translation.translate import (
+        DocumentBriefOut,
+        LockedTerm,
+        translate_pages,
+    )
+
+    prompts: list[str] = []
+    models: list[str] = []
+
+    async def _call(**kwargs: object):
+        prompts.append(str(kwargs["user_content"]))
+        models.append(getattr(kwargs["response_model"], "__name__", ""))
+        if getattr(kwargs["response_model"], "__name__", "") == "DocumentBriefOut":
+            return (
+                DocumentBriefOut(
+                    document="A criminal appeal about a 10 kg seizure.",
+                    terms=[LockedTerm(source="kaani", english="opium")],
+                ),
+                LlmUsage(model="gemini", calls=1),
+                {},
+            )
+        return (
+            TranslatedPage(
+                elements=[
+                    TranslatedElement(
+                        id="p1e1",
+                        english="The appellant was carrying 10 kg of opium.",
+                        rows=[],
+                    ),
+                    TranslatedElement(
+                        id="p2e1",
+                        english="On recovery of 10 kg of opium.",
+                        rows=[],
+                    ),
+                ]
+            ),
+            LlmUsage(model="gemini", calls=1),
+            {},
+        )
+
+    monkeypatch.setattr(
+        "extraction_review.translation.translate.call_openrouter_structured", _call
+    )
+    pages = [
+        PageModel(
+            page=1,
+            elements=[
+                Element(
+                    id="p1e1",
+                    kind="paragraph",
+                    text="waakatlibasina kaani kilo 10 purammi",
+                )
+            ],
+        ),
+        PageModel(
+            page=2,
+            elements=[
+                Element(
+                    id="p2e1",
+                    kind="paragraph",
+                    text="Kilo 10 gi kaani phaagatpa",
+                )
+            ],
+        ),
+    ]
+    pages, flagged, usage, locked = await translate_pages(
+        pages, model="google/gemini-3.8-flash", source_language="Meitei"
+    )
+    assert flagged == []
+    assert [(term.source, term.english) for term in locked] == [("kaani", "opium")]
+    assert "DocumentBriefOut" in models
+    assert "opium" in (pages[0].elements[0].english or "")
+    assert "opium" in (pages[1].elements[0].english or "")
+    assert any("What this document is and what it says" in prompt for prompt in prompts)
+    assert any("criminal appeal about a 10 kg seizure" in prompt for prompt in prompts)
+    assert usage["calls"] >= 3
 
 
 def test_verdict_filter_keeps_an_ambiguous_substance_and_drops_a_clear_section() -> None:
@@ -1282,6 +1635,30 @@ def test_verdict_filter_keeps_an_ambiguous_substance_and_drops_a_clear_section()
     assert "different substances" in suggestion.legal_effect
     assert not hasattr(suggestion, "longest")
     assert pages[0].elements[0].english == "The appellant carried 10 kg of poppy straw."
+    from extraction_review.translation.suggestions import _SUGGEST_PROMPT
+    from extraction_review.translation.translate import LockedTerm
+
+    assert "the rest of the file settle one reading" in _SUGGEST_PROMPT
+    assert "two different things in this PDF" in _SUGGEST_PROMPT
+    assert "kaani" not in _SUGGEST_PROMPT
+    assert "more than one controlled substance is a plausible reading, suggest that word" not in _SUGGEST_PROMPT
+    dropped = filter_suggestions(
+        [
+            {
+                "id": "p1e3",
+                "page": 1,
+                "sentence": "The appellant carried 10 kg of poppy straw.",
+                "source_word": "kaani",
+                "current": "poppy straw",
+                "alternatives": ["opium", "poppy straw", "cannabis"],
+                "reason": "substance",
+                "legal_effect": "Opium, poppy straw, and cannabis are different substances.",
+            }
+        ],
+        pages,
+        [LockedTerm(source="kaani", english="opium")],
+    )
+    assert dropped == []
 
 
 def test_verdict_filter_keeps_every_outcome_changing_kind() -> None:
@@ -1813,10 +2190,12 @@ def _patch_pipeline(
     async def _translate(pages, *, model: str, source_language=None):
         del source_language
         seen.append(model)
-        return pages, [], {"calls": 1, "cost_usd": None}
+        return pages, [], {"calls": 1, "cost_usd": None}, []
 
-    async def _suggestions(pages, *, model: str, source_language=None):
-        del pages, model, source_language
+    async def _suggestions(
+        pages, *, model: str, source_language=None, locked_terms=None
+    ):
+        del pages, model, source_language, locked_terms
         return [], LlmUsage(model="suggestions")
 
     async def _render(pages):

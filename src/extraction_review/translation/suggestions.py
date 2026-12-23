@@ -20,7 +20,12 @@ from extraction_review.llm import LLMError, LLMFatalError, LlmUsage
 
 from .models import rows_text
 from .page_model import ROW_KINDS, Element, PageModel
-from .translate import call_openrouter_structured, indic_to_western
+from .translate import (
+    LockedTerm,
+    call_openrouter_structured,
+    indic_to_western,
+    locked_term_note,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +118,7 @@ Return a suggestion ONLY when ALL the following conditions are met:
 
 Do not suggest a word merely because it is legally important. Do not invent alternative meanings that are unsupported by the source language or surrounding context. Do not suggest ordinary synonyms that have no material legal difference. Do not flag a clearly translated word merely because another legal term might sound more appropriate. A section number, quantity, date, name, or identifier that clearly matches the source is not an ambiguity. Flag dates, names, quantities, or identifiers only when their source reading is genuinely ambiguous and the difference is legally material. Do not assume that different legal terms are interchangeable. Do not automatically map a regional or colloquial word to a specific statutory substance or legal classification without sufficient context. Do not favour any party. Do not decide which interpretation is legally correct. Preserve the source expression exactly. Do not confuse ambiguity with an OCR or scanning problem. If the source text is unreadable or incomplete, do not invent a reading.
 
-Suggest the word even when the current English is one possible reading, if another legally different reading is also possible. If a source word names a drug, plant, or contraband, and more than one controlled substance is a plausible reading, suggest that word. The current English does not settle the source. Do not stop after a substance word. Return every other legally material ambiguity in the same list.
+Use the complete document. If the surrounding sentences and the rest of the file settle one reading of a source word, do not suggest that word. If the same source word means two different things in this PDF, judge each occurrence from its own sentence. A settled sense in one place does not settle a different sense in another place. A cited provision does not by itself keep open the name of the thing the source already names. Suggest a word only when, after reading the whole file, more than one legally different reading is still plausible. The current English does not settle the source, and an isolated dictionary meaning does not keep a word open when the whole file has already settled it. If the request lists a source word this file has settled, do not suggest that settled occurrence. Do not stop after one kind of word. Return every other legally material ambiguity in the same list.
 
 For each qualifying ambiguity, return:
 - id: the exact element ID
@@ -270,9 +275,28 @@ def _source_word_in_reach(
     return _contains(_page_source(pages, page_number), source_word)
 
 
+def _locked_source_word(
+    source_word: str,
+    locked_terms: list[LockedTerm] | None,
+    element_id: str,
+) -> bool:
+    folded = _fold(source_word)
+    if not folded:
+        return False
+    for term in locked_terms or []:
+        locked = _fold(term.source)
+        if not locked:
+            continue
+        same = folded == locked or f" {locked} " in f" {folded} " or f" {folded} " in f" {locked} "
+        if same and term.covers(element_id):
+            return True
+    return False
+
+
 def filter_suggestions(
     raw: list[SuggestionDraft] | list[dict[str, Any]],
     pages: list[PageModel],
+    locked_terms: list[LockedTerm] | None = None,
 ) -> list[VerdictSuggestion]:
     """Keep only a word whose source reading is open and legally different."""
     by_id = _index(pages)
@@ -302,6 +326,8 @@ def filter_suggestions(
         if not source_word or not _source_word_in_reach(
             source_word, element, pages, page
         ):
+            continue
+        if _locked_source_word(source_word, locked_terms, draft.id):
             continue
         if _source_is_clear(element, current, reason):
             continue
@@ -363,6 +389,7 @@ async def find_verdict_suggestions(
     *,
     model: str,
     source_language: str | None = None,
+    locked_terms: list[LockedTerm] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[VerdictSuggestion], LlmUsage]:
     """One call: return every legally material ambiguity in the file."""
@@ -376,14 +403,23 @@ async def find_verdict_suggestions(
         if source_language
         else ""
     )
+    settled = ""
+    if locked_terms:
+        note = locked_term_note(locked_terms)
+        if note:
+            settled = note + "\nDo not suggest a settled occurrence. If one occurrence of the same source word is still open, suggest that occurrence.\n"
     try:
         out, call_usage, _payload_raw = await call_openrouter_structured(
             model=model,
             system_prompt=_SUGGEST_PROMPT,
             user_content=(
                 language
+                + settled
                 + "Read the complete file. Return every legally material "
-                "ambiguity, including a substance word and every other open word. "
+                "ambiguity that the whole file still leaves open. "
+                "Do not suggest a settled occurrence. "
+                "If the same source word has another sense that is still open, "
+                "suggest that occurrence. "
                 "Do not stop after the first one. "
                 "An empty list is correct when no source expression is open.\n"
                 + json.dumps({"elements": payload}, ensure_ascii=False)
@@ -399,4 +435,4 @@ async def find_verdict_suggestions(
         return [], usage
     usage = usage.plus(call_usage)
     drafts = drafts_from_output(out)  # type: ignore[arg-type]
-    return filter_suggestions(drafts, pages), usage
+    return filter_suggestions(drafts, pages, locked_terms), usage
