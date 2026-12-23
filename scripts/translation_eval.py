@@ -125,6 +125,7 @@ async def run_case(name: str, case: dict, tier: str) -> dict:
             download_url=url,
             organization_id="evaluation_org",
             translation_id=name,
+            user_id="evaluation_user",
         )
     )
     async for event in handler.stream_events():

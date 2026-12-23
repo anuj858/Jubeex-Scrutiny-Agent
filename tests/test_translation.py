@@ -250,6 +250,7 @@ def test_translation_defaults_a_missing_tier_to_high(
         "download_url": "https://example.com/petition.pdf",
         "organization_id": "org-1",
         "translation_id": "tr-1",
+        "user_id": "user-1",
     }
     for payload in (
         base,
@@ -271,6 +272,7 @@ def test_translation_accepts_high_and_low(client: TestClient) -> None:
                 "download_url": "https://example.com/petition.pdf",
                 "organization_id": "org-1",
                 "translation_id": "tr-1",
+                "user_id": "user-1",
             },
         )
         assert response.status_code == 202
@@ -288,6 +290,7 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
             "file_url": "https://example.com/scan.pdf",
             "organization_id": "org-1",
             "translation_id": "tr-1",
+            "user_id": "user-1",
         },
     )
     assert response.status_code == 202
@@ -301,40 +304,65 @@ def test_translation_accepts_file_url(client: TestClient) -> None:
             "download_url": "https://example.com/a.pdf",
             "organization_id": "org-1",
             "translation_id": "tr-1",
+            "user_id": "user-1",
         },
         {
             "model_tier": "high",
             "organization_id": "org-1",
             "translation_id": "tr-1",
+            "user_id": "user-1",
         },
         {"download_url": "https://example.com/a.pdf"},
         {
             "download_url": "https://example.com/a.pdf",
             "organization_id": "org-1",
+            "user_id": "user-1",
         },
         {
             "download_url": "https://example.com/a.pdf",
+            "translation_id": "tr-1",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
             "translation_id": "tr-1",
         },
         {
             "download_url": "https://example.com/a.pdf",
             "organization_id": "  ",
             "translation_id": "tr-1",
+            "user_id": "user-1",
         },
         {
             "download_url": "https://example.com/a.pdf",
             "organization_id": "org-1",
             "translation_id": "  ",
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": "  ",
         },
         {
             "download_url": "https://example.com/a.pdf",
             "organization_id": None,
             "translation_id": "tr-1",
+            "user_id": "user-1",
         },
         {
             "download_url": "https://example.com/a.pdf",
             "organization_id": "org-1",
             "translation_id": None,
+            "user_id": "user-1",
+        },
+        {
+            "download_url": "https://example.com/a.pdf",
+            "organization_id": "org-1",
+            "translation_id": "tr-1",
+            "user_id": None,
         },
     ],
 )
@@ -349,6 +377,7 @@ def test_translation_event_requires_both_ids() -> None:
             model_tier="high",
             download_url="https://example.com/petition.pdf",
             organization_id="org-1",
+            user_id="user-1",
         )
         raise AssertionError("missing translation_id must fail")
     except Exception as exc:
@@ -358,10 +387,21 @@ def test_translation_event_requires_both_ids() -> None:
             model_tier="high",
             download_url="https://example.com/petition.pdf",
             translation_id="tr-1",
+            user_id="user-1",
         )
         raise AssertionError("missing organization_id must fail")
     except Exception as exc:
         assert "organization_id" in str(exc)
+    try:
+        TranslationEvent(
+            model_tier="high",
+            download_url="https://example.com/petition.pdf",
+            organization_id="org-1",
+            translation_id="tr-1",
+        )
+        raise AssertionError("missing user_id must fail")
+    except Exception as exc:
+        assert "user_id" in str(exc)
 
 
 def test_translation_uses_the_ingestion_queue() -> None:
@@ -2292,6 +2332,7 @@ async def test_typed_low_selects_deepseek(
             download_url="https://example.com/petition.pdf",
             organization_id="org-1",
             translation_id="tr-1",
+            user_id="user-1",
         )
     )
     assert seen == ["read:low", DEEPSEEK_TRANSLATOR]
@@ -2335,6 +2376,7 @@ async def test_scan_high_writes_the_rendered_pdf_without_review(
             download_url="https://example.com/scan.pdf",
             organization_id="org-1",
             translation_id="tr-1",
+            user_id="user-1",
         )
     )
     assert seen == [
@@ -2361,6 +2403,7 @@ async def test_worker_accepts_translation_kind() -> None:
             "download_url": "https://example.com/petition.pdf",
             "organization_id": "org-1",
             "translation_id": "tr-1",
+            "user_id": "user-1",
         },
     }
     job = MagicMock()

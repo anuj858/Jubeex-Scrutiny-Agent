@@ -64,9 +64,6 @@ _workspace_id: ContextVar[str | None] = ContextVar(
     "artifact_workspace_id", default=None
 )
 _artifact_version: ContextVar[int | None] = ContextVar("artifact_version", default=None)
-_translation_stamp: ContextVar[str | None] = ContextVar(
-    "artifact_translation_stamp", default=None
-)
 _ARTIFACTS_BY_JOB: dict[str, dict[str, dict[str, str]]] = {}
 _UNSET: Any = object()
 FALLBACK_ORGANIZATION_ID = "llamacloud"
@@ -176,39 +173,31 @@ def _is_translation_step(step: str, translation_id: str | None = None) -> bool:
     return bool(_clean_id(translation_id)) or (step or "").startswith("translation_")
 
 
-def begin_translation_stamp() -> str:
-    """Start a new UTC stamp so a repeat translation_id writes a new folder."""
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    _translation_stamp.set(stamp)
-    return stamp
-
-
-def translation_stamp() -> str:
-    current = _clean_id(_translation_stamp.get())
-    if current:
-        return current
-    return begin_translation_stamp()
+def translation_pdf_stamp() -> str:
+    """UTC stamp placed in front of english.pdf so a repeat write keeps the old file."""
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
 
 
 def translation_artifact_key(
     organization_id: str,
+    user_id: str,
     translation_id: str,
     filename: str,
-    *,
-    stamp: str | None = None,
 ) -> str:
-    """org/{organization_id}/translation/{translation_id}/{timestamp}/{filename}."""
+    """org/{organization_id}/translation/{user_id}/{translation_id}/{filename}."""
     org = _clean_id(organization_id)
+    user = _clean_id(user_id)
     tid = _clean_id(translation_id)
-    if not org or not tid:
-        raise ValueError("organization_id and translation_id are required")
+    if not org or not user or not tid:
+        raise ValueError(
+            "organization_id, user_id and translation_id are required"
+        )
     name = (filename or "").strip().lstrip("/")
     if not name:
         raise ValueError("filename is required")
-    when = _clean_id(stamp) or translation_stamp()
     return (
         f"org/{_safe_segment(org, org)}/translation/"
-        f"{_safe_segment(tid, tid)}/{_safe_segment(when, when)}/{name}"
+        f"{_safe_segment(user, user)}/{_safe_segment(tid, tid)}/{name}"
     )
 
 
@@ -318,6 +307,7 @@ def upload_step_json(
     organization_id: str | None = None,
     workspace_id: str | None = None,
     translation_id: str | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
     version: Any = _UNSET,
 ) -> dict[str, str] | None:
@@ -334,6 +324,7 @@ def upload_step_json(
         or _id_from_payload(payload, "workspace_id")
     )
     translation = _clean_id(translation_id)
+    user = _clean_id(user_id) or _id_from_payload(payload, "user_id")
     job = _clean_id(job_id) or _job_id.get()
     object_id = (
         _id_from_payload(payload, "primary_document_id")
@@ -351,14 +342,14 @@ def upload_step_json(
         )
         return None
     if _is_translation_step(step, translation):
-        if not org or not translation:
+        if not org or not user or not translation:
             logger.warning(
-                "Skipping %s artifact upload: organization_id and translation_id are required",
+                "Skipping %s artifact upload: organization_id, user_id and translation_id are required",
                 step,
             )
             return None
         filename = f"{step}.json"
-        key = translation_artifact_key(org, translation, filename)
+        key = translation_artifact_key(org, user, translation, filename)
     else:
         if not org:
             org = FALLBACK_ORGANIZATION_ID
@@ -484,6 +475,7 @@ def upload_step_bytes(
     organization_id: str | None = None,
     workspace_id: str | None = None,
     translation_id: str | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
 ) -> dict[str, str] | None:
     """Upload binary bytes next to upload_step_json, using the same key layout."""
@@ -491,6 +483,7 @@ def upload_step_bytes(
     org = _clean_id(organization_id) or _organization_id.get()
     workspace = _clean_id(workspace_id) or _workspace_id.get()
     translation = _clean_id(translation_id)
+    user = _clean_id(user_id)
     job = _clean_id(job_id) or _job_id.get()
     if not bucket:
         logger.warning(
@@ -499,14 +492,18 @@ def upload_step_bytes(
         )
         return None
     if _is_translation_step(step, translation):
-        if not org or not translation:
+        if not org or not user or not translation:
             logger.warning(
-                "Skipping %s artifact upload: organization_id and translation_id are required",
+                "Skipping %s artifact upload: organization_id, user_id and translation_id are required",
                 step,
             )
             return None
-        filename = "translated.pdf" if suffix == ".pdf" else f"{step}{suffix}"
-        key = translation_artifact_key(org, translation, filename)
+        filename = (
+            f"{translation_pdf_stamp()}_english.pdf"
+            if suffix == ".pdf"
+            else f"{step}{suffix}"
+        )
+        key = translation_artifact_key(org, user, translation, filename)
     else:
         org = org or FALLBACK_ORGANIZATION_ID
         workspace = workspace or FALLBACK_WORKSPACE_ID

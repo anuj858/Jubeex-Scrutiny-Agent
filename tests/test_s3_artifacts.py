@@ -15,38 +15,31 @@ from extraction_review.s3_artifacts import (
     upload_step_json,
 )
 
-STAMP = "20261223T172845123456Z"
+STAMP = "20261223T180200123456Z"
 
 
-def test_translation_pdf_uses_organization_and_translation_id() -> None:
+def test_translation_pdf_uses_organization_user_and_translation_id() -> None:
     assert translation_artifact_key(
-        "org-1", "tr-9", "translated.pdf", stamp=STAMP
-    ) == ("org/org-1/translation/tr-9/20261223T172845123456Z/translated.pdf")
+        "org-1", "user-1", "tr-9", f"{STAMP}_english.pdf"
+    ) == f"org/org-1/translation/user-1/tr-9/{STAMP}_english.pdf"
 
 
-def test_translation_repeat_id_gets_a_new_timestamp_folder() -> None:
-    first = translation_artifact_key(
-        "org-1", "tr-9", "translated.pdf", stamp="20261223T172845123456Z"
-    )
-    second = translation_artifact_key(
-        "org-1", "tr-9", "translated.pdf", stamp="20261223T172846123456Z"
-    )
-    assert first != second
-    assert first.endswith("/translated.pdf")
-    assert second.endswith("/translated.pdf")
-
-
-def test_translation_artifact_key_requires_both_ids() -> None:
+def test_translation_artifact_key_requires_all_ids() -> None:
     try:
-        translation_artifact_key("", "tr-9", "translated.pdf")
+        translation_artifact_key("", "user-1", "tr-9", "english.pdf")
         raise AssertionError("missing organization_id must fail")
     except ValueError as exc:
-        assert "organization_id and translation_id are required" in str(exc)
+        assert "organization_id, user_id and translation_id are required" in str(exc)
     try:
-        translation_artifact_key("org-1", "  ", "translated.pdf")
+        translation_artifact_key("org-1", "  ", "tr-9", "english.pdf")
+        raise AssertionError("missing user_id must fail")
+    except ValueError as exc:
+        assert "organization_id, user_id and translation_id are required" in str(exc)
+    try:
+        translation_artifact_key("org-1", "user-1", "  ", "english.pdf")
         raise AssertionError("missing translation_id must fail")
     except ValueError as exc:
-        assert "organization_id and translation_id are required" in str(exc)
+        assert "organization_id, user_id and translation_id are required" in str(exc)
 
 
 def test_translation_upload_requires_both_ids(monkeypatch) -> None:
@@ -61,6 +54,7 @@ def test_translation_upload_requires_both_ids(monkeypatch) -> None:
             "translation_blocks",
             {"ok": True},
             organization_id="org-1",
+            user_id="user-1",
         )
         is None
     )
@@ -70,6 +64,7 @@ def test_translation_upload_requires_both_ids(monkeypatch) -> None:
             b"%PDF",
             content_type="application/pdf",
             suffix=".pdf",
+            organization_id="org-1",
             translation_id="tr-1",
         )
         is None
@@ -84,7 +79,7 @@ def test_translation_pdf_upload_uses_required_ids(monkeypatch) -> None:
             calls["put"] = kwargs
 
         def generate_presigned_url(self, method, Params, ExpiresIn):
-            return "https://s3.example/translated.pdf"
+            return "https://s3.example/english.pdf"
 
     monkeypatch.setenv("AWS_S3_BUCKET", "jubeex-893338224943-ap-south-1-an")
     monkeypatch.setattr(
@@ -93,7 +88,7 @@ def test_translation_pdf_upload_uses_required_ids(monkeypatch) -> None:
     )
     set_job_context("job-tr", "org-1", None)
     monkeypatch.setattr(
-        "extraction_review.s3_artifacts.translation_stamp",
+        "extraction_review.s3_artifacts.translation_pdf_stamp",
         lambda: STAMP,
     )
     record = upload_step_bytes(
@@ -102,11 +97,12 @@ def test_translation_pdf_upload_uses_required_ids(monkeypatch) -> None:
         content_type="application/pdf",
         suffix=".pdf",
         organization_id="org-1",
+        user_id="user-1",
         translation_id="tr-9",
     )
     assert record is not None
     assert record["key"] == (
-        "org/org-1/translation/tr-9/20261223T172845123456Z/translated.pdf"
+        f"org/org-1/translation/user-1/tr-9/{STAMP}_english.pdf"
     )
     assert calls["put"]["Key"] == record["key"]
 

@@ -31,11 +31,7 @@ from workflows.events import Event, StartEvent, StopEvent
 
 from extraction_review.llm import LlmUsage
 from extraction_review.remote_download import download_remote_pdf
-from extraction_review.s3_artifacts import (
-    begin_translation_stamp,
-    upload_step_bytes,
-    upload_step_json,
-)
+from extraction_review.s3_artifacts import upload_step_bytes, upload_step_json
 
 from .blocks import open_pdf
 from .handwriting import Fill, fills_note, page_fills, unagreed
@@ -81,16 +77,16 @@ class TranslationEvent(StartEvent):
     download_url: str
     organization_id: str = Field(min_length=1)
     translation_id: str = Field(min_length=1)
-    user_id: str | None = None
+    user_id: str = Field(min_length=1)
 
-    @field_validator("organization_id", "translation_id", mode="before")
+    @field_validator("organization_id", "translation_id", "user_id", mode="before")
     @classmethod
     def _required_id(cls, value: object) -> str:
         if isinstance(value, str):
             text = value.strip()
             if text:
                 return text
-        raise ValueError("organization_id and translation_id are required")
+        raise ValueError("organization_id, translation_id and user_id are required")
 
     @model_validator(mode="after")
     def _require_ids(self) -> TranslationEvent:
@@ -98,6 +94,8 @@ class TranslationEvent(StartEvent):
             raise ValueError("organization_id is required")
         if not self.translation_id:
             raise ValueError("translation_id is required")
+        if not self.user_id:
+            raise ValueError("user_id is required")
         return self
 
 
@@ -203,7 +201,6 @@ class TranslationWorkflow(Workflow):
         event: TranslationEvent,
         ctx: Context,
     ) -> TranslationResult:
-        begin_translation_stamp()
         ctx.write_event_to_stream(Status(message=READ_MESSAGE))
         pdf = await download_remote_pdf(
             event.download_url,
@@ -301,6 +298,7 @@ class TranslationWorkflow(Workflow):
             },
             organization_id=event.organization_id,
             translation_id=event.translation_id,
+            user_id=event.user_id,
         )
         upload_step_json(
             "translation_review",
@@ -326,6 +324,7 @@ class TranslationWorkflow(Workflow):
             },
             organization_id=event.organization_id,
             translation_id=event.translation_id,
+            user_id=event.user_id,
         )
         uploaded_pdf = upload_step_bytes(
             "translation_pdf",
@@ -335,6 +334,7 @@ class TranslationWorkflow(Workflow):
             filename_stem=digest,
             organization_id=event.organization_id,
             translation_id=event.translation_id,
+            user_id=event.user_id,
         )
         return TranslationResult(
             model_tier=event.model_tier,

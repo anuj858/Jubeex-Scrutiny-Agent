@@ -95,10 +95,11 @@ class TranslationIn(BaseModel):
         json_schema_extra={
             "examples": [
                 {
+                    "model_tier": "high",
                     "download_url": "https://example.com/petition.pdf",
                     "organization_id": "your-organization-id",
                     "translation_id": "your-translation-id",
-                    "model_tier": "high",
+                    "user_id": "your-user-profile-id",
                 }
             ]
         },
@@ -110,7 +111,7 @@ class TranslationIn(BaseModel):
     callback_url: str | None = None
     organization_id: str = Field(min_length=1)
     translation_id: str = Field(min_length=1)
-    user_id: str | None = None
+    user_id: str = Field(min_length=1)
 
     @field_validator("model_tier", mode="before")
     @classmethod
@@ -151,6 +152,8 @@ class TranslationIn(BaseModel):
             raise ValueError("organization_id is required")
         if not self.translation_id:
             raise ValueError("translation_id is required")
+        if not self.user_id:
+            raise ValueError("user_id is required")
         return self
 
     def resolved_pdf_url(self) -> str:
