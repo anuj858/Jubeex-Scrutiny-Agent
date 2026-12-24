@@ -964,6 +964,25 @@ def test_layout_output_becomes_elements_and_pads_rows() -> None:
     assert page.skipped == ["round seal"]
 
 
+def test_fidelity_accepts_an_identifier_the_ocr_split() -> None:
+    source = _source("L-Xing No. B-48 | A on Bathinda")
+    page = PageModel(
+        page=1,
+        elements=[Element(kind="paragraph", text="L-Xing No. B-48/A on Bathinda")],
+    )
+    assert fidelity_problems(page, source) == []
+
+
+def test_fidelity_accepts_a_number_from_the_handwriting() -> None:
+    source = _source("No: 99 Date: 17/4/09")
+    page = PageModel(
+        page=1,
+        elements=[Element(kind="paragraph", text="No: 98 Date: 17/4/08")],
+    )
+    assert fidelity_problems(page, source) == ["08", "98"]
+    assert fidelity_problems(page, source, 'after "No:": 98\nafter "Date:": 17/4/08') == []
+
+
 def test_fidelity_rejects_an_invented_number() -> None:
     source = _source("दिनांक ०५/१०/२०२३", "मो.नं. 9763558219")
     good = PageModel(
@@ -1000,6 +1019,29 @@ async def test_layout_retries_once_then_uses_reading_order(
     assert problems == ["999"]
     assert page.layout_source == "ocr"
     assert page.elements[0].text == "Case No. 123"
+
+
+@pytest.mark.asyncio
+async def test_layout_keeps_the_page_when_only_the_page_number_is_wrong(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _call(**_kwargs: object):
+        return (
+            _layout_out(
+                {"kind": "paragraph", "text": "Please treat it as urgent."},
+                {"kind": "page_number", "text": "89"},
+            ),
+            LlmUsage(model="gemini"),
+            {},
+        )
+
+    monkeypatch.setattr(
+        "extraction_review.translation.layout.call_openrouter_structured", _call
+    )
+    page, _usage, problems = await layout_page(_source("Please treat it as urgent.", "174"), b"jpeg")
+    assert problems == []
+    assert page.layout_source == "layout"
+    assert [element.text for element in page.elements] == ["Please treat it as urgent."]
 
 
 @pytest.mark.asyncio
