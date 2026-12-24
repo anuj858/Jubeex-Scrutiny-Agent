@@ -89,6 +89,23 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
         + [element.detail for element in response.elements]
     )
     wording = check_requirement(defect).casefold()
+    if "questions of law" in wording:
+        reasons.append(
+            "Read the complete questions-of-law section through every continuation "
+            "page up to the next numbered section. A generic first question does not "
+            "prove that later questions are absent or generic. Quote the actual "
+            "question and identify the missing legal issue; do not judge the whole "
+            "section from its first item."
+        )
+    if re.search(r"\b(?:relief|award|compensation)\b", wording):
+        reasons.append(
+            "Establish which relief is actually sought and what the operative order "
+            "actually decided. An order admitting an appeal or granting conditional "
+            "stay is not itself a fresh compensation award. Alternative reliefs "
+            "such as enhancement, reduction and insurer exoneration must not all "
+            "be treated as cumulative mandatory prayers. If the catalogue scope "
+            "does not resolve applicability, identify that uncertainty."
+        )
     if re.search(
         r"did not pair.+same annexure|unavailable for comparison",
         details,

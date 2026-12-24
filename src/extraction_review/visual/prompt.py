@@ -32,7 +32,11 @@ Important boundaries:
 - Return one JSON object with `elements` and `page_quality`. `page_quality` must
   contain `readable` (boolean), `issue` (short text; empty when readable), and
   `confidence` (0..1). Treat the page as unreadable only when blur, clipping,
-  resolution, handwriting, or corruption prevents reliable inspection. Return
+  resolution, handwriting, opaque masking, whiteout, redaction, or corruption
+  prevents reliable inspection of material text. A page with a masked paragraph
+  is not fully readable even when its remaining text is sharp. Describe the
+  affected region in issue. Never treat covered content as an empty field or
+  prove a missing paragraph number from an opaque region. Return
   JSON and nothing else.
 - For EVERY complete document page, include page_quality.pagination with state
   (present, absent, unreadable, uncertain), number (literal visible string or null),

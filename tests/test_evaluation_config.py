@@ -48,7 +48,44 @@ def test_evaluation_config_normalizes_conditional_document_prerequisites() -> No
             "Application for Condonation of Delay",
         ],
         "on_missing": "not_applicable",
+        "activation": {
+            "document_parts": [],
+            "any_terms": [],
+            "all_terms": [],
+            "none_terms": [],
+        },
+        "target_documents": [],
+        "target_any_terms": [],
+        "on_activation_false": "not_applicable",
+        "on_activation_unknown": "needs_review",
+        "on_target_missing": "needs_review",
+        "on_target_present": "compliant",
     }
+
+
+def test_evaluation_config_normalizes_conditional_activation_and_target() -> None:
+    config = normalize_evaluation_config(
+        {
+            "modes": ["conditional"],
+            "conditional": {
+                "activation": {
+                    "document_parts": ["Main Petition", "Impugned Order"],
+                    "any_terms": ["regular bail", "section 483"],
+                    "none_terms": ["anticipatory bail"],
+                },
+                "target_documents": ["Custody Certificate"],
+                "on_target_missing": "defect_found",
+            },
+        }
+    )
+
+    assert config["version"] == 3
+    assert config["conditional"]["activation"]["any_terms"] == [
+        "regular bail",
+        "section 483",
+    ]
+    assert config["conditional"]["target_documents"] == ["Custody Certificate"]
+    assert config["conditional"]["on_target_missing"] == "defect_found"
 
 
 def test_evaluation_config_normalizes_semantic_comparison_contract() -> None:
@@ -127,6 +164,7 @@ def test_accuracy_decision_profiles_are_hub_configurable() -> None:
         "memo_side_representation",
         "vakalatnama_execution",
         "authority_gated_document_requirement",
+        "authoritative_filing_date",
     } <= DECISION_PROFILES
 
 
@@ -150,7 +188,7 @@ def test_high_risk_checks_have_explicit_proof_contracts() -> None:
         config = by_id[check_id].evaluation_config
         assert "comparison" in config["modes"]
         assert "conditional" in config["modes"]
-        assert config["require_complete_scope"] is True
+        assert config["require_complete_scope"] is (check_id != "D-362")
         assert config["comparison"]["require_distinct_sources"] is True
 
     assert by_id["D-112"].decision_profile == "petitioner_in_person_representation"

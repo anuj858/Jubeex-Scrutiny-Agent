@@ -139,9 +139,7 @@ def core_extraction_input_hash(
             {
                 "slot_id": str(getattr(part, "slot_id", "") or ""),
                 "content_identity": str(
-                    getattr(part, "file_hash", "")
-                    or getattr(part, "file_id", "")
-                    or ""
+                    getattr(part, "file_hash", "") or getattr(part, "file_id", "") or ""
                 ),
                 "page_span": getattr(part, "page_span", None) or [],
             }
@@ -1962,8 +1960,7 @@ def _refine_boundary_proposals_with_classified_openings(
         if family_split_name(category) == ANNEXURE_FAMILY:
             mark = annexure_ref_in_heading(text)
             return bool(
-                mark
-                and (category == ANNEXURE_FAMILY or mark.label == category)
+                mark and (category == ANNEXURE_FAMILY or mark.label == category)
             )
         anchor = _outer_anchor_label(text)
         return bool(
@@ -2020,9 +2017,7 @@ def _refine_boundary_proposals_with_classified_openings(
             else:
                 merged.append((start, end, category))
         covered = [
-            page
-            for start, end, _category in merged
-            for page in range(start, end + 1)
+            page for start, end, _category in merged for page in range(start, end + 1)
         ]
         complete_coverage = covered == pages
         accepted_starts: dict[int, tuple[str, str]] = {}
@@ -2481,7 +2476,9 @@ def _document_first_page_ownership(
             if dominant_category and dominant_coverage / len(pages) >= 0.8:
                 category = dominant_category
                 confidence = 0.85
-                type_evidence.append("long_cover_span_rejected_by_dominant_classification")
+                type_evidence.append(
+                    "long_cover_span_rejected_by_dominant_classification"
+                )
                 review_reasons.append("cover_page_cannot_own_long_conflicting_range")
             else:
                 category = "Undefined"
@@ -2494,9 +2491,7 @@ def _document_first_page_ownership(
         # failure modes below. Keep this deliberately contextual so an Index or
         # LOD reproduced inside an established Annexure remains nested.
         opening_anchor = _outer_anchor_label((page_texts or {}).get(pages[0], ""))
-        opening_annexure = annexure_ref_in_heading(
-            (page_texts or {}).get(pages[0], "")
-        )
+        opening_annexure = annexure_ref_in_heading((page_texts or {}).get(pages[0], ""))
         previous = segments[-1] if segments else None
         previous_category = str((previous or {}).get("category") or "")
         follows_previous = bool(previous and int(previous["end_page"]) + 1 == pages[0])
@@ -2987,9 +2982,7 @@ async def _load_reused_split_parse(
     if not _page_coverage_matches(page_texts, page_count):
         page_texts = _extract_page_markdown(parse_result)
     if not _page_coverage_matches(page_texts, page_count):
-        logger.info(
-            "Saved parse %s does not cover %s source pages", job_id, page_count
-        )
+        logger.info("Saved parse %s does not cover %s source pages", job_id, page_count)
         return None
     usage = await collect_parse_usage(
         client, job_id, payload=parse_result, pages=page_count
@@ -3655,9 +3648,7 @@ async def _run_split_from_file_event(
         prior_core_extraction_hash = (
             str(meta.get("core_extraction_input_hash") or "").strip() or None
         )
-        prior_core_extraction_complete = bool(
-            meta.get("core_extraction_complete")
-        )
+        prior_core_extraction_complete = bool(meta.get("core_extraction_complete"))
         split_files = meta.get("split_files")
         if isinstance(split_files, dict):
             prior_file_ids = {
@@ -3771,10 +3762,9 @@ async def _run_split_from_file_event(
             hash_matches = bool(
                 current_hash and prior_hash and current_hash == prior_hash
             )
-            # edited false reuses every saved document. edited true reparses
-            # only a document whose file hash differs from the stored hash.
-            # A repeated slot is never that one saved document.
-            if not repeated and (not edited or hash_matches):
+            # A caller's edited flag is not content identity. Reuse requires
+            # matching hashes even when the caller says the filing is unchanged.
+            if not repeated and hash_matches:
                 reusable_slots.add(slot)
             file_id = file_id_for_uploaded_part(
                 repeated=repeated,
@@ -3883,9 +3873,7 @@ async def _run_split_from_file_event(
         )
         if slot_is_extract_source(probe, catalog):
             extraction_parts.append(part)
-    extraction_input_hash = core_extraction_input_hash(
-        filing_type, extraction_parts
-    )
+    extraction_input_hash = core_extraction_input_hash(filing_type, extraction_parts)
     extraction_current = bool(
         index_only
         and not edited
@@ -3919,9 +3907,7 @@ async def _run_split_from_file_event(
     elif index_only:
         parse_scope = "reuse_only"
     reusable_source_parts = [
-        (part.slot_id, part.page_span)
-        for part in split_parts
-        if part.page_span
+        (part.slot_id, part.page_span) for part in split_parts if part.page_span
     ]
     if source_book and reusable_source_parts:
         (
@@ -3936,18 +3922,24 @@ async def _run_split_from_file_event(
             edited=edited,
             reusable_slots=reusable_slots,
         )
-        reuse_pages.update({
-            slot: {str(page): text for page, text in pages.items()}
-            for slot, pages in sliced_pages.items()
-        })
-        reuse_layouts.update({
-            slot: {str(page): payload for page, payload in layout.items()}
-            for slot, layout in sliced_layouts.items()
-        })
-        reuse_structured.update({
-            slot: {str(page): payload for page, payload in pages.items()}
-            for slot, pages in sliced_structured.items()
-        })
+        reuse_pages.update(
+            {
+                slot: {str(page): text for page, text in pages.items()}
+                for slot, pages in sliced_pages.items()
+            }
+        )
+        reuse_layouts.update(
+            {
+                slot: {str(page): payload for page, payload in layout.items()}
+                for slot, layout in sliced_layouts.items()
+            }
+        )
+        reuse_structured.update(
+            {
+                slot: {str(page): payload for page, payload in pages.items()}
+                for slot, pages in sliced_structured.items()
+            }
+        )
         reuse_jobs.update(sliced_jobs)
         parsed_slots = list(dict.fromkeys([*parsed_slots, *sliced_slots]))
         logger.info(

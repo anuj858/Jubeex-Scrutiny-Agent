@@ -261,9 +261,11 @@ _COMBINED_PART_ALIASES: dict[str, tuple[str, ...]] = {
     "synopsis & list of dates & events": ("Synopsis", "List of Dates & Events"),
     "synopsis, list of dates & events": ("Synopsis", "List of Dates & Events"),
     "synopsis + list of dates & events": ("Synopsis", "List of Dates & Events"),
+    "synopsis / list of dates & events": ("Synopsis", "List of Dates & Events"),
     "memo of appearance & vakalatnama": ("Memo of Appearance", "Vakalatnama"),
     "memo of appearance, vakalatnama": ("Memo of Appearance", "Vakalatnama"),
     "memo of appearance + vakalatnama": ("Memo of Appearance", "Vakalatnama"),
+    "memo of appearance / vakalatnama": ("Memo of Appearance", "Vakalatnama"),
 }
 
 
@@ -298,6 +300,48 @@ def parts_on_page(value: Any) -> list[str]:
 def format_document_parts(value: Any) -> str:
     names = parts_on_page(value)
     return " / ".join(names)
+
+
+def reconcile_document_ownership(
+    layout: dict[int, dict[str, Any]] | None,
+) -> dict[int, dict[str, Any]] | None:
+    """Add content-proven routing labels without mutating the stored manifest.
+
+    A heading is affirmative presence evidence; a reference in an Index,
+    application prayer or annexed lower-court record is not. This only repairs
+    routing. It does not certify execution, completeness or legal compliance.
+    """
+    if not layout:
+        return layout
+    result = dict(layout)
+    for number, page in layout.items():
+        if not isinstance(page, dict):
+            continue
+        names = parts_on_page(page.get("document_part"))
+        if any(name == "Index" or name.startswith("Annexure") for name in names):
+            continue
+        raw = str(page.get("text") or page.get("markdown") or "")
+        text = re.sub(r"<[^>]+>|[#*_]", "", raw)
+        patterns = {
+            "Synopsis": r"(?im)^\s*SYNOPSIS\s*(?:AND\s+LIST\s+OF\s+DATES(?:\s+AND\s+EVENTS)?)?\s*$",
+            "List of Dates & Events": r"(?im)^\s*(?:SYNOPSIS\s+AND\s+)?LIST\s+OF\s+DATES(?:\s*(?:&|AND)\s*EVENTS)?\s*$",
+            "Vakalatnama": r"(?im)^\s*VAKALAT\s*NAMA\s*$",
+            "Memo of Appearance": r"(?im)^\s*MEMO\s+OF\s+APPEARANCE\s*$",
+            "Application": r"(?im)^\s*APPLICATION\s+(?:FOR|SEEKING)\s+EXEMPTION\b",
+        }
+        additions = [
+            name for name, pattern in patterns.items() if re.search(pattern, text)
+        ]
+        if re.search(r"(?im)^\s*CERTIFICATE\s*$", text) and re.search(
+            r"\bCertified\s+that\b", text, re.IGNORECASE
+        ):
+            additions.append("AOR's Certificate")
+        if additions:
+            result[number] = {
+                **page,
+                "document_part": list(dict.fromkeys([*names, *additions])),
+            }
+    return result
 
 
 def _contiguous_groups(pages: list[int]) -> list[tuple[int, int]]:
@@ -878,9 +922,7 @@ def _annexure_mark_from_title_or_stamp(
         # they are frequently internal folios on witness continuations.
         has_series = bool(groups.get("num") and groups.get("series"))
         prefix = lines[0][: first_line_match.start()]
-        prefix = re.sub(
-            r"(?i)\bicon\s*:\s*[^|]{0,80}(?=\||$)", "", prefix
-        )
+        prefix = re.sub(r"(?i)\bicon\s*:\s*[^|]{0,80}(?=\||$)", "", prefix)
         prefix = re.sub(r"[\d\s|:;,.~_\-–—/\\()[\]{}]+", "", prefix)
         remainder = lines[0][first_line_match.end() :].strip(" .;:-~_|")
         if (
@@ -2096,13 +2138,22 @@ def _normalize_part_list(names: list[str] | None) -> list[str]:
 
 def catalogue_inspect_parts(defect: Defect) -> list[str]:
     """Configured inspection targets plus sources of required comparison operands."""
-    comparison = (getattr(defect, "evaluation_config", None) or {}).get("comparison") or {}
+    comparison = (getattr(defect, "evaluation_config", None) or {}).get(
+        "comparison"
+    ) or {}
     operands = comparison.get("operands") or []
-    return _normalize_part_list([
-        *(getattr(defect, "inspect_parts", None) or []),
-        *(str(item["source_document"]) for item in operands
-          if isinstance(item, dict) and item.get("source_document") and item.get("required", True)),
-    ])
+    return _normalize_part_list(
+        [
+            *(getattr(defect, "inspect_parts", None) or []),
+            *(
+                str(item["source_document"])
+                for item in operands
+                if isinstance(item, dict)
+                and item.get("source_document")
+                and item.get("required", True)
+            ),
+        ]
+    )
 
 
 def catalogue_context_parts(defect: Defect) -> list[str]:
@@ -2111,7 +2162,9 @@ def catalogue_context_parts(defect: Defect) -> list[str]:
     profile = getattr(defect, "decision_profile", None)
     if profile == "volume_cover_requirement":
         parts = _normalize_part_list([*parts, "Index", "Cover Page"])
-    if re.search(r"\bpower[- ]of[- ]attorney\b", check_requirement(defect), re.IGNORECASE):
+    if re.search(
+        r"\bpower[- ]of[- ]attorney\b", check_requirement(defect), re.IGNORECASE
+    ):
         parts = _normalize_part_list([*parts, "PoA/BR"])
     return parts
 
@@ -2517,18 +2570,32 @@ def dependency_parts_for_defect(defect: Defect) -> list[str]:
     be alternatives or comparison/context sources and are not automatically
     mandatory dependencies.
     """
-    explicit = _normalize_part_list(getattr(defect, "dependency_parts", None))
+    conditional = (getattr(defect, "evaluation_config", None) or {}).get(
+        "conditional"
+    ) or {}
+    targets = {
+        normalize_part_name(part)
+        for part in conditional.get("target_documents") or []
+        if normalize_part_name(part)
+    }
+    explicit = [
+        part
+        for part in _normalize_part_list(getattr(defect, "dependency_parts", None))
+        if normalize_part_name(part) not in targets
+    ]
     if explicit:
         return explicit
-    inspect = catalogue_inspect_parts(defect)
+    inspect = [
+        part
+        for part in catalogue_inspect_parts(defect)
+        if normalize_part_name(part) not in targets
+    ]
     if getattr(defect, "manifest_absence_proves_defect", False):
         return []
     # Backward-compatible default for catalogues that predate dependency_parts:
     # choose the document most explicitly named by the defect/requirement as
     # the subject; other inspect entries remain comparison/retrieval targets.
-    subject_text = _fold(
-        f"{getattr(defect, 'defect', '')} {check_requirement(defect)}"
-    )
+    subject_text = _fold(f"{getattr(defect, 'defect', '')} {check_requirement(defect)}")
     scored = sorted(
         (
             (subject_text.count(_fold(part)), -index, part)

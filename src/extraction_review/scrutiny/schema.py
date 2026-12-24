@@ -13,7 +13,7 @@ import os
 import re
 from collections import Counter
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import (
     BaseModel,
@@ -34,6 +34,7 @@ from ..document_parts import (
     parts_on_page,
     preferred_parts_for_defect,
     required_parts_for_defect,
+    reconcile_document_ownership,
 )
 from ..layout_index import (
     boxes_on_pages,
@@ -61,6 +62,7 @@ from .rules import (
 from .source_inventories import (
     annexure_references,
     current_petitioner_in_person_proof,
+    record_declaration_proof,
     volume_refs,
 )
 
@@ -80,6 +82,24 @@ ModelResultState = Literal[
     "not_applicable",
     "needs_review",
 ]
+
+_MODEL_RESULT_STATES = {
+    "defect_found",
+    "compliant",
+    "not_applicable",
+    "needs_review",
+}
+
+
+def _configured_result_state(
+    value: object, default: ModelResultState
+) -> ModelResultState:
+    """Return a validated Hub-configured outcome without widening its type."""
+    normalized = str(value or default).strip().lower()
+    if normalized not in _MODEL_RESULT_STATES:
+        return default
+    return cast(ModelResultState, normalized)
+
 
 BoxesStatus = Literal["matched", "page_only", "unavailable"]
 
@@ -2129,6 +2149,35 @@ def apply_final_evidence_contract_policy(
     return response
 
 
+def apply_publication_decision_policy(response: DefectResponse) -> DefectResponse:
+    """Last-mile invariant: an unresolved element alone cannot prove a defect."""
+    if response.status != "defect_found" or response._conclusive_profile:
+        return response
+    failures = [
+        item for item in response.elements if item.state in {"missing", "incomplete"}
+    ]
+    established = [
+        item for item in failures if not _ADMITTED_UNCERTAINTY.search(item.detail)
+    ]
+    if not established and (
+        any(item.state == "not_visible" for item in response.elements)
+        or _ADMITTED_UNCERTAINTY.search(_response_claim_text(response))
+        or response.gap
+        in {
+            "unreadable",
+            "conflict",
+            "part_not_in_excerpts",
+            "element_page_not_in_excerpts",
+        }
+    ):
+        return _move_to_review(
+            response,
+            gap="ambiguous",
+            detail="The decisive requirement remains unverified; the available evidence does not establish a failed element.",
+        )
+    return response
+
+
 _PARTY_ROLES = re.compile(
     r"\b(petitioner(?:s)?|appellant(?:s)?|respondent(?:s)?|intervenor(?:s)?)\b",
     re.IGNORECASE,
@@ -2942,7 +2991,8 @@ def apply_conditional_manifest_policy(
 _ADMITTED_UNCERTAINTY = re.compile(
     r"\b(?:cannot|could\s+not|unable\s+to|not\s+possible\s+to)\s+"
     r"(?:be\s+)?(?:determin(?:e|ed)|establish(?:ed)?|verif(?:y|ied)|"
-    r"compar(?:e|ed)|confirm(?:ed)?|ascertain(?:ed)?|read)|"
+    r"compar(?:e|ed)|confirm(?:ed)?|ascertain(?:ed)?|read|decid(?:e|ed)|completed|made)|"
+    r"\b(?:authoritative\s+)?(?:filing\s+date|filed\s+date|date\s+needed\s+for\s+comparison)\b.{0,80}\bunavailable\b|"
     r"\b(?:not|never)\s+(?:(?:clearly|fully|conclusively)\s+)?(?:established|determined|verified|confirmed|measured)|"
     r"\bunmeasured\b|\bunavailable\s+for\s+(?:comparison|inspection|verification)\b|"
     r"\b(?:does|do|did)\s+not\s+(?:establish|prove|confirm|verify)\b|"
@@ -3055,6 +3105,149 @@ def apply_configured_applicability_policy(
     conditional = config.get("conditional") or {}
     if not isinstance(conditional, dict):
         return response
+    activation = conditional.get("activation") or {}
+    activation_parts = [
+        str(value).strip()
+        for value in activation.get("document_parts") or []
+        if str(value).strip()
+    ]
+    any_terms = [
+        str(value).strip().casefold()
+        for value in activation.get("any_terms") or []
+        if str(value).strip()
+    ]
+    all_terms = [
+        str(value).strip().casefold()
+        for value in activation.get("all_terms") or []
+        if str(value).strip()
+    ]
+    none_terms = [
+        str(value).strip().casefold()
+        for value in activation.get("none_terms") or []
+        if str(value).strip()
+    ]
+    if activation_parts or any_terms or all_terms or none_terms:
+        activation_pages = [
+            {
+                "chunk_kind": "page",
+                "document_part": page.get("document_part"),
+                "text": str(page.get("text") or page.get("markdown") or ""),
+            }
+            for page in (layout or {}).values()
+            if isinstance(page, dict)
+            and (
+                not activation_parts
+                or any(
+                    chunks_cover_part(
+                        [
+                            {
+                                "chunk_kind": "page",
+                                "document_part": page.get("document_part"),
+                            }
+                        ],
+                        part,
+                    )
+                    for part in activation_parts
+                )
+            )
+        ]
+        activation_text = "\n".join(
+            page["text"] for page in activation_pages if page["text"]
+        ).casefold()
+        if not activation_text:
+            outcome = _configured_result_state(
+                conditional.get("on_activation_unknown"), "needs_review"
+            )
+            return _set_accuracy_outcome(
+                response,
+                status=outcome,
+                summary="The filing facts required to activate this check are unavailable.",
+                observed="The configured activation documents contain no readable decision text.",
+                conclusion="Applicability cannot be determined from the current filing evidence.",
+            )
+        activated = (
+            (not any_terms or any(term in activation_text for term in any_terms))
+            and all(term in activation_text for term in all_terms)
+            and not any(term in activation_text for term in none_terms)
+        )
+        if not activated:
+            outcome = _configured_result_state(
+                conditional.get("on_activation_false"), "not_applicable"
+            )
+            return _set_accuracy_outcome(
+                response,
+                status=outcome,
+                conclusive=True,
+                summary="The filing does not satisfy this check's configured activation condition.",
+                observed="The complete activation scope does not establish the triggering matter type or relief.",
+                conclusion="This conditional requirement does not apply.",
+            )
+
+    target_documents = [
+        str(value).strip()
+        for value in conditional.get("target_documents") or []
+        if str(value).strip()
+    ]
+    target_terms = [
+        str(value).strip().casefold()
+        for value in conditional.get("target_any_terms") or []
+        if str(value).strip()
+    ]
+    if target_documents:
+        parts = _manifest_parts(layout)
+        if parts is None:
+            return response
+        page_chunks: list[dict[str, Any]] = [
+            {
+                "chunk_kind": "page",
+                "document_part": page.get("document_part"),
+                "text": str(page.get("text") or page.get("markdown") or ""),
+            }
+            for page in (layout or {}).values()
+            if isinstance(page, dict)
+        ]
+        missing_targets = [
+            document
+            for document in target_documents
+            if not chunks_cover_part(page_chunks, document)
+        ]
+        target_text = "\n".join(
+            page["text"]
+            for page in page_chunks
+            if any(chunks_cover_part([page], document) for document in target_documents)
+        ).casefold()
+        terms_missing = bool(target_terms) and not any(
+            term in target_text for term in target_terms
+        )
+        if missing_targets or terms_missing:
+            outcome = _configured_result_state(
+                conditional.get("on_target_missing"), "needs_review"
+            )
+            label = ", ".join(missing_targets or target_documents)
+            return _set_accuracy_outcome(
+                response,
+                status=outcome,
+                conclusive=outcome != "needs_review",
+                summary=f"The required {label} is missing from the filing.",
+                observed=(
+                    f"The complete manifest contains no {label}."
+                    if missing_targets
+                    else f"The filed {label} does not contain the configured required content."
+                ),
+                conclusion=f"The {label} requirement is not satisfied.",
+            )
+        outcome = _configured_result_state(
+            conditional.get("on_target_present"), "compliant"
+        )
+        return _set_accuracy_outcome(
+            response,
+            status=outcome,
+            conclusive=outcome != "needs_review",
+            summary="The filing contains the configured required document and content.",
+            observed="The complete manifest and filing text satisfy the configured target-document condition.",
+            conclusion="This document-presence requirement is satisfied.",
+        )
+
     required = [
         str(value).strip()
         for value in conditional.get("required_documents") or []
@@ -3555,12 +3748,18 @@ def _unsupported_finding_review(
 def _set_accuracy_outcome(
     response: DefectResponse,
     *,
-    status: Literal["compliant", "not_applicable"],
+    status: Literal["defect_found", "compliant", "not_applicable", "needs_review"],
     summary: str,
     observed: str,
     conclusion: str,
     conclusive: bool = False,
 ) -> DefectResponse:
+    if status == "needs_review":
+        response = _move_to_review(response, gap="ambiguous", detail=conclusion)
+        response.summary = summary
+        response.observed = observed
+        response.conclusion = conclusion
+        return response
     response.status = status
     response.confidence = max(response.confidence, 0.95)
     response.gap = None
@@ -3575,7 +3774,11 @@ def _set_accuracy_outcome(
         # The evidenced alternative resolves this row as a whole. Retaining
         # the model's failed/unresolved branch would contradict that decision.
         response.elements = [
-            ElementFinding(name=summary, state="present", detail=observed)
+            ElementFinding(
+                name=summary,
+                state="incomplete" if status == "defect_found" else "present",
+                detail=observed,
+            )
         ]
     return response
 
@@ -3632,6 +3835,25 @@ def apply_conclusive_decision_profile_policy(
             observed="The Rule 3(2) declaration states that the petitioner has not filed any petition in this Court against the impugned decision.",
             conclusion="The declaration covers the required no-other-petition statement.",
         )
+    requirement = check_requirement(defect).casefold()
+    if (
+        "declaration" in requirement
+        and "annexure" in requirement
+        and "record" in requirement
+    ):
+        record_proof = record_declaration_proof(layout)
+        if record_proof:
+            response.evidence = [
+                EvidenceRef(page=page, quote=quote) for page, quote in record_proof
+            ]
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                conclusive=True,
+                summary="The petition declares that its annexures are true copies of the record below.",
+                observed="The complete Rule 5 declaration, including its continuation, supplies the required assurance.",
+                conclusion="The record-below declaration requirement is satisfied.",
+            )
     profile = _decision_profile(defect)
     if not profile or not layout:
         return response
@@ -3741,10 +3963,213 @@ def apply_accuracy_policy(
     Strong, grounded findings stay defects. Unsupported model conclusions remain
     visible as ``needs_review`` with an evidence-specific reason.
     """
-    if response.status != "defect_found":
-        return response
     config = _evaluation_config(defect)
     modes = _evaluation_modes(defect)
+    profile = _decision_profile(defect)
+    wording = f"{getattr(defect, 'defect', '')} {check_requirement(defect)}"
+    if profile == "high_court_award_particulars" and response.status == "defect_found":
+        order = _layout_text(layout, part="Impugned Order")
+        award_decision = re.search(
+            r"\b(?:we\s+(?:award|enhance|reduce)|compensation\s+(?:is|stands)\s+(?:enhanced|reduced|awarded)|award\s+(?:is|stands)\s+modified)\b",
+            order,
+            re.IGNORECASE,
+        )
+        if not award_decision:
+            return _move_to_review(
+                response,
+                gap="ambiguous",
+                detail="The operative High Court award branch has not been established. A recital of the Tribunal award or an appeal-admission/stay order does not prove a fresh High Court compensation award.",
+            )
+    if profile == "appeal_relief_particulars" and response.status == "defect_found":
+        petition = _layout_text(layout, part="Main Petition")
+        prayer_match = re.search(r"\bMAIN\s+PRAYER\b", petition, re.IGNORECASE)
+        prayer = petition[prayer_match.end() :] if prayer_match else ""
+        prayer = re.split(
+            r"\b(?:PRAYER\s+FOR\s+INTERIM|DRAWN\s+BY|FILED\s+BY)\b",
+            prayer,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
+        failed = [
+            item
+            for item in response.elements
+            if item.state in {"missing", "incomplete"}
+        ]
+        branches = {
+            "compensation": r"enhanc|reduc|compensation",
+            "insurer": r"insur|exonerat",
+            "interest": r"interest",
+        }
+        unactivated = []
+        for item in failed:
+            text = f"{item.name} {item.detail}".casefold()
+            matched = [
+                pattern for pattern in branches.values() if re.search(pattern, text)
+            ]
+            unactivated.append(
+                bool(matched)
+                and not any(
+                    re.search(pattern, prayer, re.IGNORECASE) for pattern in matched
+                )
+            )
+        if not prayer or (unactivated and all(unactivated)):
+            return _move_to_review(
+                response,
+                gap="ambiguous",
+                detail="The catalogue's alternative relief fields must be matched to the relief actually requested. Missing enhancement, insurer-exoneration or interest prayers cannot be treated as cumulative failures without resolving their applicability.",
+            )
+    if profile == "coaccused_disclosure" and response.status == "not_applicable":
+        if re.search(
+            r"\b(?:co[- ]accused|other\s+accused(?:\s+persons)?)\b",
+            _layout_text(layout),
+            re.IGNORECASE,
+        ):
+            return _move_to_review(
+                response,
+                gap="conflict",
+                detail="The filed record refers to other accused. Applicability cannot be excluded from the petition party table alone; the co-accused disclosure must be checked against the affidavit and case record.",
+            )
+    if profile == "current_bail_application_history":
+        applications = [
+            str(page.get("text") or page.get("markdown") or "")
+            for page in (layout or {}).values()
+            if isinstance(page, dict)
+            and chunks_cover_part(
+                [{"chunk_kind": "page", "document_part": page.get("document_part")}],
+                "Application",
+            )
+        ]
+        if applications and scope_complete:
+            headings = [text[:1200] for text in applications]
+            exemption_only = all(
+                re.search(r"APPLICATION\s+FOR\s+EXEMPTION", text, re.IGNORECASE)
+                or not re.search(
+                    r"\bAPPLICATION\s+(?:FOR|UNDER)\b", text, re.IGNORECASE
+                )
+                for text in headings
+            ) and any(
+                re.search(r"APPLICATION\s+FOR\s+EXEMPTION", text, re.IGNORECASE)
+                for text in headings
+            )
+            if exemption_only:
+                return _set_accuracy_outcome(
+                    response,
+                    status="not_applicable",
+                    conclusive=True,
+                    summary="The filed applications seek exemption, not bail under the specified provisions.",
+                    observed="The complete current application scope contains exemption relief; references to earlier bail proceedings do not activate this application-history requirement.",
+                    conclusion="The current bail-application history requirement is not activated.",
+                )
+    annexure_inventory_check = bool(
+        re.search(r"\bannexures?\b", wording, re.IGNORECASE)
+        and re.search(r"\b(?:index|list\s+of\s+dates)\b", wording, re.IGNORECASE)
+    )
+    if scope_complete and annexure_inventory_check:
+        expected_text = "\n".join(
+            value
+            for value in (
+                _layout_text(layout, part="Index"),
+                _layout_text(layout, part="List of Dates & Events"),
+                _layout_text(layout, part="Synopsis"),
+            )
+            if value
+        )
+        expected = {
+            f"P-{int(number)}"
+            for number in re.findall(
+                r"\bANNEXURE\s*[-:]?\s*P\s*[-/]?\s*(\d+)\b",
+                expected_text,
+                re.IGNORECASE,
+            )
+        }
+        filed: set[str] = set()
+        for page in (layout or {}).values():
+            if not isinstance(page, dict):
+                continue
+            names = parts_on_page(page.get("document_part"))
+            if any(name.casefold() == "index" for name in names):
+                continue
+            page_text = str(page.get("text") or page.get("markdown") or "")
+            for source in (*names, page_text[:500]):
+                filed.update(
+                    f"P-{int(number)}"
+                    for number in re.findall(
+                        r"\bANNEXURE\s*[-:]?\s*P\s*[-/]?\s*(\d+)\b",
+                        source,
+                        re.IGNORECASE,
+                    )
+                )
+        missing = sorted(expected - filed)
+        if missing:
+            label = ", ".join(f"Annexure {value}" for value in missing)
+            if re.search(r"\bchronological(?:ly)?\b", wording, re.IGNORECASE):
+                return _set_accuracy_outcome(
+                    response,
+                    status="not_applicable",
+                    conclusive=True,
+                    summary=f"Chronology cannot be assessed because {label} is not filed.",
+                    observed=f"The Index/List of Dates refers to {label}, but the complete annexure inventory does not contain it.",
+                    conclusion="The missing-document check must report the absence; this chronology check is not independently decidable.",
+                )
+            return _set_accuracy_outcome(
+                response,
+                status="defect_found",
+                conclusive=True,
+                summary=f"The Index-referenced {label} is absent from the filed annexures.",
+                observed=f"The complete annexure inventory contains no filed {label}.",
+                conclusion="The Index/List of Dates does not match the annexures actually filed.",
+            )
+    if profile == "authoritative_filing_date" and response.status == "defect_found":
+        authoritative_date_proof = any(
+            re.search(
+                r"\b(?:date\s+of\s+(?:filing|refiling)|filed\s+on|re-?filed\s+on|registry\s+filing\s+date)\b",
+                ref.quote,
+                re.IGNORECASE,
+            )
+            for ref in response.evidence
+        )
+        if not authoritative_date_proof:
+            return _unsupported_finding_review(
+                response,
+                "The authoritative Registry filing or refiling date is not available; the AI scrutiny date is not a filing-date substitute.",
+            )
+    if profile == "notarial_authority":
+        affidavit = _layout_text(layout, part="Affidavit")
+        has_notarial_proof = bool(
+            re.search(
+                r"(?:\[seal:[^\]]*(?:notar|oath)|(?:notar(?:y|ial)|oath\s+commissioner)[^\n]{0,160}\[seal:)",
+                affidavit,
+                re.IGNORECASE,
+            )
+        )
+        if has_notarial_proof:
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                conclusive=True,
+                summary="The affidavit contains visual proof of swearing before a notarial authority.",
+                observed="The affidavit page contains a notary/oath-authority seal identified from the rendered page.",
+                conclusion="The appropriate-authority requirement is satisfied.",
+            )
+    if profile == "certified_copy_endorsement":
+        impugned = _layout_text(layout, part="Impugned Order")
+        has_certification = bool(_CERTIFICATION_PRESENT.search(impugned))
+        has_exemption = bool(_application_proof(layout, _CERTIFICATION_EXEMPTION))
+        if has_certification or has_exemption:
+            return apply_conclusive_decision_profile_policy(
+                defect, response, layout, scope_complete=scope_complete
+            )
+        if scope_complete and (not visual_required or visual_complete):
+            return _set_accuracy_outcome(
+                response,
+                status="defect_found",
+                conclusive=True,
+                summary="Neither a certified-copy endorsement nor a certified-copy exemption application is present.",
+                observed="The complete impugned-order and application scope contains neither permitted route.",
+                conclusion="The certified-copy requirement is not satisfied.",
+            )
+    if response.status != "defect_found":
+        return response
     if bool(config.get("require_complete_scope")) and not scope_complete:
         return _unsupported_finding_review(
             response,
@@ -3780,7 +4205,6 @@ def apply_accuracy_policy(
                 "The mismatch is not supported by two distinct filing sources.",
             )
 
-    profile = _decision_profile(defect)
     quotes = _grounded_refs(response)
     quote_text = "\n".join(ref.quote for ref in quotes)
     corpus = _layout_text(layout)
@@ -4437,7 +4861,7 @@ def apply_evidence_capability_policy(
     wording = check_requirement(defect).casefold()
     whole_page_legibility = bool(
         re.search(
-            r"clear\s+and\s+legible\s+(?:copy|copies)|(?:dim|illegible).{0,100}(?:clear|typed)\s+cop",
+            r"clear\s*(?:and|/)\s*legible\s+(?:copy|copies)|(?:dim|illegible).{0,100}(?:clear|typed)\s+cop",
             wording,
         )
         and not re.search(
@@ -4496,6 +4920,31 @@ def apply_evidence_capability_policy(
                 conclusion="The legibility requirement is satisfied.",
             )
             response.evidence = []
+        elif response.status == "compliant":
+            return _move_to_review(
+                response,
+                gap="unreadable",
+                detail="Complete readable page coverage is not established for the required document scope.",
+            )
+        elif response.status == "defect_found":
+            bad_pages = {
+                _safe_page_number(item.get("page"))
+                for item in assessments
+                if item.get("readable") is False
+                and isinstance(item.get("confidence", 1.0), (float, int))
+                and item.get("confidence", 1.0) >= 0.85
+            } - {None}
+            cited_pages = {
+                ref.page for ref in response.evidence if ref.page is not None
+            }
+            if not bad_pages or (
+                cited_pages and not bad_pages.intersection(cited_pages)
+            ):
+                return _move_to_review(
+                    response,
+                    gap="unreadable",
+                    detail="The alleged illegibility is not supported by an unreadable-page assessment at the cited location; extracted text corruption alone is insufficient.",
+                )
         return response
     if response.status not in ("defect_found", "compliant", "needs_review"):
         return response
@@ -4613,6 +5062,7 @@ def missing_parts_in_layout(
     None when absence cannot be proved: there is no layout, or any page is
     unlabelled. An empty list means every required part has a page.
     """
+    layout = reconcile_document_ownership(layout)
     if not layout:
         return None
     pages: list[dict[str, Any]] = []
@@ -4638,6 +5088,7 @@ def missing_dependency_parts_in_layout(
     """Absent explicit dependencies; inspect targets alone never qualify."""
     from ..document_parts import dependency_parts_for_defect
 
+    layout = reconcile_document_ownership(layout)
     dependencies = dependency_parts_for_defect(defect)
     if not dependencies:
         return []
@@ -4801,6 +5252,9 @@ class ScrutinyReport(BaseModel):
     index_generation: str | None = None
     vector_schema_version: str | None = None
     prompt_version: str = "scrutiny-v3-evidence-coverage"
+    decision_policy_version: str = "scrutiny-accuracy-2026-12-24-v1"
+    document_hashes: dict[str, str] = Field(default_factory=dict)
+    evaluation_policies: dict[str, dict[str, Any]] = Field(default_factory=dict)
     generated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     disclaimer: str | None = None
     findings: list[DefectFinding] = Field(default_factory=list)

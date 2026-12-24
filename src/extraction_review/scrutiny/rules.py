@@ -68,6 +68,12 @@ DECISION_PROFILES = frozenset(
         "memo_side_representation",
         "vakalatnama_execution",
         "authority_gated_document_requirement",
+        "authoritative_filing_date",
+        "notarial_authority",
+        "coaccused_disclosure",
+        "current_bail_application_history",
+        "high_court_award_particulars",
+        "appeal_relief_particulars",
     }
 )
 
@@ -94,6 +100,18 @@ def default_evaluation_config() -> dict[str, Any]:
         "conditional": {
             "required_documents": [],
             "on_missing": "needs_review",
+            "activation": {
+                "document_parts": [],
+                "any_terms": [],
+                "all_terms": [],
+                "none_terms": [],
+            },
+            "target_documents": [],
+            "target_any_terms": [],
+            "on_activation_false": "not_applicable",
+            "on_activation_unknown": "needs_review",
+            "on_target_missing": "needs_review",
+            "on_target_present": "compliant",
         },
     }
 
@@ -204,11 +222,40 @@ def normalize_evaluation_config(value: object) -> dict[str, Any]:
             str(item).strip() for item in required_documents_raw if str(item).strip()
         )
     )
+    activation = conditional.get("activation") or {}
+    if not isinstance(activation, dict):
+        raise TypeError("conditional.activation must be an object")
+
+    def _conditional_string_list(key: str, source: dict[str, Any]) -> list[str]:
+        raw = source.get(key) or []
+        if not isinstance(raw, list):
+            raise TypeError(f"conditional.{key} must be a list")
+        return list(
+            dict.fromkeys(str(item).strip() for item in raw if str(item).strip())
+        )
+
+    activation_parts = _conditional_string_list("document_parts", activation)
+    activation_any = _conditional_string_list("any_terms", activation)
+    activation_all = _conditional_string_list("all_terms", activation)
+    activation_none = _conditional_string_list("none_terms", activation)
+    target_documents = _conditional_string_list("target_documents", conditional)
+    target_any_terms = _conditional_string_list("target_any_terms", conditional)
     on_missing = str(conditional.get("on_missing") or "needs_review").strip().lower()
     if on_missing not in {"needs_review", "not_applicable"}:
         raise ValueError(
             "conditional.on_missing must be needs_review or not_applicable"
         )
+    conditional_outcomes = {
+        "on_activation_false": "not_applicable",
+        "on_activation_unknown": "needs_review",
+        "on_target_missing": "needs_review",
+        "on_target_present": "compliant",
+    }
+    for key, default in tuple(conditional_outcomes.items()):
+        outcome = str(conditional.get(key) or default).strip().lower()
+        if outcome not in COMPARISON_OUTCOMES:
+            raise ValueError(f"conditional.{key} is not a valid status")
+        conditional_outcomes[key] = outcome
     try:
         minimum = int(comparison.get("minimum_grounded_values", 2))
     except (TypeError, ValueError) as exc:
@@ -231,7 +278,11 @@ def normalize_evaluation_config(value: object) -> dict[str, Any]:
             + ", ".join(sorted(COMPARISON_OPERATORS))
         )
     return {
-        "version": 2 if operands else 1,
+        "version": 3
+        if (activation_parts or target_documents or target_any_terms)
+        else 2
+        if operands
+        else 1,
         "modes": modes,
         "require_complete_scope": _strict_bool(
             value.get("require_complete_scope", False),
@@ -257,6 +308,15 @@ def normalize_evaluation_config(value: object) -> dict[str, Any]:
         "conditional": {
             "required_documents": required_documents,
             "on_missing": on_missing,
+            "activation": {
+                "document_parts": activation_parts,
+                "any_terms": activation_any,
+                "all_terms": activation_all,
+                "none_terms": activation_none,
+            },
+            "target_documents": target_documents,
+            "target_any_terms": target_any_terms,
+            **conditional_outcomes,
         },
     }
 
