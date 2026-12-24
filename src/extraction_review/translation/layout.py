@@ -189,13 +189,25 @@ def _normalized(text: str) -> str:
     return indic_to_western(plain_text(text))
 
 
-def fidelity_problems(page: PageModel, source: SourcePage) -> list[str]:
-    """Numbers and Latin identifiers the read layer did not see on this page."""
-    if not source.lines:
+def _alnum(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def fidelity_problems(
+    page: PageModel, source: SourcePage, evidence: str = ""
+) -> list[str]:
+    """Numbers and Latin identifiers the read layer did not see on this page.
+
+    ``evidence`` is the handwriting note already given to the layout call.
+    A number that note supplied is not treated as invented. A slash or a
+    line break inside an identifier is the same identifier.
+    """
+    if not source.lines and not evidence.strip():
         return []
-    source_text = _normalized(source.text)
+    source_text = _normalized(source.text + "\n" + evidence)
     source_runs = set(_DIGITS.findall(source_text))
     squashed = re.sub(r"\s+", "", source_text).lower()
+    source_ids = _alnum(source_text)
     problems: list[str] = []
     for element in page.elements:
         text = _normalized(element.source_text())
@@ -209,8 +221,25 @@ def fidelity_problems(page: PageModel, source: SourcePage) -> list[str]:
             token
             for token in latin_identifiers(text)
             if token.rstrip(".") not in squashed
+            and _alnum(token) not in source_ids
         )
     return sorted(set(problems))
+
+
+def _drop_unseen_page_numbers(
+    page: PageModel, source: SourcePage, evidence: str = ""
+) -> PageModel:
+    """Remove a page number the OCR and the handwriting never saw."""
+    kept: list[Element] = []
+    for element in page.elements:
+        if element.kind != "page_number":
+            kept.append(element)
+            continue
+        probe = page.model_copy(update={"elements": [element]})
+        if fidelity_problems(probe, source, evidence):
+            continue
+        kept.append(element)
+    return page.model_copy(update={"elements": kept})
 
 
 # A dotted or underlined blank is a form field, even on an otherwise long page.
@@ -438,6 +467,7 @@ async def layout_page(
     usage = LlmUsage(model=model)
     note = feedback
     problems: list[str] = []
+    last: PageModel | None = None
     for _attempt in range(2):
         try:
             out, call_usage, _payload = await call_openrouter_structured(
@@ -457,7 +487,8 @@ async def layout_page(
             break
         usage = usage.plus(call_usage)
         page = page_from_layout(out, source)  # type: ignore[arg-type]
-        problems = fidelity_problems(page, source)
+        last = page
+        problems = fidelity_problems(page, source, hints)
         if page.elements and (not problems or source.reader not in _STRICT_READERS):
             page.unverified = problems
             return page, usage, []
@@ -467,6 +498,12 @@ async def layout_page(
             + "as the OCR lines show them: "
             + ", ".join(problems or ["(no elements returned)"])
         )
+    # A wrong page number must not throw away a page the layout otherwise read.
+    if last is not None and last.elements and source.reader in _STRICT_READERS:
+        trimmed = _drop_unseen_page_numbers(last, source, hints)
+        problems = fidelity_problems(trimmed, source, hints)
+        if trimmed.elements and not problems:
+            return trimmed, usage, []
     return page_from_lines(source), usage, problems
 
 
