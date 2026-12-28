@@ -52,6 +52,7 @@ from extraction_review.translation.models import (
 )
 from extraction_review.translation.page_model import (
     TRUE_COPY_LINE,
+    TRUE_TYPED_LINE,
     Element,
     LayoutElementOut,
     LayoutPageOut,
@@ -261,6 +262,27 @@ def test_translation_defaults_a_missing_tier_to_high(
         response = client.post("/v1/translations", json=payload)
         assert response.status_code == 202
     assert seen == ["high", "high", "high", "low"]
+
+
+def test_translation_typed_copy_when_translated_is_false(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[bool] = []
+
+    async def _capture(_job: object, event: object) -> None:
+        seen.append(event.translated)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr("extraction_review.api._start_translation", _capture)
+    base = {
+        "download_url": "https://example.com/petition.pdf",
+        "organization_id": "org-1",
+        "translation_id": "tr-1",
+        "user_id": "user-1",
+    }
+    for payload in (base, {**base, "translated": True}, {**base, "translated": False}):
+        response = client.post("/v1/translations", json=payload)
+        assert response.status_code == 202
+    assert seen == [True, True, False]
 
 
 def test_translation_accepts_high_and_low(client: TestClient) -> None:
@@ -2089,6 +2111,17 @@ def test_copy_ends_with_the_true_translated_copy_line() -> None:
     assert footer.text == TRUE_COPY_LINE
     assert footer.runs[0].bold is True
     assert all(paragraph.text != TRUE_COPY_LINE for paragraph in document.paragraphs)
+
+
+def test_typed_copy_line_replaces_the_translated_line() -> None:
+    pages = add_true_copy_line(_translated_pages(), translated=False)
+    document = Document(io.BytesIO(render_docx(pages)))
+    footer = document.sections[-1].footer.paragraphs[0]
+    assert footer.text == TRUE_TYPED_LINE
+    stamped = pymupdf.open(stream=story_pdf(pages), filetype="pdf")
+    assert stamped[-1].search_for(TRUE_TYPED_LINE)
+    assert not stamped[-1].search_for(TRUE_COPY_LINE)
+    stamped.close()
 
 
 def test_true_copy_stays_inside_the_last_page_margin() -> None:

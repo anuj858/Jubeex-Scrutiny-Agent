@@ -27,7 +27,7 @@ from .html_render import (
     SMALL_PT,
 )
 from .layout import plain_text
-from .page_model import TRUE_COPY_LINE, Element, PageModel, is_true_copy
+from .page_model import Element, PageModel, is_true_copy, true_copy_text
 from .translate import clean_english
 
 _SIZES = {"small": SMALL_PT, "normal": BODY_PT, "large": HEADING_PT}
@@ -67,7 +67,7 @@ def render_docx(pages: list[PageModel]) -> bytes:
     if any(is_true_copy(element) for page in pages for element in page.elements):
         footer = document.sections[-1].footer.paragraphs[0]
         footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = footer.add_run(TRUE_COPY_LINE)
+        run = footer.add_run(true_copy_text(pages))
         run.bold = True
         run.font.name = FONT_FAMILY
         run.font.size = Pt(BODY_PT)
