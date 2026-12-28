@@ -23,19 +23,19 @@ READ_ONLY_KEYS = {
     "taskDefinitionArn",
 }
 
-RUNTIME_SECRET_NAMES = {
-    "EXTRACTION_PROVIDER",
-    "LLAMA_CLOUD_TIER",
-    "LLAMA_PARSE_COST_OPTIMIZER",
-    "OPENROUTER_BATCH_DELETE_AFTER_READ",
-    "OPENROUTER_BATCH_ENABLED",
-    "OPENROUTER_BATCH_MAX_REQUESTS",
-    "OPENROUTER_BATCH_POLL_SECONDS",
-    "OPENROUTER_BATCH_SYNC_FALLBACK",
-    "OPENROUTER_BATCH_TIMEOUT_S",
-    "OPENROUTER_PROMPT_CACHE",
-    "OPENROUTER_RESPONSE_CACHE",
-    "OPENROUTER_RESPONSE_CACHE_TTL_S",
+RUNTIME_CONFIG_DEFAULTS = {
+    "EXTRACTION_PROVIDER": "llamacloud",
+    "LLAMA_CLOUD_TIER": "cost_effective",
+    "LLAMA_PARSE_COST_OPTIMIZER": "true",
+    "OPENROUTER_BATCH_DELETE_AFTER_READ": "true",
+    "OPENROUTER_BATCH_ENABLED": "false",
+    "OPENROUTER_BATCH_MAX_REQUESTS": "100",
+    "OPENROUTER_BATCH_POLL_SECONDS": "60",
+    "OPENROUTER_BATCH_SYNC_FALLBACK": "true",
+    "OPENROUTER_BATCH_TIMEOUT_S": "3600",
+    "OPENROUTER_PROMPT_CACHE": "true",
+    "OPENROUTER_RESPONSE_CACHE": "false",
+    "OPENROUTER_RESPONSE_CACHE_TTL_S": "3600",
 }
 
 
@@ -59,11 +59,14 @@ def _rewrite_secrets(
     extra_agent_secret_names: set[str] | None = None,
 ) -> None:
     rewritten: list[dict[str, str]] = []
-    names = (
-        {str(item["name"]) for item in container.get("secrets", [])}
-        | RUNTIME_SECRET_NAMES
-        | (extra_agent_secret_names or set())
-    )
+    # Operational switches are ordinary task configuration, not credentials.
+    # Remove legacy secret references for them so a missing JSON key cannot
+    # prevent every ECS task from starting and trigger a circuit-breaker rollback.
+    names = {
+        str(item["name"])
+        for item in container.get("secrets", [])
+        if str(item["name"]) not in RUNTIME_CONFIG_DEFAULTS
+    } | (extra_agent_secret_names or set())
     for name in names:
         if name.startswith("LLAMA_CLOUD_"):
             arn = llama_secret_arn
@@ -131,6 +134,7 @@ def render(
             "PINECONE_NAMESPACE": pinecone_namespace,
             "SCRUTINY_CATALOGUE_SOURCE": catalogue_source,
             "SCRUTINY_DEFECTS": "all",
+            **RUNTIME_CONFIG_DEFAULTS,
         },
     )
     _rewrite_secrets(

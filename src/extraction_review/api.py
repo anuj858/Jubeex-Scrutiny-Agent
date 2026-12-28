@@ -54,10 +54,13 @@ from .process_file import workflow as process_file_workflow
 from .queue import enqueue_job, sqs_enabled
 from .s3_artifacts import recorded_artifacts, set_job_context
 from .scrutiny.prompts import ist_calendar_date
-from .scrutiny.rules import special_categories_for_catalog
+from .scrutiny.rules import normalize_completed_checks, special_categories_for_catalog
 from .scrutiny_workflow import ScrutinyAfterIndexError, ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
 from .split_upload import ui_catalog
+from .translation.models import TranslationIn
+from .translation.workflow import TranslationEvent
+from .translation.workflow import workflow as translation_workflow
 from .vector_store import delete_workspace_records
 
 load_dotenv()
@@ -65,7 +68,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 silence_http_client_request_logs()
 
-JobKind = Literal["process_file", "scrutiny", "annexure_index"]
+JobKind = Literal["process_file", "scrutiny", "annexure_index", "translation"]
 JobStatus = Literal["running", "completed", "failed"]
 ReviewStatus = Literal["pending_review", "approved", "rejected"]
 
@@ -322,6 +325,15 @@ class IndexFilingRequest(FilingDocumentsRequest):
             "only the stored matter field, not this request."
         ),
     )
+    completed_checks: list[str] = Field(
+        default_factory=list,
+        examples=[["D-12", "D-44", "D-55"]],
+        description=(
+            "Catalogue check ids to leave out of this run's defect select. "
+            "Several ids is the normal case. [] runs every selected defect. "
+            "The same array is accepted on index, reindex, and scrutiny."
+        ),
+    )
 
     @field_validator("edited", mode="before")
     @classmethod
@@ -361,6 +373,11 @@ class IndexFilingRequest(FilingDocumentsRequest):
     @classmethod
     def _clean_special_categories(cls, value: object) -> list[str]:
         return _special_category_array(value)
+
+    @field_validator("completed_checks", mode="before")
+    @classmethod
+    def _clean_completed_checks(cls, value: object) -> list[str]:
+        return normalize_completed_checks(value)
 
     def selected_special_categories(self) -> list[str]:
         """The array from either request field. Empty means none selected."""
@@ -424,11 +441,24 @@ class CreateScrutinyRequest(BaseModel):
             "catalogue defect that has a special_category."
         ),
     )
+    completed_checks: list[str] = Field(
+        default_factory=list,
+        examples=[["D-12", "D-44", "D-55"]],
+        description=(
+            "Catalogue check ids to leave out of this run's defect select. "
+            "Several ids is the normal case. [] runs every selected defect."
+        ),
+    )
 
     @field_validator("model_tier", mode="before")
     @classmethod
     def _require_model_tier(cls, value: object) -> str:
         return normalize_model_tier(value)
+
+    @field_validator("completed_checks", mode="before")
+    @classmethod
+    def _clean_completed_checks(cls, value: object) -> list[str]:
+        return normalize_completed_checks(value)
 
     @field_validator(
         "file_hash",
@@ -482,6 +512,73 @@ class JobAccepted(BaseModel):
     job_id: str
     status: Literal["accepted"] = "accepted"
     poll_url: str
+
+
+class TranslationJobOut(BaseModel):
+    """Public poll body for a translation job. Internal reader and token counts stay off it."""
+
+    job_id: str
+    kind: Literal["translation"] = "translation"
+    status: JobStatus
+    progress: int = Field(default=0, ge=0, le=100)
+    stage: str | None = None
+    stage_message: str | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
+_SUGGESTION_FIELDS = (
+    "serial",
+    "id",
+    "page",
+    "sentence",
+    "source_word",
+    "current",
+    "alternatives",
+    "reason",
+    "legal_effect",
+)
+
+
+def _public_suggestion(item: dict[str, Any], serial: int) -> dict[str, Any]:
+    public = {field: item.get(field) for field in _SUGGESTION_FIELDS}
+    public["serial"] = serial
+    return public
+
+
+def public_translation_result(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The English file, the cost, and the verdict-word suggestions."""
+    if not isinstance(result, dict):
+        return None
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    raw = result.get("suggestions")
+    items = [
+        item
+        for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, dict)
+    ]
+    suggestions = [
+        _public_suggestion(item, serial)
+        for serial, item in enumerate(items, start=1)
+    ]
+    return {
+        "pdf_url": result.get("pdf_url"),
+        "usage": {"cost_usd": usage.get("cost_usd")},
+        "suggestions": suggestions,
+    }
+
+
+def public_translation_job(record: JobRecordOut) -> TranslationJobOut:
+    result = record.result if record.status == "completed" else None
+    return TranslationJobOut(
+        job_id=record.job_id,
+        status=record.status,
+        progress=record.progress,
+        stage=record.stage,
+        stage_message=record.stage_message,
+        result=public_translation_result(result) if result is not None else None,
+        error=record.error,
+    )
 
 
 class JobRecordOut(BaseModel):
@@ -874,6 +971,45 @@ def _accept_process_file(
     return JobAccepted(job_id=job_id, poll_url=f"/v1/jobs/{job_id}")
 
 
+async def _start_translation(job: JobState, event: TranslationEvent) -> None:
+    set_job_context(job.job_id, job.organization_id, job.workspace_id)
+    handler = translation_workflow.run(start_event=event)
+    await _run_workflow(job, handler)
+
+
+def _accept_translation(
+    event: TranslationEvent,
+    *,
+    callback_url: str | None,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    job_id = str(uuid.uuid4())
+    job = JobState(
+        job_id=job_id,
+        kind="translation",
+        organization_id=event.organization_id,
+        user_id=event.user_id,
+    )
+    job.callback_url = callback_url
+    job.callback_kind = "translation"
+    JOBS[job_id] = job
+    _persist_accepted_job(job)
+    if sqs_enabled():
+        enqueue_job(
+            {
+                "job_id": job_id,
+                "kind": "translation",
+                "callback_kind": job.callback_kind,
+                "event_id": job.event_id,
+                "callback_url": job.callback_url,
+                "event": event.model_dump(exclude_none=True),
+            }
+        )
+    else:
+        background_tasks.add_task(_start_translation, job, event)
+    return JobAccepted(job_id=job_id, poll_url=f"/v1/jobs/{job_id}")
+
+
 async def _start_scrutiny(job: JobState, event: ScrutinyEvent) -> None:
     set_job_context(
         job.job_id,
@@ -974,13 +1110,33 @@ async def create_filing(
 
 
 @app.post(
-    "/v1/filings/split-petition",
+    "/v1/translations",
     response_model=JobAccepted,
     status_code=status.HTTP_202_ACCEPTED,
-    tags=["filings"],
+    tags=["translations"],
     dependencies=[Depends(require_api_key)],
 )
-async def split_petition(
+async def create_translation(
+    body: TranslationIn,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    """Translate one PDF into an English PDF and DOCX. Poll GET /v1/jobs/{job_id}."""
+    event = TranslationEvent(
+        model_tier=body.model_tier,
+        download_url=body.resolved_pdf_url(),
+        organization_id=body.organization_id,
+        translation_id=body.translation_id,
+        user_id=body.user_id,
+        translated=body.translated,
+    )
+    return _accept_translation(
+        event,
+        callback_url=body.callback_url,
+        background_tasks=background_tasks,
+    )
+
+
+def _accept_split_petition(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
@@ -996,6 +1152,21 @@ async def split_petition(
 
 
 @app.post(
+    "/v1/filings/split-petition",
+    response_model=JobAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["filings"],
+    dependencies=[Depends(require_api_key)],
+)
+async def split_petition(
+    body: FilingDocumentsRequest,
+    background_tasks: BackgroundTasks,
+) -> JobAccepted:
+    """Skip LlamaClassify. Page labels follow SPLIT_ENGINE for v1 and v2."""
+    return _accept_split_petition(body, background_tasks)
+
+
+@app.post(
     "/v2/filings/split-petition",
     response_model=JobAccepted,
     status_code=status.HTTP_202_ACCEPTED,
@@ -1006,16 +1177,8 @@ async def split_petition_v2(
     body: FilingDocumentsRequest,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
-    """Same split as /v1/filings/split-petition. filing_type skips LlamaClassify."""
-    payload = body.model_dump(exclude_none=True)
-    payload.pop("callback_url", None)
-    payload["job_type"] = "split_petition"
-    event = _file_event_http(payload)
-    return _accept_process_file(
-        event,
-        callback_url=body.callback_url,
-        background_tasks=background_tasks,
-    )
+    """Same request and split JSON as v1. SPLIT_ENGINE selects LlamaSplit or Jev."""
+    return _accept_split_petition(body, background_tasks)
 
 
 @app.post(
@@ -1088,7 +1251,7 @@ async def extract_front(
 
 @app.get(
     "/v1/jobs/{job_id}",
-    response_model=JobRecordOut,
+    response_model=JobRecordOut | TranslationJobOut,
     tags=["jobs"],
     operation_id="getJob",
     summary=(
@@ -1096,18 +1259,23 @@ async def extract_front(
     ),
     dependencies=[Depends(require_api_key)],
 )
-async def get_job(job_id: str) -> JobRecordOut:
+async def get_job(job_id: str) -> JobRecordOut | TranslationJobOut:
     # Prefer S3 snapshot so API can poll jobs running on the SQS worker.
     stored = load_job_status(job_id)
+    record: JobRecordOut | None = None
     if stored:
         try:
-            return JobRecordOut.model_validate(stored)
+            record = JobRecordOut.model_validate(stored)
         except ValidationError:
             logger.warning("Invalid stored job status for %s", job_id, exc_info=True)
-    job = JOBS.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Unknown job_id")
-    return job.as_out()
+    if record is None:
+        job = JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Unknown job_id")
+        record = job.as_out()
+    if record.kind == "translation":
+        return public_translation_job(record)
+    return record
 
 
 def _as_data_dict(data: Any) -> dict[str, Any]:
@@ -1475,6 +1643,7 @@ async def create_scrutiny(
         special_category=body.special_category,
         court=body.court,
         model_tier=body.model_tier,
+        completed_checks=list(body.completed_checks),
     )
     return _accept_scrutiny(
         event=event,

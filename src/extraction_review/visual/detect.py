@@ -1149,7 +1149,7 @@ async def detect_visual_marks(
     omit_empty: bool = False,
     on_log: Any = None,
     download_file_id: Any = None,
-    model_tier: str | None = None,
+    model_tier: str | None = "medium",
     selected_targets: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Render selected formality pages and return a visual_index_v1 payload.
@@ -1159,9 +1159,7 @@ async def detect_visual_marks(
     """
     del page_parts
     enabled = visual_detection_enabled()
-    selected_model = (
-        vision_model(model_tier) if str(model_tier or "").strip() else ""
-    )
+    selected_model = vision_model(model_tier)
     await _emit_log(
         on_log,
         (

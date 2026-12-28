@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from extraction_review.split_audit import (
+    IndexPrintedRow,
+    _project_printed_rows_to_physical_pages,
     aligned_index_printed_rows,
     annexure_labels_from_text,
     audit_compiled_split,
@@ -14,6 +16,29 @@ from extraction_review.split_audit import (
     map_index_particulars_to_part,
     parse_index_rows,
 )
+
+
+def test_printed_index_projection_does_not_cross_restarted_folio_epochs() -> None:
+    rows = [
+        IndexPrintedRow("Impugned Order", "Impugned Order", "number", 1, 4),
+        IndexPrintedRow("Main Petition", "Main Petition", "number", 5, 8),
+    ]
+    page_text = {
+        **{page: f"first packet\n{page - 35}" for page in range(36, 44)},
+        **{page: f"embedded packet\n{page - 299}" for page in range(300, 308)},
+    }
+    projected = _project_printed_rows_to_physical_pages(
+        rows,
+        {
+            **{page: ["Impugned Order"] for page in range(36, 40)},
+            **{page: ["Main Petition"] for page in range(40, 44)},
+        },
+        page_text,
+        first_body_page=36,
+    )
+
+    assert projected[rows[0]] == (36, 39)
+    assert projected[rows[1]] == (40, 43)
 
 
 def test_index_recovers_two_missing_ranges_only_from_unique_openings() -> None:
@@ -524,6 +549,41 @@ def test_annexure_series_p_petitioner_r_respondent() -> None:
     assert "Annexure R-2" in expected
     entries = collect_index_annexure_entries(page_parts, texts)
     assert [label for label, _ in entries] == ["Annexure P-1", "Annexure R-1"]
+
+
+def test_markdown_index_table_keeps_application_and_annexure_ranges() -> None:
+    from extraction_review.split_audit import index_rows_with_printed_pages
+
+    text = """
+| S. No. | Particulars | Page No. |
+| 1. | APPLICATION SEEKING CLARIFICATION | 1-12 |
+| 2. | Annexure-A1 A Copy of the orders dated 22.07.2025 | 13-54 |
+| 3. | Annexure-A2 A Copy of the orders dated 04.02.2026 | 55-105 |
+"""
+    rows = index_rows_with_printed_pages(text)
+    by_part = {row.mapped_part: row for row in rows}
+    assert (by_part["Application 1"].start, by_part["Application 1"].end) == (1, 12)
+    assert (by_part["Annexure A-1"].start, by_part["Annexure A-1"].end) == (13, 54)
+    assert (by_part["Annexure A-2"].start, by_part["Annexure A-2"].end) == (55, 105)
+
+
+def test_index_serial_on_its_own_line_keeps_annexure_pages() -> None:
+    from extraction_review.split_audit import index_rows_with_printed_pages
+
+    text = """
+INDEX
+8.
+Synopsis, List of Dates & Events.
+B-M
+14.
+ANNEXURE P-4: Copy of the order dated 24.01.2025.
+29-32
+"""
+    rows = index_rows_with_printed_pages(text)
+    by_part = {row.mapped_part: row for row in rows}
+    assert by_part["Annexure P-4"].start == 29
+    assert by_part["Annexure P-4"].end == 32
+    assert by_part["Synopsis"].kind == "letter"
 
 
 def test_detached_index_page_column_zips_onto_rows() -> None:

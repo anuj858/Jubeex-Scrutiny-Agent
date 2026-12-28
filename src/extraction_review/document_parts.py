@@ -156,7 +156,7 @@ _LANDMARK_STOP = re.compile(
     re.IGNORECASE,
 )
 _PLACEMENT_PAREN = re.compile(
-    r"\((?:placed|found|located|situated)\b[^)]{0,240}\)", re.I
+    r"\((?:placed|found|located|situated)\b[^)]{0,240}\)", re.IGNORECASE
 )
 
 # Keep a page chunk only if ln(best_score / this_score) is below this.
@@ -840,7 +840,7 @@ def _looks_like_bank_transfer_form(text: str) -> bool:
     """Return true when a bare P08-like token is a bank field, not a stamp."""
     window = (text or "")[:5000]
     return (
-        sum(bool(re.search(cue, window, re.I)) for cue in _BANK_TRANSFER_FORM_CUES) >= 2
+        sum(bool(re.search(cue, window, re.IGNORECASE)) for cue in _BANK_TRANSFER_FORM_CUES) >= 2
     )
 
 
@@ -1059,7 +1059,7 @@ def _annexure_mark_from_title_or_stamp(
             r"\bfloor\b|\bnagar\b|\bdelhi\b|\bmumbai\b|\broad\b|\bstreet\b|"
             r"\bph\.?:|\bemail\b|@",
             line,
-            re.I,
+            re.IGNORECASE,
         ):
             return None
         match = _ANNEXURE_TITLE_LINE_RE.match(line)
@@ -1252,7 +1252,7 @@ def annexure_ref_in_heading(text: str) -> AnnexureMark | None:
     if re.search(
         r"(?m)^\s*\d{1,2}\.\s+that\s+the\b",
         _heading_window(text, lines=8),
-        re.I,
+        re.IGNORECASE,
     ):
         return None
     # Judgment evidence tables use local exhibit rows such as ``3 P-3`` and
@@ -1316,17 +1316,42 @@ def annexure_label_from_text(text: str) -> str | None:
 def page_starts_application(text: str) -> bool:
     if _looks_like_lower_court_exhibit_list(text):
         return False
+    heading = _heading_window(text, lines=20)
+    # Form-28 petitions contain a numbered declaration saying that a separate
+    # application is being filed.  That sentence describes another document;
+    # it is not the opening of that document.  Keep the declaration inside the
+    # petition unless this page also prints an actual application title.
+    declaration_page = bool(
+        re.search(
+            r"(?mi)^\s*(?:\d+[.)]?\s*)?declaration\s+in\s+terms\s+of\s+rule\b",
+            heading,
+        )
+    )
+    explicit_title = bool(
+        re.search(
+            r"(?mi)^\s*(?:"
+            r"A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|"
+            r"(?:AN\s+)?APPLICATION\b|"
+            r"I\.?\s*A\.?\s*(?:NO\.?\s*)?|"
+            r"INTERLOCUTORY\s+APPLICATION\b|"
+            r"CRL\.?\s*M\.?P\.?\b"
+            r")",
+            heading,
+        )
+    )
+    if declaration_page and not explicit_title:
+        return False
     if _is_sci_application_start(text):
         return True
-    head = "\n".join((text or "").splitlines()[:20])[:2000]
+    head = heading[:2000]
     if re.search(
-        r"(?m)^(?:A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|APPLICATION)\b",
+        r"(?m)^\s*(?:A\s+P\s+P\s+L\s+I\s+C\s+A\s+T\s+I\s+O\s+N|(?:AN\s+)?APPLICATION)\b",
         head,
     ):
         return True
-    if re.search(r"\bcrl\.?\s*m\.?p\.?\b", head, re.I):
+    if re.search(r"(?mi)^\s*crl\.?\s*m\.?p\.?\b", head):
         return True
-    if re.search(r"application seeking exemption", head, re.I):
+    if re.search(r"(?m)^\s*APPLICATION\s+SEEKING\s+EXEMPTION\b", head):
         return True
     return bool(
         _APPLICATION_CAUSE_RE.search(head) and re.search(r"(?m)^APPLICATION\b", head)
@@ -1339,8 +1364,10 @@ def _heading_window(text: str, lines: int = 12) -> str:
 
 
 def _is_sci_application_start(text: str) -> bool:
-    head = _fold(_heading_window(text, lines=20))
-    window = _fold((text or "")[:2000])
+    # Keep line boundaries for title detection. ``_fold`` intentionally
+    # flattens whitespace and would turn an I.A. title into an arbitrary body
+    # occurrence, defeating the page-opening requirement below.
+    head = _heading_window(text, lines=20)
     if not _APPLICATION_CAUSE_RE.search(text[:2000] or ""):
         return False
     # Paper-book covers list pending I.A.s; that is not an application start.
@@ -1360,12 +1387,10 @@ def _is_sci_application_start(text: str) -> bool:
     ):
         return False
     return bool(
-        re.search(r"(?m)^application\b", head)
-        or re.search(r"\bi\.?\s*a\.?\b", head)
-        or "interlocutory application" in head
-        or "crl. mp" in head
-        or "crl mp" in head
-        or "application seeking" in window
+        re.search(r"(?mi)^\s*(?:an\s+)?application\b", head)
+        or re.search(r"(?mi)^\s*i\.?\s*a\.?(?:\s+no\.?)?(?:\s|$)", head)
+        or re.search(r"(?mi)^\s*interlocutory\s+application\b", head)
+        or re.search(r"(?mi)^\s*crl\.?\s*m\.?p\.?\b", head)
     )
 
 
@@ -1375,8 +1400,8 @@ def _is_strong_document_start(text: str) -> bool:
         _is_sci_application_start(text)
         or _AFFIDAVIT_HEADING_RE.search(head)
         or _CERTIFICATE_HEADING_RE.search(head)
-        or re.search(r"(?m)^VAKALAT\s*NAMA\b", head, re.I)
-        or re.search(r"(?m)^MEMO OF PART", head, re.I)
+        or re.search(r"(?m)^VAKALAT\s*NAMA\b", head, re.IGNORECASE)
+        or re.search(r"(?m)^MEMO OF PART", head, re.IGNORECASE)
     )
 
 
@@ -1541,7 +1566,7 @@ def _memo_of_parties_heading(text: str) -> bool:
         and re.search(
             r"(?:^|[_\s])memo[_\s]+of[_\s]+part(?:y|ies)\b",
             first_lines,
-            re.I,
+            re.IGNORECASE,
         )
     )
 
@@ -1555,13 +1580,13 @@ def _vakalatnama_heading(text: str) -> bool:
     # Accept common spelling and OCR variants: Vakalatnama, Vakalat Name,
     # Vakaltnama (missing the second "a"), and punctuated letter spacing.
     title = r"v\W*a\W*k\W*a\W*l\W*a?\W*t\W*n\W*a\W*m\W*a"
-    if re.search(rf"(?m)^\s*{title}\b", head, re.I):
+    if re.search(rf"(?m)^\s*{title}\b", head, re.IGNORECASE):
         return True
     # Spaced OCR title on its own line.
     if re.search(
         r"(?m)^\s*v\s*a\s*k\s*a\s*l\s*a?\s*t\s*n\s*a\s*m\s*a\s*$",
         head,
-        re.I,
+        re.IGNORECASE,
     ):
         return True
     return False

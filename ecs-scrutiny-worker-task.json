@@ -28,6 +28,10 @@
           "value": "cost_effective"
         },
         {
+          "name": "SPLIT_ENGINE",
+          "value": "jev"
+        },
+        {
           "name": "SPLIT_RECONCILIATION_MODE",
           "value": "targeted"
         },

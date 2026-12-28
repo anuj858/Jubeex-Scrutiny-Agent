@@ -46,11 +46,11 @@ from .split_repair import (
     _apply_indexed_outer_document_ranges,
     _apply_outer_anchors,
     _apply_strong_index_content_spans,
+    _explicit_unmapped_document_heading,
     _force_annexure_nesting,
     _has_explicit_record_of_proceedings_identity,
     _has_leading_high_court_caption,
     _heading_window,
-    _explicit_unmapped_document_heading,
     _is_lower_court_caption,
     _is_near_blank_page,
     _is_sci_caption,
@@ -101,7 +101,7 @@ _SUSPICIOUS_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _ANNEXURE_HEADING_RE = re.compile(
     r"(?m)^\s*(?:annexure|exhibit)\s*[-–—:]?\s*[a-z]?\s*-?\s*p?-?\s*\d+\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 _INDEX_ANNEXURE_ROW_RE = re.compile(
@@ -142,10 +142,26 @@ def _has_explicit_annexure_heading(text: str) -> bool:
             ) and re.fullmatch(r"\d{1,4}", cells[position + 1]):
                 return True
     return False
+
+
+def _has_explicit_index_opening(text: str) -> bool:
+    """Require a real Index title before breaking an agreed outer segment.
+
+    ``_looks_like_index_continuation`` is intentionally permissive because it
+    also recovers later pages of an already established Index.  It must not be
+    used as proof that a new Index starts inside a protected document: numbered
+    judgment paragraphs can mention petitions/applications often enough to
+    satisfy that continuation heuristic.  A new outer boundary needs its own
+    explicit title.
+    """
+    lines = [line for line in (text or "").splitlines() if line.strip()][:16]
+    return any(_is_index_heading_line(line) for line in lines)
+
+
 _CENTERED_TITLE_RE = re.compile(
     r"(?m)^\s{0,40}(ANNEXURE|EXHIBIT|VAKALATNAMA|AFFIDAVIT|SYNOPSIS|"
     r"LIST OF DATES|MEMO OF PARTIES|FILING MEMO|IMPUGNED)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 _EVIDENCE_TYPE_BY_SIGNAL: dict[str, str] = {
@@ -674,7 +690,22 @@ def extract_page_units(
                         and re.search(r"(?i)\bpage\s+no\.?\b", text[:1800])
                     )
                 )
-                if index_rows and (parsed_index_active or explicit_master_index):
+                opens_next_document = bool(
+                    re.search(
+                        r"(?i)proforma\s+for\s+first\s+listing|"
+                        r"listing\s+(?:proforma|performa)|"
+                        r"advocate.?s\s+check\s*list|"
+                        r"office\s+report\s+on\s+limitation|"
+                        r"^\s*synopsis\b",
+                        text[:1200],
+                        re.IGNORECASE | re.MULTILINE,
+                    )
+                )
+                if (
+                    index_rows
+                    and (parsed_index_active or explicit_master_index)
+                    and not opens_next_document
+                ):
                     text = "INDEX\nS.No. Particulars Page No.\n" + "\n".join(index_rows)
                     parsed_index_active = True
                 else:
@@ -993,12 +1024,12 @@ def classify_page(
 
     if llama_hint:
         hint = _normalize_taxonomy(llama_hint)
-        if unmapped_heading and hint != "other":
-            signals.append("llama_known_label_rejected")
-        elif registry_notice_without_rop_identity and hint == "Record of Proceedings":
+        if registry_notice_without_rop_identity and hint == "Record of Proceedings":
             # A broad Llama boundary label cannot override the absence of the
             # defining RoP heading/order-sheet structure on a Registry notice.
             signals.append("llama_rop_rejected")
+        elif unmapped_heading and hint != "other":
+            signals.append("llama_known_label_rejected")
         elif hint == _normalize_taxonomy(doc_type):
             score = min(0.99, score + 0.05)
             signals.append("llama_agree")
@@ -1180,9 +1211,7 @@ def detect_boundaries(
         if curr.page in llama_pages and prev is not None:
             score = min(1.0, score + 0.15)
             signals.append("llama_segment_transition")
-        if prev is None:
-            action = "auto"
-        elif score >= _AUTO_SPLIT_THRESHOLD:
+        if prev is None or score >= _AUTO_SPLIT_THRESHOLD:
             action = "auto"
         elif score >= _VERIFY_THRESHOLD:
             action = "verify"
@@ -1779,11 +1808,12 @@ def reconcile_compiled_split(
         # it has no knowledge of this opening's order in the complete filing.
         # Let that real opening support a repaired Application 2+ span, while
         # retaining any explicit numbered identity already supplied by Llama.
-        if (
-            item.document_type == "Application 1"
-            and set(item.signals) & {"outer_anchor", "application_start"}
-            and page_starts_application(page_text.get(item.page, ""))
-        ):
+        if item.document_type == "Application 1" and set(item.signals) & {
+            "outer_anchor",
+            "application_start",
+        }:
+            if not page_starts_application(page_text.get(item.page, "")):
+                return False
             seeded_identities = {
                 name
                 for name in parts_on_page(result.get(item.page))
@@ -2015,6 +2045,23 @@ def reconcile_compiled_split(
                     family_split_name(label) == ANNEXURE_FAMILY for label in new
                 )
             )
+            current_stamp = annexure_label_from_text(page_text.get(page, ""))
+            verified_stamped_annexure_continuation = bool(
+                new
+                and len(new) == 1
+                and family_split_name(new[0]) == ANNEXURE_FAMILY
+                and page > 1
+                and tuple(parts_on_page(result.get(page - 1))) == new
+                and (current_stamp is None or current_stamp == new[0])
+            )
+            # The master Index maps printed folios to every listed document.
+            # A matching folio can relabel the page even when the sheet itself
+            # repeats a heading from the enclosed record.
+            verified_index_folio_relabel = bool(
+                "master_index_and_folio" in evidence
+                and new
+                and indexed_labels == new
+            )
             # An explicit A-n/P-n/R-n opening followed immediately after the
             # proposed range by the next consecutive outer Annexure stamp is
             # a complete ownership envelope.  Index, Memo, pleading and
@@ -2059,6 +2106,10 @@ def reconcile_compiled_split(
                 and classification_supports_labels(direct, new)
                 and "outer_anchor" in direct.signals
                 and _outer_anchor_label(page_text.get(page, "")) == new[0]
+                and (
+                    new[0] != "Index"
+                    or _has_explicit_index_opening(page_text.get(page, ""))
+                )
                 and original_segment_range
                 and proposed_segment_range
                 and original_segment_range[0] == page
@@ -2086,17 +2137,53 @@ def reconcile_compiled_split(
             )
             if verified_unmapped_document:
                 evidence.append("explicit_unmapped_heading")
+            verified_front_judgment_packet = bool(
+                new == ("Impugned Order",)
+                and {"judgment_opening", "following_petition_boundary"}.issubset(
+                    evidence
+                )
+            )
             protected_segment = protected_by_page.get(page)
             protected_owner = (
                 str(protected_segment.get("category") or "")
                 if protected_segment
                 else ""
             )
+            if protected_owner in {MAIN_PETITION_PART, "Impugned Order"}:
+                opening_text = page_text.get(page, "")
+                current_filing_opening = bool(
+                    (
+                        new == ("Impugned Order",)
+                        and _has_leading_high_court_caption(opening_text)
+                    )
+                    or (
+                        _is_sci_caption(opening_text)
+                        and (anchor := _outer_anchor_label(opening_text)) is not None
+                        and any(_same_document_type(anchor, label) for label in new)
+                    )
+                    or "master_index_and_folio" in evidence
+                )
+                # Complete Petitions and Impugned Orders often reproduce
+                # headings such as AFFIDAVIT, APPLICATION and INDEX in their
+                # body. A page-local heading is not an independent outer
+                # boundary unless it belongs to the current SCI filing (or is
+                # corroborated by the master Index/folio map).
+                if not current_filing_opening:
+                    verified_internal_opening = False
+                    verified_exact_outer_relabel = False
+            protected_family_normalization = bool(
+                protected_owner in {"Application", "Applications"}
+                and new
+                and all(
+                    family_split_name(label) == "Application" for label in new
+                )
+            )
             breaks_protected_segment = bool(
                 protected_segment
                 and protected_owner
                 and _labels_match_type(old, protected_owner)
                 and not _labels_match_type(new, protected_owner)
+                and not protected_family_normalization
             )
             index_reference_conflict = bool(
                 breaks_protected_segment
@@ -2113,6 +2200,8 @@ def reconcile_compiled_split(
             if (
                 breaks_protected_segment
                 and not verified_indexed_annexure_nesting
+                and not verified_stamped_annexure_continuation
+                and not verified_index_folio_relabel
                 and not verified_stamped_annexure_envelope
                 and not verified_exact_outer_relabel
                 and not verified_unmapped_document
@@ -2310,12 +2399,17 @@ def reconcile_compiled_split(
             unambiguous_boundary_correction = bool(
                 len(new) == 1
                 and (
-                    verified_exact_outer_relabel
+                    # The protected boundary already says this is an
+                    # Application. Assigning its stable ordinal changes only
+                    # the identity within that family, not physical ownership.
+                    protected_family_normalization
+                    or verified_exact_outer_relabel
                     or verified_unmapped_document
                     or verified_stamped_annexure_envelope
                     or (
                         new[0] == "Index"
                         and _outer_anchor_label(page_text.get(page, "")) == "Index"
+                        and _has_explicit_index_opening(page_text.get(page, ""))
                     )
                     or (
                         new[0] == "Cover Page"
@@ -2438,6 +2532,12 @@ def reconcile_compiled_split(
                 and (folio := _printed_folio(page_text.get(page, "")))
                 and folio[0] == "number"
             )
+            explicit_annexure_identity = bool(
+                "annexure_stamp" in evidence
+                and len(new) == 1
+                and family_split_name(new[0]) == ANNEXURE_FAMILY
+                and annexure_label_from_text(page_text.get(page, "")) == new[0]
+            )
             lower_court_source_correction = bool(
                 "leading_lower_court_caption" in evidence
                 and "not_sci_main_petition" in evidence
@@ -2453,6 +2553,8 @@ def reconcile_compiled_split(
                 or verified_exact_outer_relabel
                 or verified_preceding_opening_continuation
                 or index_proves_annexure_identity
+                or explicit_annexure_identity
+                or verified_front_judgment_packet
                 or lower_court_source_correction
                 or verified_unmapped_document
             ) or (
@@ -2653,6 +2755,82 @@ def reconcile_compiled_split(
     )
 
     return result, changes
+
+
+def _preserve_repeated_poa_packet(
+    baseline: PagePartMap,
+    proposed: PagePartMap,
+    page_text: Mapping[int, str],
+    *,
+    page_count: int,
+) -> PagePartMap:
+    """Keep nested corporate indexes inside a model-owned PoA/BR packet.
+
+    Corporate authorisation bundles commonly repeat ``INDEX`` before every
+    board resolution or power-of-attorney body. Page-local classification can
+    otherwise alternate the outer split between Index and Undefined. Preserve
+    the contiguous PoA/BR owner only when the candidate fragmentation consists
+    solely of those weak labels, at least two internal Index openings exist,
+    and the packet contains affirmative corporate-authority language. A real
+    filing-level outer heading still terminates the packet.
+    """
+    updated = _copy_page_parts(proposed)
+    page = 1
+    packet_language = re.compile(
+        r"\b(?:power\s+of\s+attorney|board\s+resolution|"
+        r"authori[sz](?:e|ed|ation)|attorney\s+holder)\b",
+        re.IGNORECASE,
+    )
+    weak_labels = {"Index", "Undefined", "Unidentified", "other", "PoA/BR"}
+    forbidden_anchors = {
+        "Main Petition",
+        "Impugned Order",
+        "Application 1",
+        "Vakalatnama",
+        "Memo of Appearance",
+        "Filing Memo",
+        "Affidavit",
+        "AOR's Certificate",
+    }
+    while page <= page_count:
+        if parts_on_page(baseline.get(page)) != ["PoA/BR"]:
+            page += 1
+            continue
+        start = page
+        while (
+            page <= page_count
+            and parts_on_page(baseline.get(page)) == ["PoA/BR"]
+        ):
+            page += 1
+        end = page - 1
+        if end - start + 1 < 3:
+            continue
+        candidate_labels = {
+            label
+            for source_page in range(start, end + 1)
+            for label in parts_on_page(updated.get(source_page))
+        }
+        if candidate_labels - weak_labels:
+            continue
+        index_pages = [
+            source_page
+            for source_page in range(start, end + 1)
+            if "Index" in parts_on_page(updated.get(source_page))
+            or _has_explicit_index_opening(page_text.get(source_page, ""))
+        ]
+        if len(index_pages) < 2 or not any(
+            packet_language.search(page_text.get(source_page, ""))
+            for source_page in range(start, end + 1)
+        ):
+            continue
+        if any(
+            _outer_anchor_label(page_text.get(source_page, "")) in forbidden_anchors
+            for source_page in range(start + 1, end + 1)
+        ):
+            continue
+        for source_page in range(start, end + 1):
+            updated[source_page] = ["PoA/BR"]
+    return updated
 
 
 def _restore_annexed_lower_court_petitions(
@@ -2991,6 +3169,12 @@ def structure_aware_split(
             texts,
             page_count=len(units),
         )
+        proposed = _preserve_repeated_poa_packet(
+            baseline,
+            proposed,
+            texts,
+            page_count=len(units),
+        )
         # A model is constrained to the known taxonomy and can therefore force
         # a genuinely new document into the nearest familiar slot. Correct
         # that only at the start of an existing model segment: a prominent,
@@ -3038,7 +3222,12 @@ def structure_aware_split(
                 texts,
                 page_count=len(units),
             )
-            return fresh
+            return _preserve_repeated_poa_packet(
+                current,
+                fresh,
+                texts,
+                page_count=len(units),
+            )
 
         if reconciliation_mode == "legacy":
             # Diagnostic compatibility: reproduce the former aggressive

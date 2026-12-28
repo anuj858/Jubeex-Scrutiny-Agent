@@ -12,7 +12,6 @@ from extraction_review.logging_utils import safe_url_for_log
 from extraction_review.process_file import (
     FileEvent,
     SourceDocument,
-    coerce_slot_id,
     _extract_sliced_parts,
     _filename_from_url,
     _load_bundle_pdf,
@@ -21,6 +20,7 @@ from extraction_review.process_file import (
     _upload_sliced_slots,
     _upload_slot_pdf,
     clear_file_bytes_cache,
+    coerce_slot_id,
     compiled_catalog_override,
     compiled_source,
     filter_split_outputs,
@@ -660,8 +660,8 @@ async def test_compiled_extract_skips_required_slot_check(
     )
     assert payload["agent_data_id"] == "agd-compiled-2"
     event = captured["event"]
-    assert getattr(event, "require_all_slots") is False
-    assert getattr(event, "filing_type") == "SLP_CIVIL"
+    assert event.require_all_slots is False
+    assert event.filing_type == "SLP_CIVIL"
 
 
 @pytest.mark.asyncio

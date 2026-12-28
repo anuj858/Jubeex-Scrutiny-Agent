@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.render_ecs_task_for_environment import RUNTIME_SECRET_NAMES, render
+from scripts.render_ecs_task_for_environment import RUNTIME_CONFIG_DEFAULTS, render
 
 
 def test_render_rewrites_environment_and_secret_references() -> None:
@@ -62,14 +62,14 @@ def test_render_rewrites_environment_and_secret_references() -> None:
     environment = {item["name"]: item["value"] for item in container["environment"]}
     assert environment["AWS_S3_BUCKET"] == "prod-bucket"
     assert environment["SCRUTINY_DEFECTS"] == "all"
+    for name, value in RUNTIME_CONFIG_DEFAULTS.items():
+        assert environment[name] == value
     assert "JUBEEX_CALLBACK_URL" not in environment
     secrets = {item["name"]: item["valueFrom"] for item in container["secrets"]}
     assert secrets["OPENROUTER_API_KEY"] == "arn:agent:OPENROUTER_API_KEY::"
     assert secrets["LLAMA_CLOUD_API_KEY"] == "arn:llama:LLAMA_CLOUD_API_KEY::"
-    assert secrets["LLAMA_CLOUD_TIER"] == "arn:llama:LLAMA_CLOUD_TIER::"
     assert secrets["JUBEEX_API_KEY"] == "arn:api:JUBEEX_API_KEY::"
-    for name in RUNTIME_SECRET_NAMES - {"LLAMA_CLOUD_TIER"}:
-        assert secrets[name] == f"arn:agent:{name}::"
+    assert not (set(secrets) & set(RUNTIME_CONFIG_DEFAULTS))
     assert container["logConfiguration"]["options"]["awslogs-group"] == "/ecs/prod"
 
 
