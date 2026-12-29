@@ -168,6 +168,7 @@ def assign_element_ids(pages: list[PageModel]) -> list[PageModel]:
 
 
 TRUE_COPY_LINE = "/True Translated Copy/"
+TRUE_TYPED_LINE = "/True Typed Copy/"
 
 
 def is_true_copy(element: Element) -> bool:
@@ -175,7 +176,18 @@ def is_true_copy(element: Element) -> bool:
     return element.id.endswith("true_copy")
 
 
-def add_true_copy_line(pages: list[PageModel]) -> list[PageModel]:
+def true_copy_text(pages: list[PageModel]) -> str:
+    """The certification line already placed on the last page."""
+    for page in pages:
+        for element in page.elements:
+            if is_true_copy(element) and element.english:
+                return element.english
+    return TRUE_COPY_LINE
+
+
+def add_true_copy_line(
+    pages: list[PageModel], *, translated: bool = True
+) -> list[PageModel]:
     """Mark the last page. The PDF draws this in the bottom margin."""
     if pages:
         last = pages[-1]
@@ -183,7 +195,7 @@ def add_true_copy_line(pages: list[PageModel]) -> list[PageModel]:
             Element(
                 id=f"p{last.page}true_copy",
                 kind="paragraph",
-                english=TRUE_COPY_LINE,
+                english=TRUE_COPY_LINE if translated else TRUE_TYPED_LINE,
                 align="center",
             )
         )

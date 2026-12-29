@@ -1127,6 +1127,7 @@ async def create_translation(
         organization_id=body.organization_id,
         translation_id=body.translation_id,
         user_id=body.user_id,
+        translated=body.translated,
     )
     return _accept_translation(
         event,

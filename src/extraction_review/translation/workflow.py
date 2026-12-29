@@ -78,6 +78,7 @@ class TranslationEvent(StartEvent):
     organization_id: str = Field(min_length=1)
     translation_id: str = Field(min_length=1)
     user_id: str = Field(min_length=1)
+    translated: bool = True
 
     @field_validator("organization_id", "translation_id", "user_id", mode="before")
     @classmethod
@@ -276,7 +277,7 @@ class TranslationWorkflow(Workflow):
             source_language=language,
         )
         element_count = sum(len(page.elements) for page in pages)
-        add_true_copy_line(pages)
+        add_true_copy_line(pages, translated=event.translated)
         usage["reader_pages"] = source.reader_pages
         _add_cost(usage, "reader", source.usage)
         _add_cost(usage, "layout", layout_usage)

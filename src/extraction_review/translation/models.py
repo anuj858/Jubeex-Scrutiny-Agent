@@ -100,12 +100,14 @@ class TranslationIn(BaseModel):
                     "organization_id": "your-organization-id",
                     "translation_id": "your-translation-id",
                     "user_id": "your-user-profile-id",
+                    "translated": True,
                 }
             ]
         },
     )
 
     model_tier: str = "high"
+    translated: bool = True
     download_url: str | None = None
     file_url: str | None = None
     callback_url: str | None = None
@@ -125,6 +127,21 @@ class TranslationIn(BaseModel):
             if text in {"high", "low"}:
                 return text
         raise ValueError("model_tier must be high or low")
+
+    @field_validator("translated", mode="before")
+    @classmethod
+    def _translated(cls, value: object) -> bool:
+        if value is None or value == "":
+            return True
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in {"true", "1", "yes"}:
+                return True
+            if text in {"false", "0", "no"}:
+                return False
+        raise ValueError("translated must be true or false")
 
     @field_validator(
         "download_url",

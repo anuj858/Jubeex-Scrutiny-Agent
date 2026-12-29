@@ -25,7 +25,7 @@ from .html_render import (
     document_html,
     element_html,
 )
-from .page_model import TRUE_COPY_LINE, PageModel, is_true_copy
+from .page_model import PageModel, is_true_copy, true_copy_text
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def stamp_true_copy(pdf: bytes, pages: list[PageModel]) -> bytes:
         )
         page.insert_textbox(
             rect,
-            TRUE_COPY_LINE,
+            true_copy_text(pages),
             fontsize=BODY_PT,
             fontname="times-bold",
             align=pymupdf.TEXT_ALIGN_CENTER,
