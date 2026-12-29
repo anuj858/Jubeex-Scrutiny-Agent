@@ -19,6 +19,8 @@ from workflows import Context, Workflow, step
 from workflows.events import StartEvent, StopEvent
 from workflows.resource import Resource, ResourceConfig
 
+from extraction_review.billing import meter as credit_meter
+
 from .clairic_extract import extract_markdown_pack_with_clairic
 from .clients import agent_name, get_llama_cloud_client, project_id
 from .config import (
@@ -774,6 +776,7 @@ class ProcessSplitFilesWorkflow(Workflow):
         page_markdown = coerce_page_markdown(state.page_markdown)
         page_parts = coerce_page_parts(state.page_parts)
 
+        await credit_meter.begin("extraction", len(page_markdown), "filing")
         provider = extraction_provider()
         if provider == "local":
             if not page_markdown:
@@ -1308,6 +1311,11 @@ class ProcessSplitFilesWorkflow(Workflow):
             )
         )
 
+        extraction_credit = await credit_meter.begin(
+            "extraction", len(page_markdown), "filing"
+        )
+        await credit_meter.complete(extraction_credit)
+
         if pinecone_enabled() and not state.skip_index:
             index_started = start_timer()
             try:
@@ -1452,6 +1460,14 @@ async def _parse_one_file(
                 )
             )
             return part.slot_id, pages, structured, reuse_job_id, layout, None
+        parse_credit = None
+        if credit_meter.enabled():
+            pdf_data = await _download_file_bytes(client, part.file_id or "")
+            from .process_file import pdf_page_count
+
+            parse_credit = await credit_meter.begin(
+                "parsing", pdf_page_count(pdf_data), part.slot_id
+            )
         try:
             precise = slot_needs_precise_parse(part, source_parts)
             create_kwargs = parse_create_kwargs(
@@ -1509,8 +1525,10 @@ async def _parse_one_file(
                     message=f"Parsed {len(pages)} page(s) from {label}",
                 )
             )
-            return part.slot_id, pages, structured, parse_job.id, layout, usage_row
         except Exception as exc:
+            await credit_meter.release(parse_credit)
+            if isinstance(exc, credit_meter.store.CreditError):
+                raise
             logger.exception("Parse failed for %s", label)
             ctx.write_event_to_stream(
                 Status(
@@ -1519,6 +1537,8 @@ async def _parse_one_file(
                 )
             )
             return part.slot_id, {}, {}, None, {}, None
+        await credit_meter.complete(parse_credit)
+        return part.slot_id, pages, structured, parse_job.id, layout, usage_row
 
 
 async def _parse_labeled_files(

@@ -172,7 +172,7 @@ def test_reasoning_lists_all_inspected_documents_and_never_edits_order():
     ]
     reasoning = compose_reasoning(defect, response, chunks=chunks, layout=layout)
     assert "Office Report on Limitation" in reasoning
-    assert "attach an application for condonation" in reasoning
+    assert "Next step:" not in reasoning
     assert "in The Impugned Order, then" not in reasoning
 
 

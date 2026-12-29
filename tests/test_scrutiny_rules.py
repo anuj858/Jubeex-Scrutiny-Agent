@@ -502,7 +502,7 @@ def test_catalogue_declares_dependency_parts_explicitly() -> None:
     assert sum(bool(defect.dependency_parts) for defect in catalogue.defects) == 289
 
 
-def test_catalogue_ai_notes_use_canonical_operational_contract() -> None:
+def test_catalogue_ai_notes_explain_evidence_and_review_boundaries() -> None:
     catalogue = rules_mod._load_file_catalogue()
     headings = ("SCOPE", "TEST", "EVIDENCE", "DECISION", "GUARDRAILS", "RECORD")
     forbidden = (
@@ -522,10 +522,25 @@ def test_catalogue_ai_notes_use_canonical_operational_contract() -> None:
         assert "N/A:" in note
         assert "NEED REVIEW:" in note
         need_review = note.split("NEED REVIEW:", 1)[1].split("\n\nGUARDRAILS", 1)[0]
-        assert "complete manifest or complete relevant document" in need_review
-        assert "return Defect, not Need Review" in need_review
-        assert "rendered evidence remains genuinely unreadable after visual inspection" in need_review
-        assert "A missing excerpt, failed keyword search, OCR silence or unrelated missing page does not justify Need Review" in need_review
+        # Validate the evidence boundary rather than requiring identical prose
+        # in every rule. Optional alternatives must not inherit a blanket
+        # instruction to raise a defect whenever any document is absent.
+        assert re.search(
+            r"complete.{0,80}(?:manifest|document|evidence)", need_review, re.IGNORECASE
+        ), defect.check_id
+        assert re.search(
+            r"(?:unreadable|illegible).{0,80}visual inspection|"
+            r"visual inspection.{0,80}(?:unreadable|illegible)",
+            need_review,
+            re.IGNORECASE,
+        ), defect.check_id
+        assert "retriev" in need_review.casefold(), defect.check_id
+        assert "conflict" in need_review.casefold(), defect.check_id
+        assert "missing excerpt" in need_review.casefold(), defect.check_id
+        assert "ocr silence" in need_review.casefold(), defect.check_id
+        assert re.search(
+            r"does not justify|not sufficient|not proof", need_review, re.IGNORECASE
+        ), defect.check_id
         assert "legal-source gate" not in note.casefold()
         assert "rule verification pending" not in note.casefold()
         assert not any(fragment.casefold() in note.casefold() for fragment in forbidden), (

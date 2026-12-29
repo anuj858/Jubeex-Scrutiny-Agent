@@ -1577,7 +1577,7 @@ def test_conflict_review_reason_states_the_fact_not_the_mark_label() -> None:
 
     assert review_reason_for_response(response) == (
         'The "Dated" line is blank. The conflicting readings have not been '
-        'identified precisely; confirm the disputed field on the original page.'
+        "identified precisely; confirm the disputed field on the original page."
     )
 
 
@@ -1778,8 +1778,18 @@ def test_comparison_operands_accept_each_configured_source() -> None:
             8: {"document_part": "Main Petition"},
         },
         [
-            {"excerpt_id": "c1", "document_part": "Impugned Order"},
-            {"excerpt_id": "c2", "document_part": "Main Petition"},
+            {
+                "excerpt_id": "c1",
+                "document_part": "Impugned Order",
+                "page": 2,
+                "text": "Order dated 01.01.2026",
+            },
+            {
+                "excerpt_id": "c2",
+                "document_part": "Main Petition",
+                "page": 8,
+                "text": "Impugned order dated 01.01.2026",
+            },
         ],
     )
 
@@ -1841,8 +1851,18 @@ def test_comparison_result_enforces_configured_outcome() -> None:
             2: {"document_part": "Affidavit"},
         },
         [
-            {"excerpt_id": "c1", "document_part": "Main Petition"},
-            {"excerpt_id": "c2", "document_part": "Affidavit"},
+            {
+                "excerpt_id": "c1",
+                "document_part": "Main Petition",
+                "page": 1,
+                "text": "SLP (C) 10/2026",
+            },
+            {
+                "excerpt_id": "c2",
+                "document_part": "Affidavit",
+                "page": 2,
+                "text": "SLP (C) 11/2026",
+            },
         ],
     )
 
@@ -2256,7 +2276,7 @@ def test_invented_evidence_page_becomes_null() -> None:
     assert grounded.evidence[0].quote == "something that was never retrieved"
 
 
-def test_evidence_keeps_retrieved_page_when_quote_ocr_differs() -> None:
+def test_unmatched_quote_is_not_grounded_by_a_retrieved_page_alone() -> None:
     chunks = [
         {
             "record_id": "aff1",
@@ -2280,7 +2300,7 @@ def test_evidence_keeps_retrieved_page_when_quote_ocr_differs() -> None:
         ],
     )
     grounded = apply_evidence_pages(response, chunks)
-    assert grounded.evidence[0].page == 26
+    assert grounded.evidence[0].page is None
 
 
 def test_filing_location_states_page_or_page_missing() -> None:
@@ -3036,7 +3056,7 @@ def test_petitioner_in_person_profile_skips_counsel_only_requirement() -> None:
     decided = apply_accuracy_policy(
         defect,
         response,
-        {1: {"document_part": "Cover Page", "text": "PETITIONER-IN-PERSON"}},
+        {1: {"document_part": "Main Petition", "text": "PETITIONER-IN-PERSON"}},
         scope_complete=True,
         visual_required=False,
         visual_complete=False,
@@ -3593,7 +3613,7 @@ def test_unlabelled_page_does_not_prove_a_document_is_missing() -> None:
     assert missing_parts_in_layout(defect, layout) is None
 
 
-def test_address_rows_are_not_quoted_as_a_missing_address() -> None:
+def test_partial_addresses_do_not_disprove_specific_missing_components() -> None:
     defect = _scrutiny_row(
         check_id="D-63",
         defect=(
@@ -3661,10 +3681,14 @@ def test_address_rows_are_not_quoted_as_a_missing_address() -> None:
     original = list(response.evidence)
     decided = apply_supported_evidence_policy(defect, response)
 
-    assert [item.quote for item in decided.evidence] == [kept]
+    assert [item.quote for item in decided.evidence] == [
+        kept,
+        original[1].quote,
+        original[2].quote,
+    ]
     assert "Pawan Kumar Gopinath Sharma" in decided.evidence[0].quote
-    assert "PIN" not in decided.conclusion
-    assert "PIN" not in decided.elements[0].detail
+    assert "PIN" in decided.conclusion
+    assert "PIN" in decided.elements[0].detail
     assert decided.status == "defect_found"
 
     address_only = DefectResponse(
@@ -3689,8 +3713,11 @@ def test_address_rows_are_not_quoted_as_a_missing_address() -> None:
     )
     dropped = apply_supported_evidence_policy(defect, address_only)
     reviewed = apply_grounded_defect_policy(dropped)
-    assert dropped.evidence == []
-    assert reviewed.status == "needs_review"
+    assert [item.quote for item in dropped.evidence] == [
+        original[1].quote,
+        original[2].quote,
+    ]
+    assert reviewed.status == "defect_found"
 
 
 def test_reasoning_drops_a_citation_the_requirement_does_not_contain() -> None:
@@ -4486,7 +4513,7 @@ def test_reasoning_uses_published_specific_blocker_not_generic_model_text() -> N
     assert "What was checked:" in reasoning
     assert "What was found:" in reasoning
     assert "Why review is required:" in reasoning
-    assert "Next step:" in reasoning
+    assert "Next step:" not in reasoning
 
 
 def test_review_reason_translates_internal_visual_target_language() -> None:
@@ -4505,7 +4532,7 @@ def test_review_reason_translates_internal_visual_target_language() -> None:
     reason = review_reason_for_response(response)
 
     assert reason == (
-        "Not every PDF page required for this visual check was available for inspection."
+        "Visual inspection was not completed for every required PDF page."
     )
     assert "configured" not in reason.casefold()
     assert "target" not in reason.casefold()
@@ -4615,7 +4642,7 @@ def test_defect_reasoning_includes_plain_correction_step() -> None:
 
     reasoning = compose_reasoning(defect, response, evidence=response.evidence)
 
-    assert "Next step:" in reasoning
+    assert "Next step:" not in reasoning
     assert "date of execution or signing" in reasoning
     assert "Option for Jubeex" not in reasoning
 
@@ -4727,12 +4754,26 @@ async def _run_followup(monkeypatch, first: DefectResponse, **kwargs: object):
     async def call(**call_kwargs: object) -> tuple[DefectResponse, LlmUsage]:
         calls.append(call_kwargs)
         label = str(call_kwargs["request_label"])
+        labels = re.findall(r"\[(c\d+)\s*\|", str(call_kwargs.get("user_prompt") or ""))
+
+        def bind_labels(response):
+            response = response.model_copy(deep=True)
+            request = response.evidence_request
+            if request is not None and request.anchor_chunk_id == "c1" and labels:
+                request.anchor_chunk_id = labels[0]
+            for ref in response.evidence:
+                if ref.chunk_id in {"c1", "c2"}:
+                    number = int(ref.chunk_id[1:]) - 1
+                    if number < len(labels):
+                        ref.chunk_id = labels[number]
+            return response
+
         if label.endswith(":context-followup"):
             second = kwargs.get("second")
             if not isinstance(second, DefectResponse):
                 raise AssertionError("second response was not provided")
-            return second, LlmUsage(calls=1)
-        return first, LlmUsage(calls=1)
+            return bind_labels(second), LlmUsage(calls=1)
+        return bind_labels(first), LlmUsage(calls=1)
 
     from extraction_review.scrutiny import context_followup
 
@@ -4857,7 +4898,16 @@ async def test_decided_and_confident_rows_are_not_called_twice(monkeypatch) -> N
     ]
     for first in decided:
         fetched.clear()
-        result, calls = await _run_followup(monkeypatch, first)
+        result, calls = await _run_followup(
+            monkeypatch,
+            first,
+            layout={
+                4: {
+                    "document_part": "Application",
+                    "text": _application_chunk()["text"],
+                }
+            },
+        )
         assert len(calls) == 1
         assert fetched == []
         if first.status in {"defect_found", "compliant"} and first.confidence >= 0.6:
@@ -5487,3 +5537,237 @@ async def test_low_confidence_followup_defect_stays_in_review(monkeypatch) -> No
 
     assert len(calls) == 2
     assert result.status == "needs_review"
+
+
+def test_conditional_target_absence_is_a_defect_for_regular_bail() -> None:
+    defect = _scrutiny_row(
+        evaluation_config={
+            "modes": ["conditional"],
+            "conditional": {
+                "activation": {
+                    "document_parts": ["Main Petition", "Impugned Order"],
+                    "any_terms": ["regular bail", "section 483"],
+                    "none_terms": ["anticipatory bail"],
+                },
+                "target_documents": ["Custody Certificate"],
+                "on_target_missing": "defect_found",
+            },
+        },
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.8,
+        summary="The custody certificate was not evaluated.",
+        evidence=[EvidenceRef(page=2, quote="regular bail under Section 483")],
+    )
+    layout = {
+        2: {
+            "document_part": "Main Petition",
+            "text": "The second application for regular bail under Section 483 was dismissed.",
+        }
+    }
+
+    decided = apply_configured_applicability_policy(defect, response, layout)
+
+    assert decided.status == "defect_found"
+    assert "Custody Certificate" in decided.summary
+
+
+def test_conditional_activation_false_is_not_applicable() -> None:
+    defect = _scrutiny_row(
+        evaluation_config={
+            "modes": ["conditional"],
+            "conditional": {
+                "activation": {
+                    "document_parts": ["Main Petition"],
+                    "any_terms": ["section 528", "quashing"],
+                },
+                "target_documents": ["Annexures"],
+                "target_any_terms": ["fir no"],
+            },
+        },
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.7,
+        summary="Applicability was uncertain.",
+        evidence=[],
+    )
+    layout = {
+        2: {
+            "document_part": "Main Petition",
+            "text": "The second application for regular bail under Section 483 was dismissed.",
+        }
+    }
+
+    decided = apply_configured_applicability_policy(defect, response, layout)
+
+    assert decided.status == "not_applicable"
+
+
+def test_indexed_but_unfiled_annexure_is_promoted_from_review() -> None:
+    defect = _scrutiny_row(
+        defect="Annexures referred in Index / List of Dates do not match actual annexures",
+        requirement="Annexures in the Index must match the Annexures actually filed.",
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.7,
+        summary="The comparison was incomplete.",
+        evidence=[],
+    )
+    layout = {
+        1: {
+            "document_part": "Index",
+            "text": "ANNEXURE P-1 FIR\nANNEXURE P-2 bail order\nANNEXURE P-3 charge sheet",
+        },
+        2: {"document_part": "Annexure P-1", "text": "ANNEXURE P-1\nFIR"},
+        3: {
+            "document_part": "Annexure P-3",
+            "text": "ANNEXURE P-3\nCharge Sheet",
+        },
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "defect_found"
+    assert "P-2" in decided.summary
+
+
+def test_authoritative_filing_date_profile_rejects_scrutiny_date_proxy() -> None:
+    defect = _scrutiny_row(decision_profile="authoritative_filing_date")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.95,
+        summary="The filing is delayed as of the scrutiny date.",
+        elements=[
+            ElementFinding(
+                name="Condonation application",
+                state="missing",
+                detail="No condonation application is filed.",
+            )
+        ],
+        evidence=[EvidenceRef(page=1, quote="Order dated 03.08.2026")],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {1: {"document_part": "Impugned Order", "text": "Order dated 03.08.2026"}},
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "needs_review"
+    assert "filing or refiling date" in decided.review_reason
+
+
+def test_authoritative_filing_date_profile_keeps_registry_grounded_defect() -> None:
+    defect = _scrutiny_row(decision_profile="authoritative_filing_date")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.95,
+        summary="The filing was beyond limitation.",
+        elements=[
+            ElementFinding(
+                name="Condonation application",
+                state="missing",
+                detail="No condonation application is filed.",
+            )
+        ],
+        evidence=[EvidenceRef(page=1, quote="Registry filing date: 18.12.2026")],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {
+            1: {
+                "document_part": "Cover Page",
+                "text": "Registry filing date: 18.12.2026",
+            }
+        },
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "defect_found"
+
+
+def test_missing_annexure_does_not_create_independent_chronology_review() -> None:
+    defect = _scrutiny_row(
+        defect="Annexures are not filed in chronological order as per list of dates/index",
+        requirement="Each Annexure must follow the List of Dates and the Index.",
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.7,
+        summary="Chronology could not be confirmed.",
+        evidence=[],
+    )
+    layout = {
+        1: {
+            "document_part": "Index",
+            "text": "ANNEXURE P-1 FIR\nANNEXURE P-2 bail order",
+        },
+        2: {"document_part": "Annexure P-1", "text": "ANNEXURE P-1\nFIR"},
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "not_applicable"
+    assert "P-2" in decided.summary
+
+
+def test_notarial_seal_resolves_appropriate_authority_check() -> None:
+    defect = _scrutiny_row(
+        defect="Affidavit not sworn before the appropriate authority.",
+        decision_profile="notarial_authority",
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.91,
+        summary="The verification place is blank.",
+        evidence=[],
+    )
+    layout = {
+        5: {
+            "document_part": "Affidavit",
+            "text": "Sworn before me\n[seal: NOTARY PUBLIC, DELHI]",
+        }
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=True,
+        visual_complete=True,
+    )
+
+    assert decided.status == "compliant"
+    assert "notarial authority" in decided.summary

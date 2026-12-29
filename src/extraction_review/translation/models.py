@@ -114,6 +114,7 @@ class TranslationIn(BaseModel):
     organization_id: str = Field(min_length=1)
     translation_id: str = Field(min_length=1)
     user_id: str = Field(min_length=1)
+    team_id: str | None = None
 
     @field_validator("model_tier", mode="before")
     @classmethod

@@ -46,7 +46,10 @@ from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 from workflows.resource import Resource, ResourceConfig
 
+from extraction_review.billing import meter as credit_meter
+
 from .bundle_slicer import (
+    format_manifest_validation_errors,
     map_slot_pages,
     slice_bundle_pdf,
     validate_page_manifest_output,
@@ -139,9 +142,7 @@ def core_extraction_input_hash(
             {
                 "slot_id": str(getattr(part, "slot_id", "") or ""),
                 "content_identity": str(
-                    getattr(part, "file_hash", "")
-                    or getattr(part, "file_id", "")
-                    or ""
+                    getattr(part, "file_hash", "") or getattr(part, "file_id", "") or ""
                 ),
                 "page_span": getattr(part, "page_span", None) or [],
             }
@@ -1072,6 +1073,7 @@ class FileEvent(StartEvent):
     )
     workspace_id: str | None = None
     user_id: str | None = None
+    team_id: str | None = None
     file_id: str | None = None
     file_url: str | None = Field(
         default=None,
@@ -1274,6 +1276,7 @@ class BundlePrepared(StopEvent):
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
+    team_id: str | None = None
     org_id: str | None = None
     filename: str | None = None
     classify_split_seconds: float | None = None
@@ -1297,6 +1300,7 @@ class PrepareState(BaseModel):
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
+    team_id: str | None = None
     org_id: str | None = None
     source_documents: list[SourceDocument] = Field(default_factory=list)
     classification_confidence: float | None = None
@@ -1974,8 +1978,7 @@ def _refine_boundary_proposals_with_classified_openings(
         if family_split_name(category) == ANNEXURE_FAMILY:
             mark = annexure_ref_in_heading(text)
             return bool(
-                mark
-                and (category == ANNEXURE_FAMILY or mark.label == category)
+                mark and (category == ANNEXURE_FAMILY or mark.label == category)
             )
         anchor = _outer_anchor_label(text)
         return bool(
@@ -2032,9 +2035,7 @@ def _refine_boundary_proposals_with_classified_openings(
             else:
                 merged.append((start, end, category))
         covered = [
-            page
-            for start, end, _category in merged
-            for page in range(start, end + 1)
+            page for start, end, _category in merged for page in range(start, end + 1)
         ]
         complete_coverage = covered == pages
         accepted_starts: dict[int, tuple[str, str]] = {}
@@ -2493,7 +2494,9 @@ def _document_first_page_ownership(
             if dominant_category and dominant_coverage / len(pages) >= 0.8:
                 category = dominant_category
                 confidence = 0.85
-                type_evidence.append("long_cover_span_rejected_by_dominant_classification")
+                type_evidence.append(
+                    "long_cover_span_rejected_by_dominant_classification"
+                )
                 review_reasons.append("cover_page_cannot_own_long_conflicting_range")
             else:
                 category = "Undefined"
@@ -2506,9 +2509,7 @@ def _document_first_page_ownership(
         # failure modes below. Keep this deliberately contextual so an Index or
         # LOD reproduced inside an established Annexure remains nested.
         opening_anchor = _outer_anchor_label((page_texts or {}).get(pages[0], ""))
-        opening_annexure = annexure_ref_in_heading(
-            (page_texts or {}).get(pages[0], "")
-        )
+        opening_annexure = annexure_ref_in_heading((page_texts or {}).get(pages[0], ""))
         previous = segments[-1] if segments else None
         previous_category = str((previous or {}).get("category") or "")
         follows_previous = bool(previous and int(previous["end_page"]) + 1 == pages[0])
@@ -2831,29 +2832,30 @@ async def _parse_bundle_for_split(
     page_count: int,
 ) -> tuple[str, dict[int, str], Any, dict[str, Any]]:
     """Parse once, validate page coverage, then reuse that job in Split."""
-    parse_job = await client.parsing.create(
-        **_split_parse_create_kwargs(parse_config, file_id=file_id)
-    )
-    parse_job_id = str(parse_job.id)
-    await _wait_for_parse(client, parse_job_id)
-    parse_result = await client.parsing.get(
-        parse_job_id,
-        expand=["markdown", "text", "metadata", "usage"],
-        project_id=project_id,
-    )
-    page_texts = _extract_page_markdown(parse_result)
-    expected = set(range(1, page_count + 1))
-    missing = sorted(expected - set(page_texts))
-    unexpected = sorted(set(page_texts) - expected)
-    if missing or unexpected:
-        raise RuntimeError(
-            "LlamaParse page coverage does not match the source PDF: "
-            f"missing={missing}, unexpected={unexpected}, expected={page_count}"
+    async with credit_meter.stage("parsing", page_count, "compiled"):
+        parse_job = await client.parsing.create(
+            **_split_parse_create_kwargs(parse_config, file_id=file_id)
         )
-    usage = await collect_parse_usage(
-        client, parse_job_id, payload=parse_result, pages=page_count
-    )
-    return parse_job_id, page_texts, parse_result, usage
+        parse_job_id = str(parse_job.id)
+        await _wait_for_parse(client, parse_job_id)
+        parse_result = await client.parsing.get(
+            parse_job_id,
+            expand=["markdown", "text", "metadata", "usage"],
+            project_id=project_id,
+        )
+        page_texts = _extract_page_markdown(parse_result)
+        expected = set(range(1, page_count + 1))
+        missing = sorted(expected - set(page_texts))
+        unexpected = sorted(set(page_texts) - expected)
+        if missing or unexpected:
+            raise RuntimeError(
+                "LlamaParse page coverage does not match the source PDF: "
+                f"missing={missing}, unexpected={unexpected}, expected={page_count}"
+            )
+        usage = await collect_parse_usage(
+            client, parse_job_id, payload=parse_result, pages=page_count
+        )
+        return parse_job_id, page_texts, parse_result, usage
 
 
 def _compiled_parse_config() -> ParseConfig:
@@ -2902,34 +2904,35 @@ async def _parse_compiled_book(
     from .parsed_document import extract_structured_pages
 
     page_count = pdf_page_count(pdf_bytes)
-    parse_job = await client.parsing.create(
-        **_split_parse_create_kwargs(parse_config, file_id=file_id)
-    )
-    parse_job_id = str(parse_job.id)
-    await _wait_for_parse(client, parse_job_id)
-    parse_result = await client.parsing.get(
-        parse_job_id,
-        expand=["markdown", "text", "items", "metadata", "usage"],
-        project_id=project_id,
-    )
-    page_texts = _extract_page_markdown(parse_result)
-    if not _page_coverage_matches(page_texts, page_count):
-        expected = set(range(1, page_count + 1))
-        missing = sorted(expected - set(page_texts))
-        unexpected = sorted(set(page_texts) - expected)
-        raise RuntimeError(
-            "LlamaParse page coverage does not match the source PDF: "
-            f"missing={missing}, unexpected={unexpected}, expected={page_count}"
+    async with credit_meter.stage("parsing", page_count, "compiled"):
+        parse_job = await client.parsing.create(
+            **_split_parse_create_kwargs(parse_config, file_id=file_id)
         )
-    structured = extract_structured_pages(parse_result)
-    sidecar_pages = await download_sidecar_pages(grounded_items_url(parse_result))
-    layout = compact_sidecar_pages(sidecar_pages, slot_id="petition")
-    if pdf_bytes:
-        layout = merge_pdf_text_words(layout, pdf_bytes)
-    usage = await collect_parse_usage(
-        client, parse_job_id, payload=parse_result, pages=page_count
-    )
-    return parse_job_id, page_texts, structured, layout, usage
+        parse_job_id = str(parse_job.id)
+        await _wait_for_parse(client, parse_job_id)
+        parse_result = await client.parsing.get(
+            parse_job_id,
+            expand=["markdown", "text", "items", "metadata", "usage"],
+            project_id=project_id,
+        )
+        page_texts = _extract_page_markdown(parse_result)
+        if not _page_coverage_matches(page_texts, page_count):
+            expected = set(range(1, page_count + 1))
+            missing = sorted(expected - set(page_texts))
+            unexpected = sorted(set(page_texts) - expected)
+            raise RuntimeError(
+                "LlamaParse page coverage does not match the source PDF: "
+                f"missing={missing}, unexpected={unexpected}, expected={page_count}"
+            )
+        structured = extract_structured_pages(parse_result)
+        sidecar_pages = await download_sidecar_pages(grounded_items_url(parse_result))
+        layout = compact_sidecar_pages(sidecar_pages, slot_id="petition")
+        if pdf_bytes:
+            layout = merge_pdf_text_words(layout, pdf_bytes)
+        usage = await collect_parse_usage(
+            client, parse_job_id, payload=parse_result, pages=page_count
+        )
+        return parse_job_id, page_texts, structured, layout, usage
 
 
 async def _load_reused_split_parse(
@@ -2999,9 +3002,7 @@ async def _load_reused_split_parse(
     if not _page_coverage_matches(page_texts, page_count):
         page_texts = _extract_page_markdown(parse_result)
     if not _page_coverage_matches(page_texts, page_count):
-        logger.info(
-            "Saved parse %s does not cover %s source pages", job_id, page_count
-        )
+        logger.info("Saved parse %s does not cover %s source pages", job_id, page_count)
         return None
     usage = await collect_parse_usage(
         client, job_id, payload=parse_result, pages=page_count
@@ -3667,9 +3668,7 @@ async def _run_split_from_file_event(
         prior_core_extraction_hash = (
             str(meta.get("core_extraction_input_hash") or "").strip() or None
         )
-        prior_core_extraction_complete = bool(
-            meta.get("core_extraction_complete")
-        )
+        prior_core_extraction_complete = bool(meta.get("core_extraction_complete"))
         split_files = meta.get("split_files")
         if isinstance(split_files, dict):
             prior_file_ids = {
@@ -3783,10 +3782,9 @@ async def _run_split_from_file_event(
             hash_matches = bool(
                 current_hash and prior_hash and current_hash == prior_hash
             )
-            # edited false reuses every saved document. edited true reparses
-            # only a document whose file hash differs from the stored hash.
-            # A repeated slot is never that one saved document.
-            if not repeated and (not edited or hash_matches):
+            # A caller's edited flag is not content identity. Reuse requires
+            # matching hashes even when the caller says the filing is unchanged.
+            if not repeated and hash_matches:
                 reusable_slots.add(slot)
             file_id = file_id_for_uploaded_part(
                 repeated=repeated,
@@ -3895,9 +3893,7 @@ async def _run_split_from_file_event(
         )
         if slot_is_extract_source(probe, catalog):
             extraction_parts.append(part)
-    extraction_input_hash = core_extraction_input_hash(
-        filing_type, extraction_parts
-    )
+    extraction_input_hash = core_extraction_input_hash(filing_type, extraction_parts)
     extraction_current = bool(
         index_only
         and not edited
@@ -3931,9 +3927,7 @@ async def _run_split_from_file_event(
     elif index_only:
         parse_scope = "reuse_only"
     reusable_source_parts = [
-        (part.slot_id, part.page_span)
-        for part in split_parts
-        if part.page_span
+        (part.slot_id, part.page_span) for part in split_parts if part.page_span
     ]
     if source_book and reusable_source_parts:
         (
@@ -3948,18 +3942,24 @@ async def _run_split_from_file_event(
             edited=edited,
             reusable_slots=reusable_slots,
         )
-        reuse_pages.update({
-            slot: {str(page): text for page, text in pages.items()}
-            for slot, pages in sliced_pages.items()
-        })
-        reuse_layouts.update({
-            slot: {str(page): payload for page, payload in layout.items()}
-            for slot, layout in sliced_layouts.items()
-        })
-        reuse_structured.update({
-            slot: {str(page): payload for page, payload in pages.items()}
-            for slot, pages in sliced_structured.items()
-        })
+        reuse_pages.update(
+            {
+                slot: {str(page): text for page, text in pages.items()}
+                for slot, pages in sliced_pages.items()
+            }
+        )
+        reuse_layouts.update(
+            {
+                slot: {str(page): payload for page, payload in layout.items()}
+                for slot, layout in sliced_layouts.items()
+            }
+        )
+        reuse_structured.update(
+            {
+                slot: {str(page): payload for page, payload in pages.items()}
+                for slot, pages in sliced_structured.items()
+            }
+        )
         reuse_jobs.update(sliced_jobs)
         parsed_slots = list(dict.fromkeys([*parsed_slots, *sliced_slots]))
         logger.info(
@@ -4441,7 +4441,9 @@ class ProcessFileWorkflow(Workflow):
         split_mode = split_reconciliation_mode()
         output_selection = split_output_selection()
         use_python_rules = split_mode != "llama_only"
-        petition_split = (state.job_type or "").strip().lower() in PETITION_SPLIT_JOB_TYPES
+        petition_split = (
+            state.job_type or ""
+        ).strip().lower() in PETITION_SPLIT_JOB_TYPES
         use_jev = petition_split and split_engine() == "jev"
         logger.info(
             "[SplitMode] mode=%s engine=%s file=%s",
@@ -4555,6 +4557,7 @@ class ProcessFileWorkflow(Workflow):
             split_parse_usage,
             parse_seconds,
         ) = await load_and_prepare_pdf()
+        split_credit = await credit_meter.begin("split", pdf_page_count, "compiled")
         # The stable Split API accepts a completed Parse job id as file_input.
         # The one Split call sees the same OCR/layout representation that feeds
         # local deterministic validation, and its segments supply both the page
@@ -4575,7 +4578,12 @@ class ProcessFileWorkflow(Workflow):
             ctx.write_event_to_stream(
                 Status(level="info", message="Labeling pages with Jev")
             )
-            page_parts, split_job_id, llama_split, jev_usage = await split_pages_with_jev(
+            (
+                page_parts,
+                split_job_id,
+                llama_split,
+                jev_usage,
+            ) = await split_pages_with_jev(
                 {unit.pdf_page: unit.text for unit in page_units},
                 categories=categories_from_split_config(split_config),
                 page_count=pdf_page_count,
@@ -5151,17 +5159,7 @@ class ProcessFileWorkflow(Workflow):
         if not manifest_consistency["valid"]:
             raise ValueError(
                 "Split page manifest does not match final output slices: "
-                + ", ".join(
-                    str(item["code"])
-                    + (
-                        f" ({item['slot_id']} page {item['source_page']})"
-                        if item.get("slot_id") and item.get("source_page")
-                        else f" (page {item['page']})"
-                        if item.get("page")
-                        else ""
-                    )
-                    for item in manifest_consistency["errors"]
-                )
+                + format_manifest_validation_errors(manifest_consistency["errors"])
             )
         ownership["review_status"] = (
             "needs_review"
@@ -5336,6 +5334,7 @@ class ProcessFileWorkflow(Workflow):
                 ),
             )
         )
+        await credit_meter.complete(split_credit)
         return BundlePrepared(
             filing_type=catalog.filing_type,
             parts=prepared,

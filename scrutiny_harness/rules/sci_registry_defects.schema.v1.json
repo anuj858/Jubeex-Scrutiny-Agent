@@ -183,6 +183,10 @@
           "minLength": 10,
           "description": "Requirement (Basis)"
         },
+        "requirement_ai": {
+          "type": ["string", "null"],
+          "description": "Optional AI evaluation wording. Blank values fall back to the displayed requirement."
+        },
         "trigger_words": {
           "type": ["string", "null"],
           "description": "Trigger Words used to locate the required statement"

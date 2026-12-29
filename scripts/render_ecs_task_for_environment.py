@@ -102,6 +102,8 @@ def render(
     api_secret_arn: str,
     catalogue_source: str = "db",
     catalogue_source_from_secret: bool = False,
+    split_engine_from_secret: bool = False,
+    credits_admin_from_secret: bool = False,
 ) -> dict[str, Any]:
     if catalogue_source not in {"db", "json"}:
         raise ValueError("catalogue_source must be 'db' or 'json'")
@@ -143,7 +145,9 @@ def render(
         llama_secret_arn=llama_secret_arn,
         api_secret_arn=api_secret_arn,
         extra_agent_secret_names=(
-            {"SCRUTINY_CATALOGUE_SOURCE"} if catalogue_source_from_secret else None
+            ({"SCRUTINY_CATALOGUE_SOURCE"} if catalogue_source_from_secret else set())
+            | ({"SPLIT_ENGINE"} if split_engine_from_secret else set())
+            | ({"CREDITS_ADMIN_KEY"} if credits_admin_from_secret else set())
         ),
     )
     log_configuration = container.setdefault("logConfiguration", {})
@@ -181,6 +185,16 @@ def main() -> None:
         action="store_true",
         help="Read SCRUTINY_CATALOGUE_SOURCE from the agent secret",
     )
+    parser.add_argument(
+        "--split-engine-from-secret",
+        action="store_true",
+        help="Read SPLIT_ENGINE from the agent secret",
+    )
+    parser.add_argument(
+        "--credits-admin-from-secret",
+        action="store_true",
+        help="Read CREDITS_ADMIN_KEY from the agent secret for the credit API",
+    )
     args = parser.parse_args()
 
     payload = json.loads(args.source.read_text(encoding="utf-8"))
@@ -201,6 +215,8 @@ def main() -> None:
         api_secret_arn=args.api_secret_arn,
         catalogue_source=args.catalogue_source,
         catalogue_source_from_secret=args.catalogue_source_from_secret,
+        split_engine_from_secret=args.split_engine_from_secret,
+        credits_admin_from_secret=args.credits_admin_from_secret,
     )
     args.output.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
 
