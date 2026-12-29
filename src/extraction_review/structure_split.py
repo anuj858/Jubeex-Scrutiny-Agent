@@ -266,6 +266,23 @@ def _plain_markdown_cell(value: str) -> str:
     return " ".join(text.strip().split())
 
 
+def _joined_index_span(spans: list[str]) -> str:
+    """Join contiguous sub-ranges printed in one Index row (``21-22``, ``23``)."""
+    if len(spans) < 2:
+        return spans[0]
+    bounds: list[tuple[int, int]] = []
+    for span in spans:
+        match = re.fullmatch(r"(\d{1,4})(?:\s*(?:-|–|—|to)\s*(\d{1,4}))?", span, re.I)
+        if not match:
+            return spans[0]
+        start = int(match.group(1))
+        end = int(match.group(2) or start)
+        if end < start or (bounds and start != bounds[-1][1] + 1):
+            return spans[0]
+        bounds.append((start, end))
+    return f"{bounds[0][0]}-{bounds[-1][1]}"
+
+
 def _llamaparse_index_rows(markdown: str) -> list[str]:
     """Convert LlamaParse Markdown table rows into verified tabbed Index rows.
 
@@ -329,7 +346,9 @@ def _llamaparse_index_rows(markdown: str) -> list[str]:
         if len(serials) == len(spans) == len(particulars) and serials:
             candidates = zip(serials, particulars, spans)
         elif len(serials) == 1 and spans:
-            candidates = [(serials[0], _plain_markdown_cell(raw_particulars), spans[0])]
+            candidates = [
+                (serials[0], _plain_markdown_cell(raw_particulars), _joined_index_span(spans))
+            ]
         else:
             continue
         for serial, particulars_text, span in candidates:
@@ -661,6 +680,13 @@ def extract_page_units(
                 # line breaks. Once expanded, only the first row of a wrapped
                 # Markdown table remains syntactically complete.
                 index_rows = _llamaparse_index_rows(text)
+                # A next document opens with its own heading. The same words
+                # inside an Index row only list that document.
+                outside_rows = "\n".join(
+                    _plain_markdown_cell(line.lstrip("# "))
+                    for line in text.splitlines()
+                    if not (line.strip().startswith("|") and _llamaparse_index_rows(line))
+                )[:1200]
                 # Repair/audit rules operate on OCR-like plain text. Preserve
                 # table pipes and page ordering while removing presentation
                 # markup that otherwise hides headings such as
@@ -681,6 +707,10 @@ def extract_page_units(
                 explicit_master_index = bool(
                     re.search(r"(?i)\bindex\s+of\s+papers\b", text[:1200])
                     or (
+                        re.search(r"(?im)^\s*master\s+index\s*$", text[:1200])
+                        and re.search(r"(?i)\bparticulars\b", text[:1800])
+                    )
+                    or (
                         has_explicit_index_heading
                         and re.search(r"(?i)particulars\s+of\s+documents", text[:1800])
                     )
@@ -697,14 +727,14 @@ def extract_page_units(
                         r"advocate.?s\s+check\s*list|"
                         r"office\s+report\s+on\s+limitation|"
                         r"^\s*synopsis\b",
-                        text[:1200],
+                        outside_rows,
                         re.IGNORECASE | re.MULTILINE,
                     )
                 )
                 if (
                     index_rows
                     and (parsed_index_active or explicit_master_index)
-                    and not opens_next_document
+                    and (explicit_master_index or not opens_next_document)
                 ):
                     text = "INDEX\nS.No. Particulars Page No.\n" + "\n".join(index_rows)
                     parsed_index_active = True

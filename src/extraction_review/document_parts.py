@@ -698,8 +698,8 @@ def _strip_heading_markup(raw_line: str) -> str:
     """Remove LlamaParse presentation markup without changing heading text."""
     line = re.sub(r"^\s{0,3}#{1,6}\s*", "", raw_line or "")
     line = re.sub(r"</?[^>\n]+>", "", line)
-    line = re.sub(r"^\s*(?:[*_~]{1,3}\s*)+", "", line)
-    return re.sub(r"(?:\s*[*_~]{1,3})+\s*$", "", line).strip()
+    line = re.sub(r"^\s*[*_~][*_~\s]*", "", line)
+    return re.sub(r"(?<![*_~\s])\s*[*_~][*_~\s]*$", "", line).strip()
 
 
 # OCR: ANNEXURE - E-1, ANNEXURE-:-- E-5, ANNEXURE-P/4, ANNEXURE P-1.
@@ -888,6 +888,26 @@ def _looks_like_bank_transfer_form(text: str) -> bool:
     )
 
 
+_COPY_BANNER_STAMP_RE = re.compile(
+    r"^[\s/(\[\-]*(?P<banner>(?:(?:true|translated|typed|certified|english|official|"
+    r"translation|copy|copies|of|and|&)\s+){1,5}(?:copy|copies|translation))"
+    r"[\s/)\]:|\-–—]*(?P<stamp>annexure\b.*)$",
+    re.IGNORECASE,
+)
+
+
+def _split_copy_banner_stamp(line: str) -> list[str]:
+    """Separate ``TRANSLATED COPY ANNEXURE 1`` into its two printed headings."""
+    match = _COPY_BANNER_STAMP_RE.match(line)
+    if not match:
+        return [line]
+    stamp = _strip_heading_markup(match.group("stamp"))
+    title = _ANNEXURE_TITLE_LINE_RE.match(stamp)
+    if not title or stamp[title.end() :].strip(" .;:-~_|*"):
+        return [line]
+    return [match.group("banner").strip(), stamp]
+
+
 def _annexure_mark_from_title_or_stamp(
     text: str, *, require_series: bool = False
 ) -> AnnexureMark | None:
@@ -897,6 +917,9 @@ def _annexure_mark_from_title_or_stamp(
         for line in (text or "").splitlines()
         if (normalized := _strip_heading_markup(line))
     ]
+    lines = [
+        part for line in lines[:6] for part in _split_copy_banner_stamp(line)
+    ] + lines[6:]
     if not lines:
         return None
     nested_exhibits = _looks_like_lower_court_exhibit_list(text)
