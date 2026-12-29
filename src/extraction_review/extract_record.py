@@ -257,9 +257,7 @@ def _walk_for_confidence(value: Any) -> list[float]:
     if isinstance(value, dict):
         for key, nested in value.items():
             lowered = str(key).lower()
-            if lowered in {"confidence", "score", "overall_confidence"}:
-                scores.extend(_walk_for_confidence(nested))
-            elif isinstance(nested, (dict, list)):
+            if lowered in {"confidence", "score", "overall_confidence"} or isinstance(nested, (dict, list)):
                 scores.extend(_walk_for_confidence(nested))
         return scores
     if isinstance(value, list):

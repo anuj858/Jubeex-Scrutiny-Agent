@@ -70,8 +70,6 @@ from extraction_review.process_split_files import (
     parse_create_kwargs,
 )
 from extraction_review.split_upload import (
-    PETITION_PACK_FIRST_PAGES,
-    PETITION_PACK_LAST_PAGES,
     UNDEFINED_SLOT_ID,
     FieldSources,
     SplitPartInput,

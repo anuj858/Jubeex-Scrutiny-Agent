@@ -489,7 +489,7 @@ def test_signature_check_sends_the_last_page_and_its_text() -> None:
         inspect_parts=["Annexures"],
     )
     rows = [
-        (index, f"Annexure P-1", "ann", index, f"body {index}")
+        (index, "Annexure P-1", "ann", index, f"body {index}")
         for index in range(1, 6)
     ]
     rows[-1] = (5, "Annexure P-1", "ann", 5, "Signed by the deponent")

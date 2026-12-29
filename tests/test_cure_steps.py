@@ -1,4 +1,4 @@
-from extraction_review.scrutiny.prompts import display_cure_steps, _cure_aim
+from extraction_review.scrutiny.prompts import _cure_aim, display_cure_steps
 
 
 def test_display_cure_steps_keeps_catalogue_substance() -> None:

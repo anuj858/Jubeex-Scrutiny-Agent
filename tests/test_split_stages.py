@@ -9,8 +9,8 @@ from extraction_review.process_file import (
     _boundary_proposals_from_exchange,
     _classification_call_evidence,
     _combined_split_configuration,
-    _split_page_review_reasons,
     _segment_classification_report,
+    _split_page_review_reasons,
 )
 from extraction_review.structure_split import PageUnit, classify_complete_segments
 

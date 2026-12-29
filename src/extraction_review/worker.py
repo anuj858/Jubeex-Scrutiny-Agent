@@ -33,6 +33,8 @@ from .queue import (
 from .s3_artifacts import set_job_context
 from .scrutiny_workflow import ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
+from .translation.workflow import TranslationEvent
+from .translation.workflow import workflow as translation_workflow
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -129,6 +131,8 @@ def _job_from_message(message: dict[str, Any]) -> JobState:
         job_kind = "scrutiny"
     elif kind == "annexure_index":
         job_kind = "annexure_index"
+    elif kind == "translation":
+        job_kind = "translation"
     else:
         job_kind = "process_file"
     job = JobState(
@@ -141,7 +145,7 @@ def _job_from_message(message: dict[str, Any]) -> JobState:
     job.callback_url = message.get("callback_url")
     job.event_id = str(message.get("event_id") or uuid.uuid4())
     callback_kind = str(message.get("callback_kind") or "").strip()
-    if callback_kind in {"scrutiny", "process_file", "annexure_index"}:
+    if callback_kind in {"scrutiny", "process_file", "annexure_index", "translation"}:
         job.callback_kind = callback_kind  # type: ignore[assignment]
     prior = load_job_status(job_id)
     if prior:
@@ -193,7 +197,12 @@ async def process_message(message: dict[str, Any]) -> None:
     job_id = str(message.get("job_id") or "").strip()
     if not job_id:
         raise ValueError("SQS job requires job_id and event object")
-    if message.get("kind") not in {"process_file", "scrutiny", "annexure_index"}:
+    if message.get("kind") not in {
+        "process_file",
+        "scrutiny",
+        "annexure_index",
+        "translation",
+    }:
         raise ValueError(f"Unsupported SQS job kind: {message.get('kind')!r}")
     # Terminal replays need the lease too. Otherwise two redeliveries can send
     # the same callback while an active worker is persisting completion.
@@ -265,6 +274,8 @@ async def _process_claimed_message(message: dict[str, Any], lease: JobLease) -> 
         handler = scrutiny_workflow.run(start_event=ScrutinyEvent(**event))
     elif job.kind == "annexure_index":
         handler = annexure_index_workflow.run(start_event=AnnexureIndexEvent(**event))
+    elif job.kind == "translation":
+        handler = translation_workflow.run(start_event=TranslationEvent(**event))
     else:
         handler = process_file_workflow.run(start_event=FileEvent(**event))
     stop_heartbeat = asyncio.Event()

@@ -351,10 +351,8 @@ def _column_values(lines: list[str]) -> list[str] | None:
 
 def _pipe_cells(line: str) -> list[str]:
     raw = line.strip()
-    if raw.startswith("|"):
-        raw = raw[1:]
-    if raw.endswith("|"):
-        raw = raw[:-1]
+    raw = raw.removeprefix("|")
+    raw = raw.removesuffix("|")
     cells: list[str] = []
     for cell in raw.split("|"):
         text = _BR_RE.sub(" ", cell)

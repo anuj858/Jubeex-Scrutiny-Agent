@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadWriteTranslationArtifacts",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::jubeex-893338224943-ap-south-1-an/org/*/translation/*",
+        "arn:aws:s3:::jubeex-893338224943-ap-south-1-an/translation-cache/*"
+      ]
+    }
+  ]
+}

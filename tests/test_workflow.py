@@ -170,6 +170,7 @@ async def test_split_petition_skips_classify(
     fake: Any,
 ) -> None:
     monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
+    monkeypatch.setenv("SPLIT_ENGINE", "jev")
     monkeypatch.setattr(
         "extraction_review.process_file._extract_sliced_parts",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("extract")),
@@ -195,6 +196,103 @@ async def test_split_petition_skips_classify(
     assert isinstance(result, BundlePrepared)
     assert result.filing_type == "SLP_CIVIL"
     assert result.agent_data_id is None
+    assert result.job_type == "split_petition"
+
+
+@pytest.mark.asyncio
+async def test_split_petition_jev_skips_llama_split(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: Any,
+) -> None:
+    monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
+    monkeypatch.setenv("SPLIT_ENGINE", "jev")
+    saved: dict[str, object] = {}
+
+    async def fail_llama_split(*_args, **_kwargs):
+        raise AssertionError("LlamaSplit must not run for Jev")
+
+    async def fake_jev(page_texts, *, categories, page_count, client=None):
+        from extraction_review.jev_split import (
+            exchange_from_segments,
+            page_parts_from_segments,
+            segments_from_labels,
+        )
+        from extraction_review.llm import LlmUsage
+
+        labels = {page: "Cover Page" for page in range(1, page_count + 1)}
+        segments = segments_from_labels(labels, page_count=page_count)
+        return (
+            page_parts_from_segments(segments),
+            "jev",
+            exchange_from_segments(segments, categories=categories),
+            LlmUsage(model="typesafe/jev-1.16", calls=1),
+        )
+
+    def capture_upload(step, payload, **_kwargs):
+        saved["step"] = step
+        saved["payload"] = payload
+        return {"url": "https://example.test/split.json"}
+
+    monkeypatch.setattr(
+        "extraction_review.process_file._split_page_parts", fail_llama_split
+    )
+    monkeypatch.setattr(
+        "extraction_review.jev_split.split_pages_with_jev", fake_jev
+    )
+    monkeypatch.setattr(
+        "extraction_review.process_file.upload_step_json", capture_upload
+    )
+    file_id = fake.files.preload(path="tests/files/test.pdf")
+    handler = process_file_workflow.run(
+        start_event=FileEvent(
+            job_type="split_petition",
+            filing_type="SLP_CIVIL",
+            file_id=file_id,
+        )
+    )
+    result = await handler
+    assert isinstance(result, BundlePrepared)
+    assert result.job_type == "split_petition"
+    payload = saved["payload"]
+    assert isinstance(payload, dict)
+    assert saved["step"] == "split"
+    for key in (
+        "job_type",
+        "filing_type",
+        "filename",
+        "parts",
+        "slot_pages",
+        "split_audit",
+        "split_review",
+        "usage",
+    ):
+        assert key in payload
+    assert "jev" in payload["usage"]
+
+
+@pytest.mark.asyncio
+async def test_split_petition_llama_skips_jev(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: Any,
+) -> None:
+    monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
+    monkeypatch.setenv("SPLIT_ENGINE", "llama")
+
+    async def fail_jev(*_args, **_kwargs):
+        raise AssertionError("Jev must not run when SPLIT_ENGINE=llama")
+
+    monkeypatch.setattr(
+        "extraction_review.jev_split.split_pages_with_jev", fail_jev
+    )
+    file_id = fake.files.preload(path="tests/files/test.pdf")
+    result = await process_file_workflow.run(
+        start_event=FileEvent(
+            job_type="split_petition",
+            filing_type="SLP_CIVIL",
+            file_id=file_id,
+        )
+    )
+    assert isinstance(result, BundlePrepared)
     assert result.job_type == "split_petition"
 
 

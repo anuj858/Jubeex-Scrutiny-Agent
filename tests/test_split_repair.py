@@ -3255,6 +3255,23 @@ def test_defect_curing_declaration_is_not_aor_certificate() -> None:
     assert _outer_anchor_label(certificate) == "AOR's Certificate"
 
 
+def test_petitioner_in_person_defect_declaration_is_aor_declaration() -> None:
+    from extraction_review.split_repair import _outer_anchor_label
+
+    declaration = (
+        "DECLARATION\n"
+        "DIARY NO. 43853 OF 2025\n"
+        "I hereby declared that all defects have been duly cured. Whatever has been "
+        "added/modified in the petition is the result of curing of defects and nothing "
+        "else. Except curing the defects, nothing has been done. Paperbooks are "
+        "complete in all respects.\n"
+        "Dated: 05.09.2025\n"
+        "(Lakhan Mucchal)\n"
+        "Petitioner-in-Person"
+    )
+    assert _outer_anchor_label(declaration) == "AOR's Declaration"
+
+
 def test_repair_separates_declaration_and_certificate_pages() -> None:
     texts = {
         3: (
@@ -4064,6 +4081,36 @@ def test_defect_007_restores_order_sheet_listing_and_annexure_boundaries() -> No
     assert repaired[18] == ["Application 1"]
 
 
+def test_index_folio_owns_any_listed_document() -> None:
+    """A printed folio inside an Index range keeps that listed document."""
+    from extraction_review.split_repair import assign_pages_from_index_folios
+
+    page_parts = {
+        1: ["Cover Page"],
+        2: ["Index"],
+        3: ["Main Petition"],
+        4: ["Index"],
+        5: ["Record of Proceedings"],
+    }
+    page_text = {
+        1: "IN THE SUPREME COURT OF INDIA\nPAPER BOOK",
+        2: (
+            "INDEX\nS. No. Particulars Page No.\n"
+            "1. APPLICATION SEEKING CLARIFICATION 1-2\n"
+            "2. Annexure-A1 Copy of the order 3-4\n"
+        ),
+        3: "MISCELLANEOUS APPLICATION\n1",
+        4: "RECORD OF PROCEEDINGS\ncontinued list\n3",
+        5: "The Court directed notice.\n4",
+    }
+    placed = assign_pages_from_index_folios(page_parts, page_text, b"", 5)
+    assert placed[1] == ["Cover Page"]
+    assert placed[2] == ["Index"]
+    assert placed[3] == ["Application 1"]
+    assert placed[4] == ["Annexure A-1"]
+    assert placed[5] == ["Annexure A-1"]
+
+
 def test_defect_007_listed_heading_is_a_direct_listing_anchor() -> None:
     """Accept both printed variants as the canonical Listing Proforma."""
     from extraction_review.split_repair import _looks_like_listing_proforma
@@ -4076,7 +4123,7 @@ def test_defect_007_index_reconciliation_keeps_listed_performa_heading(
     monkeypatch,
 ) -> None:
     """A misread Index folio must not delete the directly headed first page."""
-    import extraction_review.split_repair as split_repair
+    from extraction_review import split_repair
     from extraction_review.split_audit import IndexPrintedRow
 
     monkeypatch.setattr(

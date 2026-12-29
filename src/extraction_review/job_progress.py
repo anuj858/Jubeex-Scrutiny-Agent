@@ -61,6 +61,13 @@ _ANNEXURE_INDEX_RULES: list[tuple[int, str, tuple[str, ...]]] = [
     (92, "finalize", ("complete",)),
 ]
 
+_TRANSLATION_RULES: list[tuple[int, str, tuple[str, ...]]] = [
+    (20, "read", ("reading",)),
+    (40, "layout", ("layout",)),
+    (60, "translate", ("translat",)),
+    (85, "reflow", ("reflow",)),
+]
+
 _last_write_at: dict[str, float] = {}
 _WRITE_MIN_INTERVAL_S = 2.0
 
@@ -72,6 +79,8 @@ def progress_for_status(message: str, *, kind: str = "process_file") -> tuple[in
         rules = _SCRUTINY_RULES
     elif kind == "annexure_index":
         rules = _ANNEXURE_INDEX_RULES
+    elif kind == "translation":
+        rules = _TRANSLATION_RULES
     else:
         rules = _PROCESS_RULES
     best_pct = 5

@@ -330,6 +330,17 @@ def parse_index_rows(index_text: str) -> list[IndexRow]:
     # Flatten OCR line-breaks inside a row: join lines that don't start a new serial.
     # Tab-separated rows come from verified PDF table cells. Keep the page
     # column separate from dates, case numbers and section numbers in prose.
+    markdown_rows = _markdown_index_rows(index_text)
+    if markdown_rows:
+        return [
+            IndexRow(
+                particulars=row.particulars,
+                start_page=row.start if row.kind == "number" else 0,
+                end_page=row.end if row.kind == "number" else 0,
+                mapped_part=row.mapped_part,
+            )
+            for row in markdown_rows
+        ]
     if any(re.match(r"^\d+[.),]\t", line) for line in index_text.splitlines()):
         rows = []
         for line in index_text.splitlines():
@@ -354,7 +365,16 @@ def parse_index_rows(index_text: str) -> list[IndexRow]:
         stripped = line.strip()
         if not stripped:
             continue
-        if re.match(r"^\d{1,3}[.),](?:\s+|$)", stripped) or not merged:
+        starts_row = bool(re.match(r"^\d{1,3}[.),](?:\s+|$)", stripped))
+        starts_document = bool(
+            re.match(
+                r"(?i)^(?:annexure\b|vakalatnama\b|application\b|affidavit\b|"
+                r"synopsis\b|index\b|filing\s+memo\b)",
+                stripped,
+            )
+        )
+        page_only = bool(re.fullmatch(r"\d{1,4}(?:\s*[-–—]\s*\d{1,4}[A-Za-z]?)?", stripped))
+        if starts_row or starts_document or page_only or not merged:
             merged.append(stripped)
         else:
             merged[-1] = f"{merged[-1]} {stripped}"
@@ -371,6 +391,7 @@ def parse_index_rows(index_text: str) -> list[IndexRow]:
         if "page no" in folded or folded.startswith("particulars"):
             continue
         start_raw = match.group("start")
+        trailing_page = False
         if not start_raw:
             # Try to pull a trailing page span out of the body (OCR glue).
             trailing = re.search(r"(\d{1,4})(?:\s*[-–—/]\s*(\d{1,4}))?\s*$", body)
@@ -390,6 +411,7 @@ def parse_index_rows(index_text: str) -> list[IndexRow]:
                 start = int(trailing.group(1))
                 end = int(trailing.group(2) or start)
                 body = body[: trailing.start()].strip(" -–—/")
+                trailing_page = True
             else:
                 # Still keep mapped rows without pages for missing-in-file checks.
                 mapped = map_index_particulars_to_part(body)
@@ -412,11 +434,15 @@ def parse_index_rows(index_text: str) -> list[IndexRow]:
             end = int(end_raw) if end_raw else start
         # A final year, date component, annexure ID or case number is part of
         # the description, not an implicit page column.
+        date_ending = re.search(r"\d[./]\s*$", body)
+        case_ending = re.search(
+            r"(?:\bno\.?|\bsection|\bof|[A-Z][- /])\s*$", body, re.IGNORECASE
+        )
+        captured_page = trailing_page or bool(start_raw)
         if start == end and (
             1900 <= start <= 2099
-            or re.search(
-                r"(?:\bno\.?|\bsection|\bof|\d[./]|[A-Z][- /])\s*$", body, re.IGNORECASE
-            )
+            or case_ending
+            or (date_ending and not captured_page)
             or _ANNEXURE_IN_INDEX_RE.fullmatch(original_body)
         ):
             body = original_body
@@ -517,6 +543,9 @@ def _printed_span_from_token(token: str) -> IndexPrintedRow | None:
 
 
 def _span_only_line(line: str) -> list[IndexPrintedRow]:
+    # ``14.`` is an Index serial on its own line, not printed page 14.
+    if re.fullmatch(r"\d{1,3}[.)]", line.strip()):
+        return []
     whole = _printed_span_from_token(
         re.sub(r"\s+to\s+", "-", line.strip(), flags=re.IGNORECASE)
     )
@@ -546,6 +575,39 @@ def _dedupe_spans(spans: Sequence[IndexPrintedRow]) -> list[IndexPrintedRow]:
     return unique
 
 
+def _markdown_index_rows(index_text: str) -> list[IndexPrintedRow]:
+    """Read a LlamaParse markdown Index table: serial, particulars, page span."""
+    rows: list[IndexPrintedRow] = []
+    for line in (index_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if len(cells) < 3 or not re.fullmatch(r"\d+[.)]", cells[0]):
+            continue
+        span = None
+        for cell in reversed(cells[2:]):
+            spans = _span_only_line(cell.replace("–", "-").replace("—", "-"))
+            if len(spans) == 1:
+                span = spans[0]
+                break
+        if span is None:
+            continue
+        particulars = re.sub(r"<br\s*/?>", " ", cells[1], flags=re.IGNORECASE)
+        particulars = re.sub(r"[*_]+", "", particulars).strip()
+        rows.append(
+            IndexPrintedRow(
+                mapped_part=map_index_particulars_to_part(particulars),
+                particulars=particulars,
+                kind=span.kind,
+                start=span.start,
+                end=span.end,
+                end_suffix=span.end_suffix,
+            )
+        )
+    return rows
+
+
 def index_rows_with_printed_pages(index_text: str) -> list[IndexPrintedRow]:
     """Attach Index page numbers, including a column the OCR split off the rows.
 
@@ -553,6 +615,9 @@ def index_rows_with_printed_pages(index_text: str) -> list[IndexPrintedRow]:
     lines like ``37-48`` and ``61-63B``. They are zipped onto the rows that
     lost their page numbers, from the bottom, and only when the counts match.
     """
+    markdown_rows = _markdown_index_rows(index_text)
+    if markdown_rows:
+        return markdown_rows
     tabbed_lines = [
         line for line in index_text.splitlines() if re.match(r"^\d+[.),]\t", line)
     ]
@@ -738,6 +803,58 @@ def index_rows_with_printed_pages(index_text: str) -> list[IndexPrintedRow]:
             start=row.start_page,
             end=row.end_page,
             end_suffix="",
+        )
+        key = (
+            _fold(candidate.particulars),
+            candidate.start,
+            candidate.end,
+            candidate.mapped_part,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        aligned.append(candidate)
+    annex_direct = [
+        row
+        for row in direct_rows
+        if str(row.mapped_part or "").startswith("Annexure ")
+    ]
+    if annex_direct and all(row.start_page > 0 for row in annex_direct):
+        for row in annex_direct:
+            candidate = IndexPrintedRow(
+                mapped_part=row.mapped_part,
+                particulars=row.particulars,
+                kind="number",
+                start=row.start_page,
+                end=row.end_page,
+            )
+            key = (
+                _fold(candidate.particulars),
+                candidate.start,
+                candidate.end,
+                candidate.mapped_part,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            aligned.append(candidate)
+    for row in direct_rows:
+        letter = re.search(
+            r"\b([A-Za-z])\s*[-–—]\s*([A-Za-z])\s*$",
+            row.particulars or "",
+        )
+        if not letter or not row.mapped_part:
+            continue
+        start = letter_folio_number(letter.group(1))
+        end = letter_folio_number(letter.group(2))
+        if end < start:
+            start, end = end, start
+        candidate = IndexPrintedRow(
+            mapped_part=row.mapped_part,
+            particulars=row.particulars,
+            kind="letter",
+            start=start,
+            end=end,
         )
         key = (
             _fold(candidate.particulars),

@@ -44,6 +44,7 @@ from .split_audit import (
     aligned_index_printed_rows,
     collect_expected_annexures,
     collect_index_annexure_entries,
+    normalize_annexure_part_label,
 )
 from .split_pdf_layout import annexure_cited_page_ranges
 from .split_pdf_layout import index_printed_folio as _index_printed_folio
@@ -88,7 +89,7 @@ _COURT_BODY_START_RE = re.compile(
     r"questions\s+of\s+law\b|grounds\s*[:.-]?$)"
 )
 _OFFICE_REPORT_RE = re.compile(
-    r"office report on limita(?:t)?ion|o/?r on limita(?:t)?ion", re.I
+    r"office report on limita(?:t)?ion|o/?r on limita(?:t)?ion", re.IGNORECASE
 )
 _OFFICE_REPORT_HEADING_RE = re.compile(
     r"(?mi)^\s*[^A-Za-z0-9\s]{0,3}(?:office\s+report\s+on\s+limita(?:t)?ion|"
@@ -105,41 +106,41 @@ _LISTING_RE = re.compile(
     r"first\s+(?:proforma|performa)|"
     r"performa\s+for\s+first\s+listing|"
     r"(?m:^\s*(?:proforma|performa)\s*$)",
-    re.I,
+    re.IGNORECASE,
 )
 # Printed folio letters (B, M, etc.) often occupy the line immediately before
 # the section heading. Accept those prefixes so the heading remains an anchor.
 _FOLIO_PREFIX = r"(?:(?:[A-Z]{1,2}|[IVX]{1,4})\s*\n\s*){0,2}"
-_SYNOPSIS_RE = re.compile(rf"(?m)^\s*{_FOLIO_PREFIX}synopsis\b", re.I)
+_SYNOPSIS_RE = re.compile(rf"(?m)^\s*{_FOLIO_PREFIX}synopsis\b", re.IGNORECASE)
 # Heading only. Affidavit verification and checklists mention "list of dates"
 # in a sentence; that must not open the List of Dates slot.
 _LOD_RE = re.compile(
     rf"(?m)^\s*{_FOLIO_PREFIX}(?:list of dates(?:\s*(?:and|&)\s*events)?|list of events)\b",
-    re.I,
+    re.IGNORECASE,
 )
-_APPENDIX_RE = re.compile(r"(?m)^\s*appendix\b", re.I)
+_APPENDIX_RE = re.compile(r"(?m)^\s*appendix\b", re.IGNORECASE)
 _RECORD_RE = re.compile(
     # OCR: RECORD OF PROCE.J:o:DINGS / PROCEED1NGS
     r"record\s+of\s+proce[\w.:;]*",
-    re.I,
+    re.IGNORECASE,
 )
 _RECORD_NOTICE_RE = re.compile(
     r"whereas\s+the\s+petition|"
     r"listed\s+for\s+hearing\s+before\s+this\s+court|"
     r"court\s+was\s+pleased\s+to\s+pass|"
     r"delivery[_\s]*mode",
-    re.I,
+    re.IGNORECASE,
 )
 # Paper-book "Index of Record of Proceedings" blank form (dates/pages table).
 _ROP_INDEX_FORM_RE = re.compile(
     r"date of record of proceedings?|"
     r"dates?\s+of\s+(?:the\s+)?proceedings?\s+pages?|"
     r"sl\s*no\.?\s*.{0,40}date of record",
-    re.I,
+    re.IGNORECASE,
 )
 _ROP_BLANK_INDEX_HEADING_RE = re.compile(
     r"^\s*index\s*(?:of\s+)?[-–—:]?\s*record\s+of\s+proce[\w.:;]*",
-    re.I,
+    re.IGNORECASE,
 )
 # Registry-issued SCI order sheet (often annexed as P-n after the petition).
 # Do NOT match bare "Court No. 1, Shimla" inside Index rows — require ITEM NO /
@@ -150,11 +151,11 @@ _SCI_COURT_ROP_RE = re.compile(
     r"petition\(s\)\s+for\s+special\s+leave|"
     r"s\s+u\s+p\s+r\s+e\s+m\W*\s*c\s+o\s+u\s+r\s+t\s+o\s+f\s+i\s+n\s+d\s+i\s+a|"
     r"chamber\s+matter\s+section",
-    re.I,
+    re.IGNORECASE,
 )
 _FILING_MEMO_RE = re.compile(
     r"(?m)^\s*[\[(]?\s*(?:filing memo|index of filing|filing index|index of documents)\b",
-    re.I,
+    re.IGNORECASE,
 )
 _CUSTODY_CERTIFICATE_RE = re.compile(
     r"(?mi)^\s*[^A-Za-z0-9\s]{0,3}custody\s+certificate\s*$"
@@ -239,12 +240,12 @@ _EFILE_COURT_FEE_RE = re.compile(
     r"cash\s*&?\s*accounts.{0,240}received\s+from.{0,240}rupees|"
     r"e-?filing\s+no\..{0,500}payment\s+details.{0,200}court\s+fee|"
     r"receipts?\s+no\..{0,100}court\s+fee",
-    re.I | re.S,
+    re.IGNORECASE | re.DOTALL,
 )
 _MAIN_PARTY_DETAILS_RE = re.compile(
     r"\b(?:s\s*/\s*o|d\s*/\s*o|w\s*/\s*o|aged\s+about|r\s*/\s*o)\b|"
     r"^\s*1[.)]\s+[^\n]{1,120}(?:through|director|building|road|estate)\b",
-    re.I | re.M,
+    re.IGNORECASE | re.MULTILINE,
 )
 _AOR_CERT_RE = re.compile(
     r"confined\s+on(?:ly|iy)(?:\s+\w{1,3})?\s+to\s+the\s+pleadings|"
@@ -284,19 +285,19 @@ _MONTH_NUM = {
 _SCI_CHECKLIST_RE = re.compile(
     r"(?m)advocate'?s?\s+check[\s\-]*list|check[\s\-]*list.*supreme court|"
     r"^\s*check[\s\-]*list\b",
-    re.I,
+    re.IGNORECASE,
 )
 _STATE_CHECKLIST_RE = re.compile(
     r"check[\s\-]*list.*(?:housing societ|co-?operative|registration of)|"
     r"commissioner for co-?operation",
-    re.I,
+    re.IGNORECASE,
 )
 # Listing Proforma page 2 (sections 8–11) is often misread as Advocate's Checklist.
 _LISTING_CONTINUATION_RE = re.compile(
     r"land acquisition matters|tax matters|special category|"
     r"vehicle number\b|period of sentence undergone|"
     r"similar disposed of|not to be listed before",
-    re.I,
+    re.IGNORECASE,
 )
 _LISTING_FIELD_CUES = (
     r"\bcentral act\b|\bstate act\b|\bcentral rule\b|\bstate rule\b",
@@ -324,7 +325,7 @@ _PARTY_SCHEDULE_RE = re.compile(
     r"respondent\s+no\.|petitioner\s+no\.|"
     r"positi[o0]n\s+of\s+(?:the\s+)?pa|"
     r"(?:^|\n)\s*\d{1,2}\.\s*.{0,120}(?:s/?o|d/?o|w/?o|age\s+\d+)",
-    re.I,
+    re.IGNORECASE,
 )
 # Form-28 body cues. Do NOT use "prayer for interim relief" alone — covers print
 # "(WITH PRAYER FOR INTERIM RELIEF)" in the caption.
@@ -334,20 +335,20 @@ _FORM28_BODY_RE = re.compile(
     r"most respectfully showeth|position of (?:the )?parties|"
     r"positi[o0]n\s+of\s+(?:the\s+)?pa|"
     r"humble petition of the|declaration in terms of rule",
-    re.I,
+    re.IGNORECASE,
 )
 # Document-start only — not Synopsis/LOD phrases like "true copy of the order … ANNEXURE".
 _IMPUGNED_ORDER_RE = re.compile(
     r"(?m)^\s*(?:certified\s+copy\s+of\s+(?:the\s+)?)?impugned\s+"
     r"(?:final\s+)?(?:order|judgment|judgement)\b",
-    re.I,
+    re.IGNORECASE,
 )
 _INDEX_CONTINUATION_RE = re.compile(
     r"(?mi)^\s*\d{1,2}\.\s+.*"
     r"(?:special leave|petition|annexure|appendix|affidavit|"
     r"vakalat|application|memo of|office report|listing|synopsis)",
 )
-_APPEARANCE_RE = re.compile(r"(?mi)^\s*memo(?:randum)?\s+of\s+app.{0,4}rance\b", re.I)
+_APPEARANCE_RE = re.compile(r"(?mi)^\s*memo(?:randum)?\s+of\s+app.{0,4}rance\b", re.IGNORECASE)
 _NEAR_BLANK_RE = re.compile(r"^[\s\d\.]*$")
 
 # Outer SCI paper-book parts: keep the first contiguous run, not the longest.
@@ -460,10 +461,14 @@ def _looks_like_aor_declaration(text: str) -> bool:
             "curing of defects",
             "curing the defects",
             "paper books are complete",
+            "paperbooks are complete",
         )
     )
     signed_by_aor = "advocate for petitioner" in folded or (
         "signature" in folded and ("advocate" in folded or "aor" in folded)
+    )
+    signed_in_person = (
+        "petitioner-in-person" in folded or "petitioner in person" in folded
     )
     # Native text from scanned refiling declarations can separate the three
     # change verbs with inconsistent slashes/spaces and spell "Paperbooks" as
@@ -477,7 +482,7 @@ def _looks_like_aor_declaration(text: str) -> bool:
         )
         and "defect" in folded
     )
-    return signed_by_aor and (cues >= 2 or changes_for_defects)
+    return (signed_by_aor or signed_in_person) and (cues >= 2 or changes_for_defects)
 
 
 def _is_sci_caption(text: str) -> bool:
@@ -805,7 +810,7 @@ def _looks_like_listing_proforma(text: str) -> bool:
         return True
     folded = _fold(text[:4000])
     return (
-        sum(bool(re.search(pattern, folded, re.I)) for pattern in _LISTING_FIELD_CUES)
+        sum(bool(re.search(pattern, folded, re.IGNORECASE)) for pattern in _LISTING_FIELD_CUES)
         >= 3
     )
 
@@ -934,7 +939,7 @@ def _looks_like_preface_narrative_continuation(text: str) -> bool:
         r"\bimpugned (?:order|judgment)\b",
         r"\bpresent (?:special leave )?petition\b",
     )
-    return sum(bool(re.search(cue, folded, re.I)) for cue in cues) >= 2
+    return sum(bool(re.search(cue, folded, re.IGNORECASE)) for cue in cues) >= 2
 
 
 def _has_top_listing_heading(text: str) -> bool:
@@ -979,7 +984,7 @@ def _looks_like_sci_checklist(text: str) -> bool:
         return True
     # OCR of ticked Advocate's Checklist is often only YES / N.A. answers.
     # Require a real checklist heading cue — Listing page-2 also has N.A. + AOR code.
-    answers = re.findall(r"\b(?:yes|n/?a|n\.a\.?)\b", text or "", re.I)
+    answers = re.findall(r"\b(?:yes|n/?a|n\.a\.?)\b", text or "", re.IGNORECASE)
     yes_count = sum(1 for token in answers if token.lower() == "yes")
     folded = _fold(text[:1200])
     checklist_cue = (
@@ -1521,7 +1526,7 @@ def _looks_like_index_continuation(text: str) -> bool:
     if _is_sci_caption(text) and _FORM28_BODY_RE.search(text[:3000]):
         return False
     folded = _fold(text[:1000])
-    if re.search(r"(?m)^\s*\d{1,2}\.\s+that\s+the\b", text or "", re.I):
+    if re.search(r"(?m)^\s*\d{1,2}\.\s+that\s+the\b", text or "", re.IGNORECASE):
         return False
     if "anticipatory bail" in folded and "prayer" in folded:
         return False
@@ -1621,9 +1626,9 @@ def _looks_like_filing_memo_continuation(text: str) -> bool:
     head = text[:1800]
     return bool(
         re.search(r"(?mi)^\s*\d{1,3}[.)]?\s+", head)
-        and re.search(r"\b(?:1\s*\+\s*1|copies|sets)\b", head, re.I)
+        and re.search(r"\b(?:1\s*\+\s*1|copies|sets)\b", head, re.IGNORECASE)
         and re.search(
-            r"\b(?:petition|annexure|application|vakalatnama|memo)\b", head, re.I
+            r"\b(?:petition|annexure|application|vakalatnama|memo)\b", head, re.IGNORECASE
         )
     )
 
@@ -2054,7 +2059,7 @@ def _outer_anchor_label(text: str) -> str | None:
             r"(?m)^\s*[^A-Za-z0-9\s]{0,3}(?:c\s+e\s+r\s+t\s+i\s+f\s+i\s+c\s+a\s+t\s+e|"
             r"[a-z]?\W{0,3}rtifica\s*te|certifica\s*te|certificate)\b",
             _heading_window(text, lines=24),
-            re.I,
+            re.IGNORECASE,
         )
         if cert_title or "confined only to the pleadings" in _fold(text[:2500]):
             if cert_title or not _AFFIDAVIT_HEADING_RE.search(
@@ -2067,11 +2072,7 @@ def _outer_anchor_label(text: str) -> str | None:
         and not _looks_like_sci_main_petition(text)
     ):
         return "Application 1"
-    if (
-        _vakalatnama_heading(text)
-        and _is_sci_caption(text)
-        and not _is_lower_court_caption(text)
-    ):
+    if _looks_like_vakalatnama_instrument(text) and not _is_lower_court_caption(text):
         return "Vakalatnama"
     if (
         _APPEARANCE_RE.search(_heading_window(text, lines=10))
@@ -3295,7 +3296,7 @@ def _looks_like_lod_or_synopsis_continuation(text: str) -> bool:
 
 _AFFIDAVIT_BODY_RE = re.compile(
     r"deponent|verification|solemnly affirm|solemnly declare",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -3483,9 +3484,7 @@ def _label_near_blank_impugned_gap(
                 break
         elif names and "Impugned Order" in names:
             pass
-        elif names:
-            break
-        elif not _is_impugned_gap_page(text):
+        elif names or not _is_impugned_gap_page(text):
             break
         gap_start -= 1
     gap_start += 1
@@ -4140,7 +4139,7 @@ def _score_island_for_index_annexure(
         ("will", r"\bwill\s+of\b"),
     )
     for cue, pattern in title_cues:
-        if cue in folded_part and re.search(pattern, island_text[:1800], re.I):
+        if cue in folded_part and re.search(pattern, island_text[:1800], re.IGNORECASE):
             score += 9
     # Shared case / document numbers (FIR 177, CRM-M 16067, etc.).
     for num in re.findall(r"\b\d{2,6}\b", particulars or ""):
@@ -4888,7 +4887,7 @@ def _restore_indexed_back_matter_parts(
             and re.search(
                 r"\b(?:petitioner|appellant|opposite\s+parties|respondents?)\b",
                 page_text.get(page, ""),
-                re.I,
+                re.IGNORECASE,
             )
             and not annexure_ref_in_heading(page_text.get(page, ""))
         ),
@@ -4906,7 +4905,7 @@ def _restore_indexed_back_matter_parts(
         ):
             break
         if page == start or re.search(
-            r"\b(?:opposite\s+parties|respondents?)\b", text, re.I
+            r"\b(?:opposite\s+parties|respondents?)\b", text, re.IGNORECASE
         ):
             updated[page] = ["Memo of Parties"]
         else:
@@ -5064,7 +5063,7 @@ def _extend_explicit_affidavit_continuation(
         if anchor == "Affidavit":
             # An affidavit expressly verifying an I.A. is intentionally part
             # of that Application output, not the standalone petition slot.
-            if re.search(r"accompanying\s+application", text[:3000], re.I):
+            if re.search(r"accompanying\s+application", text[:3000], re.IGNORECASE):
                 active = False
                 continue
             # A stale Annexure carry is allowed to yield only at the normal
@@ -5838,12 +5837,182 @@ def repair_compiled_split(
     repaired = _keep_apostille_with_filing_affidavit(
         repaired, page_text, page_count
     )
+    repaired = close_main_petition_block(repaired, page_text, page_count)
     return repaired, duplicates
 
 
 _COURT_FEE_PAGE_RE = re.compile(
-    r"cash\s*&?\s*accounts|bank draft|payment receipt", re.I
+    r"cash\s*&?\s*accounts|bank draft|payment receipt", re.IGNORECASE
 )
+
+
+def _looks_like_vakalatnama_instrument(text: str) -> bool:
+    """A current Vakalatnama, including a scan whose title OCR cannot read."""
+    if _vakalatnama_heading(text):
+        return True
+    folded = _fold(text[:2500])
+    return (
+        ("do hereby appoint" in folded or "appoint and retain" in folded)
+        and "advocate" in folded
+        and ("petition" in folded or "appeal" in folded)
+    )
+
+
+def _same_index_part(left: str | None, right: str | None) -> bool:
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return family_split_name(left) == family_split_name(right)
+
+
+def _folio_fits_neighbors(
+    page: int,
+    folio: tuple[str, int, str],
+    folios: Mapping[int, tuple[str, int, str] | None],
+) -> bool:
+    """Reject a lone folio that breaks the numbering on the neighbouring sheets."""
+    if folio[0] != "number":
+        return True
+    neighbors = [folios.get(page - 1), folios.get(page + 1)]
+    numbered = [item for item in neighbors if item and item[0] == "number"]
+    if any(abs(item[1] - folio[1]) <= 2 for item in numbered):
+        return True
+    if any(item and item[0] == "letter" for item in neighbors):
+        return False
+    if numbered and all(abs(item[1] - folio[1]) > 3 for item in numbered):
+        return False
+    return True
+
+
+def _annexure_row_opened(
+    rows: Sequence[IndexPrintedRow],
+    owner: str,
+    page_text: Mapping[int, str],
+    pdf_text: Mapping[int, str],
+    page_count: int,
+) -> bool:
+    """True when the Index annexure opens on a sheet that prints that stamp."""
+    row = next((item for item in rows if item.mapped_part == owner), None)
+    if row is None:
+        return False
+    for page in range(1, page_count + 1):
+        text = page_text.get(page, "") or pdf_text.get(page, "")
+        folio = _index_printed_folio(text) or _index_printed_folio(pdf_text.get(page, ""))
+        if not folio or not _folio_in_printed_row(folio, row):
+            continue
+        stamp = annexure_label_from_text(text) or annexure_label_from_text(pdf_text.get(page, ""))
+        if stamp == owner:
+            return True
+    return False
+
+
+def index_ranges_agree_with_headings(
+    rows: Sequence[IndexPrintedRow],
+    page_text: Mapping[int, str],
+    page_count: int,
+    pdf_text: Mapping[int, str] | None = None,
+) -> bool:
+    """Use Index page ranges only when they agree with the documents on the sheets.
+
+    An Index can be partly right. A row whose folio lands on a different headed
+    document is not used to relabel the file.
+    """
+    pdf_text = pdf_text or {}
+    agree = 0
+    conflict = 0
+    for page in range(1, page_count + 1):
+        text = pdf_text.get(page, "") or page_text.get(page, "")
+        folio = _index_printed_folio(text) or _index_printed_folio(page_text.get(page, ""))
+        if not folio:
+            continue
+        owner = next(
+            (
+                row.mapped_part
+                for row in rows
+                if row.mapped_part and _folio_in_printed_row(folio, row)
+            ),
+            None,
+        )
+        heading = _outer_anchor_label(page_text.get(page, "") or text)
+        if not owner or not heading:
+            continue
+        if _same_index_part(heading, owner):
+            agree += 1
+        elif heading in {"Index", "Record of Proceedings"} and str(owner).startswith("Annexure "):
+            agree += 1
+        elif heading in {"Synopsis", "List of Dates & Events"} and owner in {
+            "Synopsis",
+            "List of Dates & Events",
+        }:
+            agree += 1
+        elif heading in {"AOR's Certificate", "Affidavit"} and owner == MAIN_PETITION_PART:
+            agree += 1
+        elif str(owner).startswith("Annexure ") and _annexure_row_opened(
+            rows, owner, page_text, pdf_text, page_count
+        ):
+            agree += 1
+        elif {heading, owner} <= {"Main Petition", "Application", "Application 1"} or (
+            family_split_name(heading) == APPLICATION_FAMILY
+            and family_split_name(owner) == APPLICATION_FAMILY
+        ):
+            agree += 1
+        else:
+            conflict += 1
+    if agree + conflict < 2:
+        return True
+    return conflict <= agree
+
+
+def _index_folio_owns_page(
+    text: str,
+    owner: str,
+    heading: str | None,
+    rows: Sequence[IndexPrintedRow],
+    folio: tuple[str, int, str] | None,
+) -> bool:
+    """The Index folio owns the sheet unless the sheet opens a different listed document.
+
+    A copied Index, Record of Proceedings, or order heading inside the listed
+    range stays with that Index document. A sheet that itself opens another
+    Index document keeps that opening when this folio is not in the owner's
+    range for the opening document.
+    """
+    if not heading or _same_index_part(heading, owner):
+        return True
+    if heading in {"Index", "Record of Proceedings"}:
+        return True
+    # A combined Index row such as "SLP along with Affidavit" still ends the
+    # petition when the sheet itself opens the Certificate, Affidavit, or
+    # Vakalatnama. Those openings are separate filing documents.
+    if heading in {
+        "AOR's Certificate",
+        "AOR's Declaration",
+        "Affidavit",
+        "Vakalatnama",
+        "Memo of Appearance",
+        "Memo of Parties",
+        "Filing Memo",
+        "Listing Proforma",
+        "Office Report on Limitation",
+        "Cover Page",
+        "Advocate's Checklist",
+        "Court Fees",
+        "Appendix",
+    }:
+        return False
+    if family_split_name(heading) in {APPLICATION_FAMILY, ANNEXURE_FAMILY}:
+        return False
+    heading_rows = [
+        row
+        for row in rows
+        if row.mapped_part and _same_index_part(row.mapped_part, heading)
+    ]
+    if folio and heading_rows and any(
+        _folio_in_printed_row(folio, row) for row in heading_rows
+    ):
+        return False
+    return True
 
 
 def _folio_in_printed_row(folio: tuple[str, int, str], row: IndexPrintedRow) -> bool:
@@ -6269,6 +6438,10 @@ def _apply_indexed_annexure_ranges(
     # Cell-separated Index rows preserve the actual page column. For these
     # rows we can also close the annexure section at the indexed IAs/back
     # matter, rather than carrying the last exhibit into later documents.
+    if not index_ranges_agree_with_headings(
+        aligned_index_printed_rows(page_parts, page_text), page_text, page_count
+    ):
+        return page_parts
     layout_index = any(
         "Index" in parts_on_page(names) and "\t" in page_text.get(page, "")
         for page, names in page_parts.items()
@@ -6674,6 +6847,8 @@ def _apply_indexed_outer_document_ranges(
     """Apply unambiguous master-Index ranges outside the Annexure family."""
     rows = aligned_index_printed_rows(page_parts, page_text)
     if not rows:
+        return page_parts
+    if not index_ranges_agree_with_headings(rows, page_text, page_count):
         return page_parts
     folios = {
         page: _index_printed_folio(page_text.get(page, ""))
@@ -7250,20 +7425,28 @@ def _apply_index_printed_pages(
     rows = aligned_index_printed_rows(page_parts, page_text)
     if not rows:
         return page_parts
+    from .split_pdf_layout import index_printed_folio
+
+    if not index_ranges_agree_with_headings(rows, page_text, page_count):
+        return page_parts
     folios = {
-        page: _printed_folio(page_text.get(page, ""))
+        page: index_printed_folio(page_text.get(page, ""))
         for page in range(1, page_count + 1)
     }
     confirmed: list[IndexPrintedRow] = []
     for row in rows:
         if not row.mapped_part:
             continue
-        if any(
+        folio_hit = any(
+            folio and _folio_in_printed_row(folio, row) for folio in folios.values()
+        )
+        heading_hit = any(
             folio
             and _folio_in_printed_row(folio, row)
             and _index_row_confirmed(page_text.get(page, ""), row.mapped_part)
             for page, folio in folios.items()
-        ):
+        )
+        if heading_hit or folio_hit:
             confirmed.append(row)
     if not confirmed:
         return page_parts
@@ -7284,14 +7467,26 @@ def _apply_index_printed_pages(
             anchored.add(current[0])
 
     updated = {page: list(names) for page, names in page_parts.items()}
+    opening_index: set[int] = set()
     for page in range(1, page_count + 1):
+        text = page_text.get(page, "")
+        folded = text[:800].casefold()
+        labeled_index = parts_on_page(page_parts.get(page))[:1] == ["Index"]
+        looks_like_index = ("index" in folded) and (
+            "particulars" in folded or "page no" in folded
+        )
+        if labeled_index or looks_like_index:
+            opening_index.add(page)
+        elif opening_index:
+            break
+    for page in range(1, page_count + 1):
+        if page in opening_index:
+            continue
         folio = folios.get(page)
         if not folio:
             continue
         text = page_text.get(page, "")
         heading = _index_heading_part(text)
-        if heading == "Index":
-            continue
         owner = next(
             (
                 row.mapped_part
@@ -7300,15 +7495,16 @@ def _apply_index_printed_pages(
             ),
             None,
         )
-        if heading and owner and heading != owner:
+        if heading == "Index" and not owner:
+            continue
+        if owner and not _index_folio_owns_page(
+            text, owner, heading, confirmed, folio
+        ):
             continue
         names = parts_on_page(updated.get(page))
         current = names[0] if names else None
         leaked = bool(current and current in anchored and not _in_part(current, folio))
-        weak = current in {"PoA/BR"} or (
-            current == "Impugned Order" and not _looks_like_impugned_order_start(text)
-        )
-        if owner and (not current or weak or leaked or current == owner):
+        if owner:
             updated[page] = [owner]
             continue
         # A directly recognized heading is stronger than a conflicting or
@@ -7317,6 +7513,13 @@ def _apply_index_printed_pages(
         # deleting the headed page here leaves only the continuation pages.
         if leaked and not owner and not heading:
             updated.pop(page, None)
+    for page in range(2, page_count):
+        if folios.get(page):
+            continue
+        previous = parts_on_page(updated.get(page - 1))
+        following = parts_on_page(updated.get(page + 1))
+        if previous and previous == following and previous[0] != "Index":
+            updated[page] = list(previous)
     return updated
 
 
@@ -7662,3 +7865,294 @@ def _renumber_outer_applications(
         page: [renumbered.get(name, name) for name in names]
         for page, names in page_parts.items()
     }
+
+
+def assign_pages_from_index_folios(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    pdf_bytes: bytes,
+    page_count: int,
+) -> PagePartMap:
+    """Give each sheet the Index document whose printed folio is on that sheet.
+
+    The Index page column is the paper-book folio. LlamaParse markdown often
+    keeps only an enclosed order's own page number, so the folio is read from
+    the PDF text. Cover and the opening Index stay as they are.
+    """
+    rows = [
+        row
+        for row in aligned_index_printed_rows(page_parts, page_text)
+        if row.mapped_part
+    ]
+    if not rows:
+        return close_main_petition_block(page_parts, page_text, page_count)
+
+    pdf_text: dict[int, str] = {}
+    if pdf_bytes:
+        import pymupdf
+
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            pdf_text = {
+                index + 1: doc[index].get_text() for index in range(doc.page_count)
+            }
+        finally:
+            doc.close()
+
+    if not index_ranges_agree_with_headings(rows, page_text, page_count, pdf_text):
+        return close_main_petition_block(page_parts, page_text, page_count, pdf_text)
+
+    def folio_for(page: int) -> tuple[str, int, str] | None:
+        pdf_folio = _index_printed_folio(pdf_text.get(page, ""))
+        parse_folio = _index_printed_folio(page_text.get(page, ""))
+        if pdf_folio and parse_folio and pdf_folio != parse_folio:
+            return parse_folio
+        return pdf_folio or parse_folio
+
+    opening_index: set[int] = set()
+    for page in range(1, page_count + 1):
+        text = page_text.get(page, "") or pdf_text.get(page, "")
+        folded = text[:800].casefold()
+        labeled_index = parts_on_page(page_parts.get(page))[:1] == ["Index"]
+        looks_like_index = "index" in folded and (
+            "particulars" in folded or "page no" in folded
+        )
+        if labeled_index or looks_like_index:
+            opening_index.add(page)
+        elif opening_index:
+            break
+
+    updated = {page: list(names) for page, names in page_parts.items()}
+    assigned: dict[int, str] = {}
+    for page in range(1, page_count + 1):
+        if page in opening_index:
+            continue
+        current = parts_on_page(updated.get(page))
+        if current and current[0] == "Cover Page":
+            continue
+        stamp = annexure_label_from_text(page_text.get(page, "")) or annexure_label_from_text(
+            pdf_text.get(page, "")
+        )
+        if stamp:
+            assigned[page] = stamp
+            updated[page] = [stamp]
+            continue
+        folio = folio_for(page)
+        if not folio:
+            continue
+        folios = {item: folio_for(item) for item in range(1, page_count + 1)}
+        if not _folio_fits_neighbors(page, folio, folios):
+            continue
+        owner = next(
+            (
+                row.mapped_part
+                for row in rows
+                if row.mapped_part and _folio_in_printed_row(folio, row)
+            ),
+            None,
+        )
+        text = page_text.get(page, "") or pdf_text.get(page, "")
+        heading = _index_heading_part(text)
+        if (
+            owner
+            and owner != "Index"
+            and _index_folio_owns_page(text, owner, heading, rows, folio)
+        ):
+            assigned[page] = owner
+            updated[page] = [owner]
+
+    for page in range(2, page_count):
+        if page in opening_index or page in assigned:
+            continue
+        previous = assigned.get(page - 1)
+        following = assigned.get(page + 1)
+        if previous and previous == following:
+            updated[page] = [previous]
+            assigned[page] = previous
+    return close_main_petition_block(updated, page_text, page_count, pdf_text)
+
+
+def _opening_annexure_stamp(text: str) -> str | None:
+    """Read an outer annexure stamp, including one printed after a logo line."""
+    stamp = annexure_label_from_text(text)
+    if stamp:
+        return stamp
+    for line in (text or "").splitlines()[:8]:
+        folded = line.casefold()
+        if "marked as" in folded or "to the petition" in folded:
+            continue
+        match = re.search(
+            r"\bannexure\s*[-–— ]*([a-z])\s*[-–—/ ]*\s*(\d+)\b",
+            line,
+            re.IGNORECASE,
+        )
+        if match and "annexure" in folded[:48]:
+            return normalize_annexure_part_label(match.group(1), int(match.group(2)))
+    return None
+
+
+def carry_stamped_annexure_continuations(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """Keep continuation sheets with the annexure whose stamp opened them."""
+    updated = {page: list(names) for page, names in page_parts.items()}
+    active: str | None = None
+    for page in range(1, page_count + 1):
+        text = page_text.get(page, "")
+        stamp = _opening_annexure_stamp(text)
+        current_before = parts_on_page(updated.get(page))
+        if stamp and current_before[:1] != ["Index"] and not _looks_like_index_table(text):
+            active = stamp
+            updated[page] = [stamp]
+            continue
+        current = parts_on_page(updated.get(page))
+        if current[:1] == ["Index"] or _looks_like_index_table(text):
+            active = None
+            continue
+        anchor = _outer_anchor_label(text)
+        if active and current and family_split_name(current[0]) == ANNEXURE_FAMILY:
+            if anchor and anchor not in {active, "Annexures"} and not str(anchor).startswith("Annexure "):
+                active = None
+                continue
+            updated[page] = [active]
+            continue
+        if not current or family_split_name(current[0]) != ANNEXURE_FAMILY:
+            active = None
+    return updated
+
+
+def close_main_petition_block(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+    pdf_text: Mapping[int, str] | None = None,
+) -> PagePartMap:
+    """End the single Main Petition before Certificate, Affidavit, or Vakalatnama.
+
+    The Index may list the petition together with its affidavit. The petition
+    still stops at the Certificate or Affidavit opening, and those following
+    sheets stay with that document. A later Vakalatnama is not a second
+    Main Petition.
+    """
+    pdf_text = pdf_text or {}
+
+    def text_for(page: int) -> str:
+        parsed = page_text.get(page, "")
+        native = pdf_text.get(page, "")
+        if _looks_like_vakalatnama_instrument(parsed) or _outer_anchor_label(parsed):
+            return parsed
+        return native or parsed
+
+    updated = {page: list(names) for page, names in page_parts.items()}
+    for page in range(1, page_count + 1):
+        current = parts_on_page(updated.get(page))
+        if not current or not _looks_like_vakalatnama_instrument(text_for(page)):
+            continue
+        if any(family_split_name(name) == ANNEXURE_FAMILY for name in current):
+            continue
+        labels = ["Vakalatnama"]
+        if "Memo of Appearance" in current or re.search(
+            r"(?im)^\s*memo\s+of\s+appearance\b", text_for(page)
+        ):
+            labels.append("Memo of Appearance")
+        if current == ["Main Petition"] or "Vakalatnama" not in current:
+            updated[page] = labels
+        elif "Memo of Appearance" in labels and "Memo of Appearance" not in current:
+            updated[page] = labels
+
+    petition_pages = [
+        page
+        for page in range(1, page_count + 1)
+        if MAIN_PETITION_PART in parts_on_page(updated.get(page))
+    ]
+    if not petition_pages:
+        return updated
+    start = min(petition_pages)
+    end = start
+    for page in range(start, page_count + 1):
+        anchor = _outer_anchor_label(text_for(page))
+        label = (parts_on_page(updated.get(page)) or [None])[0]
+        if page > start and (
+            anchor in {"AOR's Certificate", "Affidavit", "Vakalatnama"}
+            or label in {"AOR's Certificate", "Affidavit", "Vakalatnama"}
+            or family_split_name(label or "") == ANNEXURE_FAMILY
+        ):
+            break
+        if label == MAIN_PETITION_PART or page == start:
+            updated[page] = [MAIN_PETITION_PART]
+            end = page
+        elif page > start:
+            break
+
+    cursor = end + 1
+    if cursor <= page_count and (
+        _outer_anchor_label(text_for(cursor)) == "AOR's Certificate"
+        or parts_on_page(updated.get(cursor)) == ["AOR's Certificate"]
+    ):
+        updated[cursor] = ["AOR's Certificate"]
+        cursor += 1
+        while cursor <= page_count:
+            text = text_for(cursor)
+            anchor = _outer_anchor_label(text)
+            label = (parts_on_page(updated.get(cursor)) or [None])[0]
+            if anchor == "Affidavit" or label == "Affidavit":
+                updated[cursor] = ["Affidavit"]
+                cursor += 1
+                continue
+            if annexure_mark_in_heading(text) or anchor in {
+                "Vakalatnama",
+                "Filing Memo",
+                "Application 1",
+                "Memo of Appearance",
+                "Impugned Order",
+            }:
+                break
+            if anchor and anchor not in {"Affidavit", "AOR's Certificate"}:
+                break
+            if family_split_name(label or "") == ANNEXURE_FAMILY and annexure_mark_in_heading(text):
+                break
+            updated[cursor] = ["Affidavit"]
+            cursor += 1
+
+    impugned_pages = [
+        page
+        for page in range(1, page_count + 1)
+        if parts_on_page(updated.get(page)) == ["Impugned Order"]
+    ]
+    if impugned_pages:
+        cursor = max(impugned_pages) + 1
+        while cursor <= page_count:
+            anchor = _outer_anchor_label(text_for(cursor))
+            if anchor and anchor != "Impugned Order":
+                break
+            if parts_on_page(updated.get(cursor)) == ["Main Petition"] or anchor == MAIN_PETITION_PART:
+                break
+            text = text_for(cursor)
+            if not _is_lower_court_caption(text) and not _looks_like_judgment_continuation(text):
+                break
+            updated[cursor] = ["Impugned Order"]
+            cursor += 1
+
+    for page in range(end + 1, page_count + 1):
+        if parts_on_page(updated.get(page)) != [MAIN_PETITION_PART]:
+            continue
+        anchor = _outer_anchor_label(text_for(page))
+        if anchor and anchor != MAIN_PETITION_PART:
+            updated[page] = [anchor]
+        elif _looks_like_vakalatnama_instrument(text_for(page)):
+            updated[page] = ["Vakalatnama"]
+        elif parts_on_page(updated.get(page - 1)) == ["Affidavit"]:
+            updated[page] = ["Affidavit"]
+    for page in range(2, page_count + 1):
+        if parts_on_page(updated.get(page - 1)) != ["Vakalatnama"]:
+            continue
+        if parts_on_page(updated.get(page)) == ["Vakalatnama"]:
+            continue
+        anchor = _outer_anchor_label(text_for(page))
+        if anchor and anchor != "Vakalatnama":
+            continue
+        if len((text_for(page) or "").strip()) <= 120:
+            updated[page] = ["Vakalatnama"]
+    return updated

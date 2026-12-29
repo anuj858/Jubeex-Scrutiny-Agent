@@ -370,9 +370,9 @@ def test_create_scrutiny_accepts_hash_and_url(
     )
     assert response.status_code == 202
     event = captured["event"]
-    assert getattr(event, "model_tier") == "medium"
-    assert getattr(event, "file_hash") == "abc123hash"
-    assert getattr(event, "file_url") == "https://example.com/Defect_SLP_Civil.pdf"
+    assert event.model_tier == "medium"
+    assert event.file_hash == "abc123hash"
+    assert event.file_url == "https://example.com/Defect_SLP_Civil.pdf"
 
 
 def test_create_scrutiny_normalizes_completed_checks(
@@ -402,7 +402,7 @@ def test_create_scrutiny_normalizes_completed_checks(
         },
     )
     assert response.status_code == 202
-    assert getattr(captured["event"], "completed_checks") == ["D-12", "D-44", "D-55"]
+    assert captured["event"].completed_checks == ["D-12", "D-44", "D-55"]
 
     rejected = client.post(
         "/v1/filings/agd-scr-2/scrutiny",
@@ -435,7 +435,7 @@ def test_create_scrutiny_accepts_download_url_alias(
         },
     )
     assert response.status_code == 202
-    assert getattr(captured["event"], "file_url") == "https://example.com/compiled.pdf"
+    assert captured["event"].file_url == "https://example.com/compiled.pdf"
 
 
 def test_create_scrutiny_drops_swagger_placeholders(
@@ -464,8 +464,8 @@ def test_create_scrutiny_drops_swagger_placeholders(
     )
     assert response.status_code == 202
     event = captured["event"]
-    assert getattr(event, "file_hash") is None
-    assert getattr(event, "file_url") is None
+    assert event.file_hash is None
+    assert event.file_url is None
 
 
 @pytest.mark.asyncio
@@ -572,7 +572,7 @@ def test_split_petition_accepts(
         },
     )
     assert response.status_code == 202
-    assert getattr(captured["event"], "job_type") == "split_petition"
+    assert captured["event"].job_type == "split_petition"
 
 
 def test_split_petition_v2_accepts_like_split(
@@ -600,8 +600,8 @@ def test_split_petition_v2_accepts_like_split(
     body = response.json()
     assert body["job_id"]
     assert body["poll_url"] == f"/v1/jobs/{body['job_id']}"
-    assert getattr(captured["event"], "job_type") == "split_petition"
-    assert getattr(captured["event"], "filing_type") == "SLP_CIVIL"
+    assert captured["event"].job_type == "split_petition"
+    assert captured["event"].filing_type == "SLP_CIVIL"
 
 
 def test_split_petition_post_is_not_shadowed_by_filing_id(client: TestClient) -> None:
@@ -692,8 +692,8 @@ def test_extract_only_accepts(
         },
     )
     assert response.status_code == 202
-    assert getattr(captured["event"], "job_type") == "extract_only"
-    assert getattr(captured["event"], "agent_data_id") == "agd-existing"
+    assert captured["event"].job_type == "extract_only"
+    assert captured["event"].agent_data_id == "agd-existing"
 
 
 def test_extract_front_accepts_like_extract(
@@ -728,9 +728,9 @@ def test_extract_front_accepts_like_extract(
     assert body["job_id"]
     assert body["poll_url"] == f"/v1/jobs/{body['job_id']}"
     event = captured["event"]
-    assert getattr(event, "job_type") == "extract_front"
-    assert getattr(event, "special_category") is None
-    assert len(getattr(event, "documents")) == 1
+    assert event.job_type == "extract_front"
+    assert event.special_category is None
+    assert len(event.documents) == 1
 
 
 def test_extract_front_classifies_when_filing_type_is_missing(
@@ -828,13 +828,13 @@ def test_index_runs_index_parsed_with_scrutiny_webhook_kind(
     assert polled.json()["kind"] == "process_file"
     assert "version" not in polled.json()
     event = captured["event"]
-    assert getattr(event, "job_type") == "index_parsed"
-    assert getattr(event, "agent_data_id") == "agd-index-1"
-    assert getattr(event, "edited") is True
-    assert getattr(event, "version") == 2
-    assert getattr(event, "model_tier") == "low"
-    assert getattr(event, "parsed_slots") == ["cover_page", "petition"]
-    assert getattr(event, "special_categories") == ["Eviction Matters"]
+    assert event.job_type == "index_parsed"
+    assert event.agent_data_id == "agd-index-1"
+    assert event.edited is True
+    assert event.version == 2
+    assert event.model_tier == "low"
+    assert event.parsed_slots == ["cover_page", "petition"]
+    assert event.special_categories == ["Eviction Matters"]
     assert notified.get("kind") == "scrutiny"
 
 
@@ -888,9 +888,9 @@ def test_index_and_reindex_take_the_special_category_array(
             },
         )
         assert response.status_code == 202
-        assert getattr(captured["event"], "special_categories") == selected
-        assert getattr(captured["event"], "special_category") is None
-        assert getattr(captured["event"], "version") == 1
+        assert captured["event"].special_categories == selected
+        assert captured["event"].special_category is None
+        assert captured["event"].version == 1
 
     captured.clear()
     empty = client.post(
@@ -905,8 +905,8 @@ def test_index_and_reindex_take_the_special_category_array(
         },
     )
     assert empty.status_code == 202
-    assert getattr(captured["event"], "special_categories") == []
-    assert getattr(captured["event"], "version") == 4
+    assert captured["event"].special_categories == []
+    assert captured["event"].version == 4
 
 
 def test_index_and_reindex_normalize_completed_checks(
@@ -955,7 +955,7 @@ def test_index_and_reindex_normalize_completed_checks(
         captured.clear()
         response = client.post(path, json=body)
         assert response.status_code == 202
-        assert getattr(captured["event"], "completed_checks") == [
+        assert captured["event"].completed_checks == [
             "D-12",
             "D-44",
             "D-55",
@@ -973,7 +973,7 @@ def test_index_and_reindex_normalize_completed_checks(
         },
     )
     assert omitted.status_code == 202
-    assert getattr(captured["event"], "completed_checks") == []
+    assert captured["event"].completed_checks == []
 
     rejected = client.post(
         "/v1/filings/agd-array/index",
@@ -1036,7 +1036,7 @@ def test_index_and_reindex_stamp_the_indian_date_when_hit(
         captured.clear()
         response = client.post(path, json=body)
         assert response.status_code == 202
-        assert getattr(captured["event"], "scrutiny_date") == "2026-11-25"
+        assert captured["event"].scrutiny_date == "2026-11-25"
 
 
 def test_index_edited_false(
@@ -1065,10 +1065,10 @@ def test_index_edited_false(
         },
     )
     assert response.status_code == 202
-    assert getattr(captured["event"], "edited") is False
-    assert getattr(captured["event"], "version") == 10
-    assert getattr(captured["event"], "job_type") == "index_parsed"
-    assert getattr(captured["event"], "documents")[0].file_hash == "a" * 64
+    assert captured["event"].edited is False
+    assert captured["event"].version == 10
+    assert captured["event"].job_type == "index_parsed"
+    assert captured["event"].documents[0].file_hash == "a" * 64
 
 
 def test_index_rejects_malformed_document_hash(client: TestClient) -> None:
@@ -1195,11 +1195,11 @@ def test_reindex_deletes_workspace_vectors_then_queues_index(
     assert polled is not None
     assert polled.json()["status"] == "completed"
     event = captured["event"]
-    assert getattr(event, "job_type") == "index_parsed"
-    assert getattr(event, "agent_data_id") == "agd-reindex-1"
-    assert getattr(event, "workspace_id") == "ws-reindex-1"
-    assert getattr(event, "model_tier") == "high"
-    assert getattr(event, "version") == 3
+    assert event.job_type == "index_parsed"
+    assert event.agent_data_id == "agd-reindex-1"
+    assert event.workspace_id == "ws-reindex-1"
+    assert event.model_tier == "high"
+    assert event.version == 3
     assert notified.get("kind") == "scrutiny"
 
 

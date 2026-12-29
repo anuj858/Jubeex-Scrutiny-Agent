@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,15 +35,14 @@ load_dotenv(REPO_ROOT / ".env")
 import httpx
 import pymupdf
 
+import extraction_review.s3_artifacts as s3_artifacts_mod
 from extraction_review.api import JOBS, app
 from extraction_review.clients import get_llama_cloud_client
-from extraction_review.config import FrontExtractRecord, LegalExtractRecord
 from extraction_review.extract_record import unwrap_extracted_record
 from extraction_review.process_file import (
     _upload_slot_pdf,
     remember_file_bytes,
 )
-import extraction_review.s3_artifacts as s3_artifacts_mod
 
 logger = logging.getLogger("test_extract_front")
 
@@ -66,9 +65,9 @@ def _intercepting_upload_step_json(step: str, payload: Any, **kwargs: Any) -> An
 
 s3_artifacts_mod.upload_step_json = _intercepting_upload_step_json
 
-from llama_cloud.resources.parsing import AsyncParsingResource
-from llama_cloud.resources.files import AsyncFilesResource
 from llama_cloud.resources.extract import AsyncExtractResource
+from llama_cloud.resources.files import AsyncFilesResource
+from llama_cloud.resources.parsing import AsyncParsingResource
 
 _orig_parsing_get = AsyncParsingResource.get
 
@@ -406,7 +405,7 @@ def write_master_reports(all_summaries: list[dict[str, Any]], output_dir: Path) 
     master_md_path = output_dir / "MASTER_EXTRACT_FRONT_SUMMARY.md"
     with open(master_md_path, "w", encoding="utf-8") as f:
         f.write("# JubeeX Front Extract (`POST /v1/filings/extract-front`) - Test Summary\n\n")
-        f.write(f"Generated on: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
+        f.write(f"Generated on: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
         f.write(f"- Total Petitions Tested: **{len(all_summaries)}**\n")
         successful = sum(1 for s in all_summaries if s.get("status") == "completed")
         f.write(f"- Successful: **{successful}** | Failed: **{len(all_summaries) - successful}**\n\n")
@@ -450,8 +449,7 @@ def write_master_reports(all_summaries: list[dict[str, Any]], output_dir: Path) 
             f.write("#### Advocates on Record\n\n")
             if kf.get("advocates"):
                 f.write("| Name | Code | State Bar |\n|---|---|---|\n")
-                for a in kf["advocates"]:
-                    f.write(f"| {a.get('name') or 'N/A'} | {a.get('code') or '—'} | {a.get('state_bar') or '—'} |\n")
+                f.writelines(f"| {a.get('name') or 'N/A'} | {a.get('code') or '—'} | {a.get('state_bar') or '—'} |\n" for a in kf["advocates"])
             else:
                 f.write("*None extracted*\n")
             f.write("\n")
@@ -460,8 +458,7 @@ def write_master_reports(all_summaries: list[dict[str, Any]], output_dir: Path) 
             f.write("#### Impugned Orders\n\n")
             if kf.get("impugned_orders"):
                 f.write("| Court | Order Date | Case Number | Judge(s) |\n|---|---|---|---|\n")
-                for o in kf["impugned_orders"]:
-                    f.write(f"| {o.get('court') or 'N/A'} | {o.get('date') or '—'} | {o.get('case_number') or '—'} | {o.get('judge') or '—'} |\n")
+                f.writelines(f"| {o.get('court') or 'N/A'} | {o.get('date') or '—'} | {o.get('case_number') or '—'} | {o.get('judge') or '—'} |\n" for o in kf["impugned_orders"])
             else:
                 f.write("*None extracted*\n")
             f.write("\n")
@@ -478,7 +475,7 @@ def write_master_reports(all_summaries: list[dict[str, Any]], output_dir: Path) 
             f.write("\n</details>\n\n---\n\n")
 
     print(f"\n{'='*80}")
-    print(f"MASTER REPORTS GENERATED:")
+    print("MASTER REPORTS GENERATED:")
     print(f"  - Master Markdown Summary : {master_md_path}")
     print(f"  - Master JSON Summary     : {master_json_path}")
     print(f"{'='*80}\n")
@@ -518,7 +515,7 @@ async def process_single_pdf(
     start_time = time.perf_counter()
 
     # Step 1: Upload source PDF to LlamaCloud or register in cache
-    print(f"\n[1/3] Preparing PDF for pipeline processing...")
+    print("\n[1/3] Preparing PDF for pipeline processing...")
     pdf_bytes = pdf_path.read_bytes()
     raw_file_id = f"local-{abs(hash(filename)) % 10000000}"
     try:
@@ -535,7 +532,7 @@ async def process_single_pdf(
     remember_file_bytes(raw_file_id, pdf_bytes)
 
     # Step 2: Post to /v1/filings/extract-front
-    print(f"\n[2/3] Calling POST /v1/filings/extract-front...")
+    print("\n[2/3] Calling POST /v1/filings/extract-front...")
     request_payload = {
         "filing_type": filing_type,
         "court": court,
@@ -584,7 +581,7 @@ async def process_single_pdf(
         print(f"      Polling URL: {poll_url}")
 
         # Step 3: Poll job status until completed
-        print(f"\n[3/3] Polling job status...")
+        print("\n[3/3] Polling job status...")
         poll_start = time.time()
         last_stage_msg = ""
         job_record: dict[str, Any] = {}
@@ -613,7 +610,7 @@ async def process_single_pdf(
                 last_stage_msg = msg
 
             if status == "completed":
-                print(f"      [DONE] Job completed successfully!")
+                print("      [DONE] Job completed successfully!")
                 break
             elif status == "failed":
                 err = job_record.get("error") or "Unknown error"
@@ -667,7 +664,7 @@ async def process_single_pdf(
 
     write_human_summary_card(summary, card_path)
 
-    print(f"\n[OK] Results saved:")
+    print("\n[OK] Results saved:")
     print(f"  - Full Extraction JSON : {json_path.name}")
     print(f"  - Readable Text Card   : {card_path.name}")
 

@@ -61,6 +61,16 @@ Instructions over 5,000 characters, category names over 200 characters and
 descriptions over 2,000 characters fail before submitting an inline split job;
 instructions are never silently truncated.
 
+`SPLIT_ENGINE` selects page labeling for `POST /v1/filings/split-petition` and
+`POST /v2/filings/split-petition`. Both routes read this one setting:
+
+- `llama` (default): LlamaSplit labels the pages.
+- `jev`: Jev labels the pages. `SPLIT_JEV_MODEL` can override the Jev model.
+
+Values are case-insensitive. Any other value fails the split job. Compiled
+upload jobs still use LlamaSplit. Restart the API and worker after changing
+`SPLIT_ENGINE`.
+
 `SPLIT_RECONCILIATION_MODE` selects compiled-upload and split-petition behavior:
 
 - `llama_only`: compatibility mode. Page parsing and extraction still run.

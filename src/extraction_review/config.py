@@ -786,7 +786,6 @@ class CoreFilingRecord(LegalExtractRecord):
 
 class ExtractionSchema(CoreFilingRecord):
     """Default extraction schema"""
-    pass
 
 FILING_SCHEMAS = {filing_type: CoreFilingRecord for filing_type in JUBEEX_FILING_TYPES}
 
