@@ -143,3 +143,53 @@ def test_production_split_engine_is_secret_backed_and_removes_plaintext_override
     assert {item["name"]: item["valueFrom"] for item in container["secrets"]}[
         "SPLIT_ENGINE"
     ] == "arn:agent:SPLIT_ENGINE::"
+
+
+def test_credit_admin_secret_is_opt_in_and_replaces_plaintext():
+    arguments = {
+        "family": "jubeex-api",
+        "image": "example@sha256:" + "a" * 64,
+        "execution_role_arn": "arn:execution",
+        "task_role_arn": "arn:task",
+        "log_group": "/ecs/dev",
+        "bucket": "dev-bucket",
+        "ingestion_queue_url": "https://queue/ingestion",
+        "scrutiny_queue_url": "https://queue/scrutiny",
+        "callback_url": "http://10.0.0.4/api/v1/webhooks/ai-agent",
+        "pinecone_namespace": "dev-filings",
+        "agent_secret_arn": "arn:agent",
+        "llama_secret_arn": "arn:llama",
+        "api_secret_arn": "arn:api",
+    }
+
+    plain = render(
+        {
+            "containerDefinitions": [
+                {"name": "worker", "environment": [], "secrets": []}
+            ]
+        },
+        **arguments,
+    )
+    assert "CREDITS_ADMIN_KEY" not in {
+        item["name"] for item in plain["containerDefinitions"][0]["secrets"]
+    }
+    configured = render(
+        {
+            "containerDefinitions": [
+                {
+                    "name": "api",
+                    "environment": [{"name": "CREDITS_ADMIN_KEY", "value": "obsolete"}],
+                    "secrets": [],
+                }
+            ]
+        },
+        credits_admin_from_secret=True,
+        **arguments,
+    )
+    container = configured["containerDefinitions"][0]
+    assert "CREDITS_ADMIN_KEY" not in {
+        item["name"] for item in container["environment"]
+    }
+    assert {item["name"]: item["valueFrom"] for item in container["secrets"]}[
+        "CREDITS_ADMIN_KEY"
+    ] == "arn:agent:CREDITS_ADMIN_KEY::"
