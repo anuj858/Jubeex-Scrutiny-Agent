@@ -32,6 +32,9 @@ from pydantic import (
     model_validator,
 )
 
+from extraction_review.billing import meter as credit_meter
+from extraction_review.billing.routes import router as credit_router
+
 from .annexure_index import AnnexureIndexEvent
 from .annexure_index import workflow as annexure_index_workflow
 from .callbacks import notify_job_finished
@@ -150,6 +153,7 @@ class CreateFilingRequest(BaseModel):
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
+    team_id: str | None = None
     callback_url: str | None = Field(
         default=None,
         examples=["https://api.jubeex.com/api/v1/webhooks/ai-agent"],
@@ -219,6 +223,7 @@ class FilingDocumentsRequest(BaseModel):
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
+    team_id: str | None = None
     agent_data_id: str | None = None
     callback_url: str | None = Field(
         default=None,
@@ -422,6 +427,8 @@ class CreateScrutinyRequest(BaseModel):
         examples=["https://api.jubeex.com/api/v1/webhooks/ai-agent"],
     )
     organization_id: str | None = None
+    user_id: str | None = None
+    team_id: str | None = None
     workspace_id: str | None = None
     filing_type: str | None = Field(
         default=None,
@@ -558,8 +565,7 @@ def public_translation_result(result: dict[str, Any] | None) -> dict[str, Any] |
         if isinstance(item, dict)
     ]
     suggestions = [
-        _public_suggestion(item, serial)
-        for serial, item in enumerate(items, start=1)
+        _public_suggestion(item, serial) for serial, item in enumerate(items, start=1)
     ]
     return {
         "pdf_url": result.get("pdf_url"),
@@ -588,6 +594,7 @@ class JobRecordOut(BaseModel):
     organization_id: str | None = None
     workspace_id: str | None = None
     user_id: str | None = None
+    team_id: str | None = None
     agent_data_id: str | None = None
     progress: int = Field(
         default=0,
@@ -625,6 +632,7 @@ class JobState:
         organization_id: str | None = None,
         workspace_id: str | None = None,
         user_id: str | None = None,
+        team_id: str | None = None,
     ) -> None:
         self.job_id = job_id
         self.kind = kind
@@ -632,6 +640,7 @@ class JobState:
         self.organization_id = organization_id
         self.workspace_id = workspace_id
         self.user_id = user_id
+        self.team_id = team_id
         self.agent_data_id: str | None = None
         self.result: dict[str, Any] | None = None
         self.error: str | None = None
@@ -660,6 +669,7 @@ class JobState:
             organization_id=self.organization_id,
             workspace_id=self.workspace_id,
             user_id=self.user_id,
+            team_id=self.team_id,
             agent_data_id=self.agent_data_id,
             progress=self.progress,
             stage=self.stage,
@@ -871,6 +881,8 @@ async def _run_workflow(
         job.stage_message = "Worker stopped before completion; awaiting retry"
         raise
     finally:
+        if not cancelled:
+            await credit_meter.cleanup()
         job.updated_at = datetime.now(UTC).isoformat()
         if not cancelled:
             job.completed_at = job.updated_at
@@ -908,6 +920,7 @@ async def _run_workflow(
 
 
 async def _start_process_file(job: JobState, event: FileEvent) -> None:
+    credit_meter.configure(job.job_id, event)
     set_job_context(
         job.job_id,
         job.organization_id,
@@ -942,6 +955,11 @@ def _accept_process_file(
     background_tasks: BackgroundTasks,
     callback_kind: JobKind | None = None,
 ) -> JobAccepted:
+    if credit_meter.enabled():
+        try:
+            credit_meter.validate(event)
+        except credit_meter.store.CreditError as exc:
+            raise HTTPException(422, str(exc)) from exc
     job_id = str(uuid.uuid4())
     job = JobState(
         job_id=job_id,
@@ -949,6 +967,7 @@ def _accept_process_file(
         organization_id=event.organization_id,
         workspace_id=event.workspace_id,
         user_id=event.user_id,
+        team_id=event.team_id,
     )
     job.callback_url = callback_url
     if callback_kind:
@@ -972,6 +991,7 @@ def _accept_process_file(
 
 
 async def _start_translation(job: JobState, event: TranslationEvent) -> None:
+    credit_meter.configure(job.job_id, event)
     set_job_context(job.job_id, job.organization_id, job.workspace_id)
     handler = translation_workflow.run(start_event=event)
     await _run_workflow(job, handler)
@@ -983,12 +1003,18 @@ def _accept_translation(
     callback_url: str | None,
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
+    if credit_meter.enabled():
+        try:
+            credit_meter.validate(event)
+        except credit_meter.store.CreditError as exc:
+            raise HTTPException(422, str(exc)) from exc
     job_id = str(uuid.uuid4())
     job = JobState(
         job_id=job_id,
         kind="translation",
         organization_id=event.organization_id,
         user_id=event.user_id,
+        team_id=event.team_id,
     )
     job.callback_url = callback_url
     job.callback_kind = "translation"
@@ -1011,6 +1037,7 @@ def _accept_translation(
 
 
 async def _start_scrutiny(job: JobState, event: ScrutinyEvent) -> None:
+    credit_meter.configure(job.job_id, event)
     set_job_context(
         job.job_id,
         job.organization_id,
@@ -1071,6 +1098,9 @@ app.add_middleware(
 )
 
 
+app.include_router(credit_router(require_api_key))
+
+
 @app.get("/v1/health", tags=["health"])
 async def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -1126,6 +1156,7 @@ async def create_translation(
         download_url=body.resolved_pdf_url(),
         organization_id=body.organization_id,
         translation_id=body.translation_id,
+        team_id=body.team_id,
         user_id=body.user_id,
         translated=body.translated,
     )
@@ -1472,10 +1503,17 @@ def _accept_scrutiny(
     background_tasks: BackgroundTasks,
 ) -> JobAccepted:
     """Queue a defects-only scrutiny job (kind=scrutiny → SCRUTINY_* webhooks)."""
+    if credit_meter.enabled():
+        try:
+            credit_meter.validate(event)
+        except credit_meter.store.CreditError as exc:
+            raise HTTPException(422, str(exc)) from exc
     job_id = str(uuid.uuid4())
     job = JobState(
         job_id=job_id,
         kind="scrutiny",
+        user_id=event.user_id,
+        team_id=event.team_id,
         organization_id=event.organization_id,
         workspace_id=event.workspace_id,
     )
@@ -1638,6 +1676,8 @@ async def create_scrutiny(
         file_hash=body.file_hash,
         file_url=body.file_url,
         organization_id=body.organization_id,
+        user_id=body.user_id,
+        team_id=body.team_id,
         workspace_id=body.workspace_id,
         filing_type=body.filing_type,
         special_category=body.special_category,

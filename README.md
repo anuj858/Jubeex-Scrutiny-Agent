@@ -372,3 +372,10 @@ pnpm run build
 # run all at once
 pnpm run all-fix
 ```
+
+## Platform credits
+
+The agent supports configurable per-page credits, organization-scoped user/team
+wallets, and PostgreSQL usage/ledger records. Scrutiny Hub provides an admin
+Credits page for rates, funding, and usage. See [credit metering setup and API](docs/credit-metering.md)
+before setting `CREDITS_ENABLED=true` on the API and workers.

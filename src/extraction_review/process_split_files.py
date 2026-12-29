@@ -17,6 +17,8 @@ from workflows import Context, Workflow, step
 from workflows.events import StartEvent, StopEvent
 from workflows.resource import Resource, ResourceConfig
 
+from extraction_review.billing import meter as credit_meter
+
 from .clients import agent_name, get_llama_cloud_client, project_id
 from .config import (
     EXTRACTED_DATA_COLLECTION,
@@ -599,9 +601,7 @@ class ProcessSplitFilesWorkflow(Workflow):
             state.org_id = state.organization_id
             state.workspace_id = event.workspace_id
             state.user_id = event.user_id
-            ingested_by_file = {
-                item.file_id: item for item in ingested if item.file_id
-            }
+            ingested_by_file = {item.file_id: item for item in ingested if item.file_id}
             state.parts = [
                 SplitPartEvent(
                     slot_id=item.slot_id,
@@ -758,6 +758,7 @@ class ProcessSplitFilesWorkflow(Workflow):
         page_markdown = coerce_page_markdown(state.page_markdown)
         page_parts = coerce_page_parts(state.page_parts)
 
+        await credit_meter.begin("extraction", len(page_markdown), "filing")
         provider = extraction_provider()
         if provider == "local":
             if not page_markdown:
@@ -940,7 +941,9 @@ class ProcessSplitFilesWorkflow(Workflow):
         extracted_event: ExtractedEvent | ExtractedInvalidEvent
         try:
             if provider == "local":
-                schema = FrontExtractRecord if state.front_extract else LegalExtractRecord
+                schema = (
+                    FrontExtractRecord if state.front_extract else LegalExtractRecord
+                )
                 record = schema.model_validate(state.local_extraction_data)
                 overall = (
                     sum(state.local_extraction_confidence.values())
@@ -980,7 +983,9 @@ class ProcessSplitFilesWorkflow(Workflow):
                 data = ExtractedData.from_extract_job(
                     job=job,
                     schema=(
-                        FrontExtractRecord if state.front_extract else LegalExtractRecord
+                        FrontExtractRecord
+                        if state.front_extract
+                        else LegalExtractRecord
                     ),
                     file_name=state.filename,
                     file_id=record_file_id,
@@ -1187,6 +1192,11 @@ class ProcessSplitFilesWorkflow(Workflow):
             )
         )
 
+        extraction_credit = await credit_meter.begin(
+            "extraction", len(page_markdown), "filing"
+        )
+        await credit_meter.complete(extraction_credit)
+
         if pinecone_enabled() and not state.skip_index:
             index_started = start_timer()
             try:
@@ -1331,6 +1341,14 @@ async def _parse_one_file(
                 )
             )
             return part.slot_id, pages, structured, reuse_job_id, layout, None
+        parse_credit = None
+        if credit_meter.enabled():
+            pdf_data = await _download_file_bytes(client, part.file_id or "")
+            from .process_file import pdf_page_count
+
+            parse_credit = await credit_meter.begin(
+                "parsing", pdf_page_count(pdf_data), part.slot_id
+            )
         try:
             precise = slot_needs_precise_parse(part, source_parts)
             create_kwargs = parse_create_kwargs(
@@ -1388,8 +1406,10 @@ async def _parse_one_file(
                     message=f"Parsed {len(pages)} page(s) from {label}",
                 )
             )
-            return part.slot_id, pages, structured, parse_job.id, layout, usage_row
         except Exception as exc:
+            await credit_meter.release(parse_credit)
+            if isinstance(exc, credit_meter.store.CreditError):
+                raise
             logger.exception("Parse failed for %s", label)
             ctx.write_event_to_stream(
                 Status(
@@ -1398,6 +1418,8 @@ async def _parse_one_file(
                 )
             )
             return part.slot_id, {}, {}, None, {}, None
+        await credit_meter.complete(parse_credit)
+        return part.slot_id, pages, structured, parse_job.id, layout, usage_row
 
 
 async def _parse_labeled_files(

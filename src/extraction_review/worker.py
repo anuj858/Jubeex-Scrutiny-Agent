@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from .annexure_index import AnnexureIndexEvent
 from .annexure_index import workflow as annexure_index_workflow
 from .api import JOBS, JobState, _run_workflow
+from .billing import meter as credit_meter
 from .callbacks import notify_job_finished
 from .job_lease import JobLease
 from .job_progress import load_job_status, save_job_status
@@ -141,6 +142,7 @@ def _job_from_message(message: dict[str, Any]) -> JobState:
         organization_id=event.get("organization_id") or message.get("organization_id"),
         workspace_id=event.get("workspace_id") or message.get("workspace_id"),
         user_id=event.get("user_id") or message.get("user_id"),
+        team_id=event.get("team_id") or message.get("team_id"),
     )
     job.callback_url = message.get("callback_url")
     job.event_id = str(message.get("event_id") or uuid.uuid4())
@@ -270,6 +272,7 @@ async def _process_claimed_message(message: dict[str, Any], lease: JobLease) -> 
         job.workspace_id,
         artifact_version=event.get("version"),
     )
+    credit_meter.configure(job.job_id, event)
     if job.kind == "scrutiny":
         handler = scrutiny_workflow.run(start_event=ScrutinyEvent(**event))
     elif job.kind == "annexure_index":

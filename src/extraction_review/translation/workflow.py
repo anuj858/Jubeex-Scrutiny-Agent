@@ -29,6 +29,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 
+from extraction_review.billing import meter as credit_meter
 from extraction_review.llm import LlmUsage
 from extraction_review.remote_download import download_remote_pdf
 from extraction_review.s3_artifacts import upload_step_bytes, upload_step_json
@@ -79,6 +80,7 @@ class TranslationEvent(StartEvent):
     translation_id: str = Field(min_length=1)
     user_id: str = Field(min_length=1)
     translated: bool = True
+    team_id: str | None = None
 
     @field_validator("organization_id", "translation_id", "user_id", mode="before")
     @classmethod
@@ -208,6 +210,11 @@ class TranslationWorkflow(Workflow):
             timeout_seconds=PDF_DOWNLOAD_TIMEOUT_S,
         )
         digest = hashlib.sha256(pdf).hexdigest()
+        from extraction_review.process_file import pdf_page_count
+
+        translation_credit = await credit_meter.begin(
+            "translation", pdf_page_count(pdf), event.translation_id
+        )
         translator = select_translator(event.model_tier)
         source = await read_source_pages(
             pdf,
@@ -230,8 +237,7 @@ class TranslationWorkflow(Workflow):
                     built[index] = page_from_typed_page(source_page, document[index])
             if scanned:
                 skip = [
-                    (not flag)
-                    or page_can_skip_handwriting(page, document[index])
+                    (not flag) or page_can_skip_handwriting(page, document[index])
                     for index, (page, flag) in enumerate(
                         zip(source.pages, ocr_flags, strict=True)
                     )
@@ -241,9 +247,15 @@ class TranslationWorkflow(Workflow):
         finally:
             document.close()
         if scanned:
-            subset = [page for page, flag in zip(source.pages, ocr_flags, strict=True) if flag]
-            subset_images = [image for image, flag in zip(images, ocr_flags, strict=True) if flag]
-            subset_fills = [found for found, flag in zip(fills, ocr_flags, strict=True) if flag]
+            subset = [
+                page for page, flag in zip(source.pages, ocr_flags, strict=True) if flag
+            ]
+            subset_images = [
+                image for image, flag in zip(images, ocr_flags, strict=True) if flag
+            ]
+            subset_fills = [
+                found for found, flag in zip(fills, ocr_flags, strict=True) if flag
+            ]
             laid, layout_usage, rejected = await layout_pages(
                 subset,
                 subset_images,
@@ -337,6 +349,7 @@ class TranslationWorkflow(Workflow):
             translation_id=event.translation_id,
             user_id=event.user_id,
         )
+        await credit_meter.complete(translation_credit)
         return TranslationResult(
             model_tier=event.model_tier,
             handwritten_or_scanned=scanned,

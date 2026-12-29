@@ -23,6 +23,8 @@ from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
 from workflows.resource import Resource
 
+from extraction_review.billing import meter as credit_meter
+
 from .clients import agent_name, get_llama_cloud_client
 from .config import EXTRACTED_DATA_COLLECTION
 from .document_parts import (
@@ -623,6 +625,8 @@ class ScrutinyEvent(StartEvent):
     file_hash: str | None = None
     file_url: str | None = None
     organization_id: str | None = None
+    user_id: str | None = None
+    team_id: str | None = None
     workspace_id: str | None = None
     special_category: str | None = None
     special_categories: list[str] | None = None
@@ -3305,6 +3309,7 @@ class ScrutinyWorkflow(Workflow):
         )
         if isinstance(metadata, dict):
             layout = await _layout_with_parse_markdown(layout, metadata)
+        scrutiny_credit = await credit_meter.begin("scrutiny", len(layout), "filing")
         visual_url = (
             metadata.get(VISUAL_ARTIFACT_URL_KEY)
             if isinstance(metadata, dict)
@@ -4000,6 +4005,7 @@ class ScrutinyWorkflow(Workflow):
                     ),
                 )
             )
+        await credit_meter.complete(scrutiny_credit)
         return ScrutinyResponse(report=report)
 
     async def _persist(
