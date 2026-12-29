@@ -5537,3 +5537,237 @@ async def test_low_confidence_followup_defect_stays_in_review(monkeypatch) -> No
 
     assert len(calls) == 2
     assert result.status == "needs_review"
+
+
+def test_conditional_target_absence_is_a_defect_for_regular_bail() -> None:
+    defect = _scrutiny_row(
+        evaluation_config={
+            "modes": ["conditional"],
+            "conditional": {
+                "activation": {
+                    "document_parts": ["Main Petition", "Impugned Order"],
+                    "any_terms": ["regular bail", "section 483"],
+                    "none_terms": ["anticipatory bail"],
+                },
+                "target_documents": ["Custody Certificate"],
+                "on_target_missing": "defect_found",
+            },
+        },
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.8,
+        summary="The custody certificate was not evaluated.",
+        evidence=[EvidenceRef(page=2, quote="regular bail under Section 483")],
+    )
+    layout = {
+        2: {
+            "document_part": "Main Petition",
+            "text": "The second application for regular bail under Section 483 was dismissed.",
+        }
+    }
+
+    decided = apply_configured_applicability_policy(defect, response, layout)
+
+    assert decided.status == "defect_found"
+    assert "Custody Certificate" in decided.summary
+
+
+def test_conditional_activation_false_is_not_applicable() -> None:
+    defect = _scrutiny_row(
+        evaluation_config={
+            "modes": ["conditional"],
+            "conditional": {
+                "activation": {
+                    "document_parts": ["Main Petition"],
+                    "any_terms": ["section 528", "quashing"],
+                },
+                "target_documents": ["Annexures"],
+                "target_any_terms": ["fir no"],
+            },
+        },
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.7,
+        summary="Applicability was uncertain.",
+        evidence=[],
+    )
+    layout = {
+        2: {
+            "document_part": "Main Petition",
+            "text": "The second application for regular bail under Section 483 was dismissed.",
+        }
+    }
+
+    decided = apply_configured_applicability_policy(defect, response, layout)
+
+    assert decided.status == "not_applicable"
+
+
+def test_indexed_but_unfiled_annexure_is_promoted_from_review() -> None:
+    defect = _scrutiny_row(
+        defect="Annexures referred in Index / List of Dates do not match actual annexures",
+        requirement="Annexures in the Index must match the Annexures actually filed.",
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.7,
+        summary="The comparison was incomplete.",
+        evidence=[],
+    )
+    layout = {
+        1: {
+            "document_part": "Index",
+            "text": "ANNEXURE P-1 FIR\nANNEXURE P-2 bail order\nANNEXURE P-3 charge sheet",
+        },
+        2: {"document_part": "Annexure P-1", "text": "ANNEXURE P-1\nFIR"},
+        3: {
+            "document_part": "Annexure P-3",
+            "text": "ANNEXURE P-3\nCharge Sheet",
+        },
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "defect_found"
+    assert "P-2" in decided.summary
+
+
+def test_authoritative_filing_date_profile_rejects_scrutiny_date_proxy() -> None:
+    defect = _scrutiny_row(decision_profile="authoritative_filing_date")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.95,
+        summary="The filing is delayed as of the scrutiny date.",
+        elements=[
+            ElementFinding(
+                name="Condonation application",
+                state="missing",
+                detail="No condonation application is filed.",
+            )
+        ],
+        evidence=[EvidenceRef(page=1, quote="Order dated 03.08.2026")],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {1: {"document_part": "Impugned Order", "text": "Order dated 03.08.2026"}},
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "needs_review"
+    assert "filing or refiling date" in decided.review_reason
+
+
+def test_authoritative_filing_date_profile_keeps_registry_grounded_defect() -> None:
+    defect = _scrutiny_row(decision_profile="authoritative_filing_date")
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.95,
+        summary="The filing was beyond limitation.",
+        elements=[
+            ElementFinding(
+                name="Condonation application",
+                state="missing",
+                detail="No condonation application is filed.",
+            )
+        ],
+        evidence=[EvidenceRef(page=1, quote="Registry filing date: 18.12.2026")],
+    )
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        {
+            1: {
+                "document_part": "Cover Page",
+                "text": "Registry filing date: 18.12.2026",
+            }
+        },
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "defect_found"
+
+
+def test_missing_annexure_does_not_create_independent_chronology_review() -> None:
+    defect = _scrutiny_row(
+        defect="Annexures are not filed in chronological order as per list of dates/index",
+        requirement="Each Annexure must follow the List of Dates and the Index.",
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="needs_review",
+        confidence=0.7,
+        summary="Chronology could not be confirmed.",
+        evidence=[],
+    )
+    layout = {
+        1: {
+            "document_part": "Index",
+            "text": "ANNEXURE P-1 FIR\nANNEXURE P-2 bail order",
+        },
+        2: {"document_part": "Annexure P-1", "text": "ANNEXURE P-1\nFIR"},
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=False,
+        visual_complete=False,
+    )
+
+    assert decided.status == "not_applicable"
+    assert "P-2" in decided.summary
+
+
+def test_notarial_seal_resolves_appropriate_authority_check() -> None:
+    defect = _scrutiny_row(
+        defect="Affidavit not sworn before the appropriate authority.",
+        decision_profile="notarial_authority",
+    )
+    response = DefectResponse(
+        check_id=defect.check_id,
+        status="defect_found",
+        confidence=0.91,
+        summary="The verification place is blank.",
+        evidence=[],
+    )
+    layout = {
+        5: {
+            "document_part": "Affidavit",
+            "text": "Sworn before me\n[seal: NOTARY PUBLIC, DELHI]",
+        }
+    }
+
+    decided = apply_accuracy_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=True,
+        visual_required=True,
+        visual_complete=True,
+    )
+
+    assert decided.status == "compliant"
+    assert "notarial authority" in decided.summary

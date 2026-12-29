@@ -45,6 +45,7 @@ from .document_parts import (
     parts_on_page,
     preferred_parts_for_defect,
     required_parts_for_defect,
+    reconcile_document_ownership,
     retrieval_plan_for_defect,
     select_chunks_for_defect,
     slice_record_for_defect,
@@ -139,6 +140,7 @@ from .scrutiny.schema import (
     apply_evidence_capability_policy,
     apply_evidence_pages,
     apply_final_evidence_contract_policy,
+    apply_publication_decision_policy,
     apply_grounded_defect_policy,
     apply_internal_contradiction_policy,
     apply_margin_layout_policy,
@@ -1266,6 +1268,11 @@ def _prepare_defect_evaluation(
     use_pinecone: bool = False,
     vision_note: str | None = None,
 ) -> DefectFinding | _PreparedDefectEvaluation:
+    reconciled_layout = reconcile_document_ownership(layout)
+    ownership_changed = reconciled_layout != layout
+    layout = reconciled_layout
+    if layout and ownership_changed:
+        evidence_workspace = EvidenceWorkspace.from_layout(layout)
     evaluation_config = getattr(defect, "evaluation_config", None) or {}
     decision_profile = getattr(defect, "decision_profile", None)
     operands = (evaluation_config.get("comparison") or {}).get("operands") or []
@@ -2090,6 +2097,7 @@ async def _finalize_defect_evaluation(
         response.summary = "The proposed finding does not identify its affected entry."
         response.conclusion = ""
 
+    response = apply_publication_decision_policy(response)
     response = reconcile_review_explanation(
         defect, response, coverage, layout, chunks, check_visual_index
     )
@@ -3496,6 +3504,19 @@ class ScrutinyWorkflow(Workflow):
                 model=defect_model,
                 index_generation=index_generation,
                 vector_schema_version=str(VECTOR_SCHEMA_VERSION),
+                document_hashes={
+                    str(slot): str(digest)
+                    for slot, digest in (metadata.get("document_hashes") or {}).items()
+                    if digest
+                },
+                evaluation_policies={
+                    defect.check_id: {
+                        "decision_profile": defect.decision_profile,
+                        "evaluation_config": defect.evaluation_config,
+                        "defect_version": defect.defect_version,
+                    }
+                    for defect in defects
+                },
                 disclaimer=catalogue.disclaimer,
                 findings=snapshot,
                 summary=summarize(snapshot),

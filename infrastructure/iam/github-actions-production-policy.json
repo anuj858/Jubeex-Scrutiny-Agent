@@ -32,6 +32,28 @@
       "Resource": "*"
     },
     {
+      "Sid": "ListProductionDeploymentTasks",
+      "Effect": "Allow",
+      "Action": "ecs:ListTasks",
+      "Resource": "arn:aws:ecs:ap-south-1:893338224943:container-instance/jubeex-prod-ai-cluster/*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:ap-south-1:893338224943:cluster/jubeex-prod-ai-cluster"
+        }
+      }
+    },
+    {
+      "Sid": "DescribeProductionDeploymentTasks",
+      "Effect": "Allow",
+      "Action": "ecs:DescribeTasks",
+      "Resource": "arn:aws:ecs:ap-south-1:893338224943:task/jubeex-prod-ai-cluster/*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:ap-south-1:893338224943:cluster/jubeex-prod-ai-cluster"
+        }
+      }
+    },
+    {
       "Effect": "Allow",
       "Action": "sqs:GetQueueAttributes",
       "Resource": [

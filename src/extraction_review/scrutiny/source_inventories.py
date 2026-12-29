@@ -21,6 +21,58 @@ def annexure_references(text):
     }
 
 
+def record_declaration_proof(layout):
+    """Read a Rule-5 declaration through continuations in the Main Petition.
+
+    Preserve each page's literal quotation. Only affirmative complete wording
+    resolves compliance; absent/partial matches never establish a defect.
+    """
+    heading = re.compile(r"declaration\s+in\s+terms\s+of\s+rule\s*5\b", re.IGNORECASE)
+    stop = re.compile(r"(?im)^\s*(?:[#*_<>/a-z]*\s*)?5[.)]?\s+GROUNDS\b")
+    proof = []
+    started = False
+    previous = None
+    previous_slot = None
+    for number, page in sorted((layout or {}).items()):
+        if not isinstance(page, dict):
+            continue
+        if "Main Petition" not in parts_on_page(page.get("document_part")):
+            if started:
+                break
+            continue
+        raw = str(page.get("text") or page.get("markdown") or "")
+        match = heading.search(raw)
+        if not started:
+            if not match:
+                continue
+            started = True
+            raw = raw[match.start() :]
+        elif number != previous + 1 or page.get("slot_id") != previous_slot:
+            break
+        end = stop.search(raw)
+        quote = raw[: end.start()] if end else raw
+        if quote.strip():
+            proof.append((number, quote.strip()))
+        previous, previous_slot = number, page.get("slot_id")
+        if end or len(proof) >= 3:
+            break
+    text = " ".join(re.sub(r"<[^>]+>|[*_#]", " ", q) for _, q in proof)
+    text = " ".join(text.split())
+    if re.search(
+        r"\b(?:not\s+(?:true|part)|except|unless|proposed|will\s+be)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return []
+    checks = [
+        r"\bannexures?\b",
+        r"\btrue\s+(?:and\s+correct\s+)?copies\b",
+        r"\b(?:part\s+of|form(?:ing|ed)?\s+part\s+of|comprise)\b.{0,120}\b(?:record|records|pleadings)\b",
+        r"\b(?:court|tribunal|high\s+court)\b.{0,40}\bbelow\b",
+    ]
+    return proof if all(re.search(p, text, re.IGNORECASE) for p in checks) else []
+
+
 def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
     """Keep the comparison's source documents together in bounded rechecks.
 

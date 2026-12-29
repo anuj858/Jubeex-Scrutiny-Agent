@@ -70,6 +70,7 @@ def test_render_rewrites_environment_and_secret_references() -> None:
     assert secrets["LLAMA_CLOUD_API_KEY"] == "arn:llama:LLAMA_CLOUD_API_KEY::"
     assert secrets["JUBEEX_API_KEY"] == "arn:api:JUBEEX_API_KEY::"
     assert not (set(secrets) & set(RUNTIME_CONFIG_DEFAULTS))
+    assert "SPLIT_ENGINE" not in secrets
     assert container["logConfiguration"]["options"]["awslogs-group"] == "/ecs/prod"
 
 
@@ -109,3 +110,36 @@ def test_render_reads_production_catalogue_source_from_agent_secret() -> None:
     assert (
         secrets["SCRUTINY_CATALOGUE_SOURCE"] == "arn:agent:SCRUTINY_CATALOGUE_SOURCE::"
     )
+
+
+def test_production_split_engine_is_secret_backed_and_removes_plaintext_override():
+    task = render(
+        {
+            "containerDefinitions": [
+                {
+                    "name": "worker",
+                    "environment": [{"name": "SPLIT_ENGINE", "value": "llama"}],
+                    "secrets": [],
+                }
+            ]
+        },
+        family="jubeex-prod-ingestion",
+        image="example@sha256:" + "a" * 64,
+        execution_role_arn="arn:execution",
+        task_role_arn="arn:task",
+        log_group="/ecs/prod",
+        bucket="prod-bucket",
+        ingestion_queue_url="https://queue/ingestion",
+        scrutiny_queue_url="https://queue/scrutiny",
+        callback_url="http://10.0.0.4/api/v1/webhooks/ai-agent",
+        pinecone_namespace="production-jubeex-filings",
+        agent_secret_arn="arn:agent",
+        llama_secret_arn="arn:llama",
+        api_secret_arn="arn:api",
+        split_engine_from_secret=True,
+    )
+    container = task["containerDefinitions"][0]
+    assert "SPLIT_ENGINE" not in {item["name"] for item in container["environment"]}
+    assert {item["name"]: item["valueFrom"] for item in container["secrets"]}[
+        "SPLIT_ENGINE"
+    ] == "arn:agent:SPLIT_ENGINE::"

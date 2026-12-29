@@ -3782,10 +3782,9 @@ async def _run_split_from_file_event(
             hash_matches = bool(
                 current_hash and prior_hash and current_hash == prior_hash
             )
-            # edited false reuses every saved document. edited true reparses
-            # only a document whose file hash differs from the stored hash.
-            # A repeated slot is never that one saved document.
-            if not repeated and (not edited or hash_matches):
+            # A caller's edited flag is not content identity. Reuse requires
+            # matching hashes even when the caller says the filing is unchanged.
+            if not repeated and hash_matches:
                 reusable_slots.add(slot)
             file_id = file_id_for_uploaded_part(
                 repeated=repeated,
