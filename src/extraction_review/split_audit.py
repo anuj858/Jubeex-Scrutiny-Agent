@@ -578,18 +578,48 @@ def _dedupe_spans(spans: Sequence[IndexPrintedRow]) -> list[IndexPrintedRow]:
 def _markdown_index_rows(index_text: str) -> list[IndexPrintedRow]:
     """Read a LlamaParse markdown Index table: serial, particulars, page span."""
     rows: list[IndexPrintedRow] = []
-    for line in (index_text or "").splitlines():
-        stripped = line.strip()
+    lines = (index_text or "").splitlines()
+    joined: list[str] = []
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        index += 1
+        # Expanded ``<br>`` breaks leave one table row spread over several lines.
+        if stripped.startswith("|") and not (len(stripped) > 1 and stripped.endswith("|")):
+            parts = [stripped]
+            cursor = index
+            while cursor < len(lines) and cursor - index < 40:
+                piece = lines[cursor].strip()
+                if not piece or piece.startswith("|"):
+                    break
+                parts.append(piece)
+                cursor += 1
+                if piece.endswith("|"):
+                    stripped = " ".join(parts)
+                    index = cursor
+                    break
+        joined.append(stripped)
+    for stripped in joined:
         if not stripped.startswith("|"):
             continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        cells = [
+            re.sub(r"\*\*|__", "", cell).strip() for cell in stripped.strip("|").split("|")
+        ]
         if len(cells) < 3 or not re.fullmatch(r"\d+[.)]", cells[0]):
             continue
         span = None
         for cell in reversed(cells[2:]):
+            cell = re.sub(r"<br\s*/?>", " ", cell, flags=re.IGNORECASE)
             spans = _span_only_line(cell.replace("–", "-").replace("—", "-"))
             if len(spans) == 1:
                 span = spans[0]
+                break
+            if len(spans) > 1 and all(
+                item.kind == "number" and not item.end_suffix for item in spans
+            ) and all(
+                later.start == earlier.end + 1 for earlier, later in zip(spans, spans[1:])
+            ):
+                span = IndexPrintedRow(None, cell, "number", spans[0].start, spans[-1].end)
                 break
         if span is None:
             continue
