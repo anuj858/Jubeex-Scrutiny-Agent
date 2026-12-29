@@ -71,6 +71,12 @@ Values are case-insensitive. Any other value fails the split job. Compiled
 upload jobs still use LlamaSplit. Restart the API and worker after changing
 `SPLIT_ENGINE`.
 
+Production reads `SPLIT_ENGINE` from the `jubeex/prod/scrutiny-agent` Secrets
+Manager JSON. Production task rendering uses `--split-engine-from-secret` to
+bind that key and remove any plaintext override. After updating the secret,
+roll the ECS API, ingestion worker, scrutiny worker, and agent task revisions
+so new tasks receive the value; preserve worker autoscaling and image digests.
+
 `SPLIT_RECONCILIATION_MODE` selects compiled-upload and split-petition behavior:
 
 - `llama_only`: compatibility mode. Page parsing and extraction still run.

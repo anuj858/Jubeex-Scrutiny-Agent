@@ -265,7 +265,7 @@ jobs:
           set -euo pipefail
           catalogue_arguments=(--catalogue-source db)
           if [[ "${ENVIRONMENT_NAME}" == "production" ]]; then
-            catalogue_arguments=(--catalogue-source-from-secret)
+            catalogue_arguments=(--catalogue-source-from-secret --split-engine-from-secret)
           fi
           agent_secret="$(aws secretsmanager describe-secret --secret-id "${AGENT_SECRET_NAME}" --query ARN --output text)"
           llama_secret="$(aws secretsmanager describe-secret --secret-id "${LLAMA_SECRET_NAME}" --query ARN --output text)"
