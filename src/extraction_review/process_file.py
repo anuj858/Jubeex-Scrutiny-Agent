@@ -4730,28 +4730,28 @@ class ProcessFileWorkflow(Workflow):
             authoritative_segments=authoritative_boundary_segments,
         )
         page_parts = structured.page_parts
-        from .split_repair import assign_pages_from_index_folios
-
-        page_parts = assign_pages_from_index_folios(
-            page_parts,
-            {unit.pdf_page: unit.text for unit in structured.page_units},
-            pdf_bytes,
-            pdf_page_count,
+        from .split_repair import (
+            assign_pages_from_index_folios,
+            carry_stamped_annexure_continuations,
+            close_main_petition_block,
+            restore_combined_authority_pages,
         )
-        from .split_repair import close_main_petition_block
 
-        page_parts = close_main_petition_block(
-            page_parts,
-            {unit.pdf_page: unit.text for unit in structured.page_units},
-            pdf_page_count,
-        )
-        from .split_repair import carry_stamped_annexure_continuations
+        structured_texts = {unit.pdf_page: unit.text for unit in structured.page_units}
 
-        page_parts = carry_stamped_annexure_continuations(
-            page_parts,
-            {unit.pdf_page: unit.text for unit in structured.page_units},
-            pdf_page_count,
-        )
+        def finish_ownership(parts: dict[int, list[str]]) -> dict[int, list[str]]:
+            parts = assign_pages_from_index_folios(
+                parts, structured_texts, pdf_bytes, pdf_page_count
+            )
+            parts = close_main_petition_block(parts, structured_texts, pdf_page_count)
+            parts = restore_combined_authority_pages(
+                parts, llama_page_parts, structured_texts, pdf_page_count
+            )
+            return carry_stamped_annexure_continuations(
+                parts, structured_texts, pdf_page_count
+            )
+
+        page_parts = await asyncio.to_thread(finish_ownership, page_parts)
         if use_jev:
             unresolved = [
                 page

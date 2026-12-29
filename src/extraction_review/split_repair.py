@@ -5885,28 +5885,6 @@ def _folio_fits_neighbors(
     return True
 
 
-def _annexure_row_opened(
-    rows: Sequence[IndexPrintedRow],
-    owner: str,
-    page_text: Mapping[int, str],
-    pdf_text: Mapping[int, str],
-    page_count: int,
-) -> bool:
-    """True when the Index annexure opens on a sheet that prints that stamp."""
-    row = next((item for item in rows if item.mapped_part == owner), None)
-    if row is None:
-        return False
-    for page in range(1, page_count + 1):
-        text = page_text.get(page, "") or pdf_text.get(page, "")
-        folio = _index_printed_folio(text) or _index_printed_folio(pdf_text.get(page, ""))
-        if not folio or not _folio_in_printed_row(folio, row):
-            continue
-        stamp = annexure_label_from_text(text) or annexure_label_from_text(pdf_text.get(page, ""))
-        if stamp == owner:
-            return True
-    return False
-
-
 def index_ranges_agree_with_headings(
     rows: Sequence[IndexPrintedRow],
     page_text: Mapping[int, str],
@@ -5921,6 +5899,31 @@ def index_ranges_agree_with_headings(
     pdf_text = pdf_text or {}
     agree = 0
     conflict = 0
+    opened: set[str] | None = None
+
+    def annexure_opened(owner: str) -> bool:
+        nonlocal opened
+        if opened is None:
+            opened = set()
+            first_rows: dict[str, IndexPrintedRow] = {}
+            for row in rows:
+                if row.mapped_part:
+                    first_rows.setdefault(row.mapped_part, row)
+            for item in range(1, page_count + 1):
+                parsed = page_text.get(item, "") or pdf_text.get(item, "")
+                printed = _index_printed_folio(parsed) or _index_printed_folio(
+                    pdf_text.get(item, "")
+                )
+                if not printed:
+                    continue
+                stamp = annexure_label_from_text(parsed) or annexure_label_from_text(
+                    pdf_text.get(item, "")
+                )
+                row = first_rows.get(stamp or "")
+                if row is not None and _folio_in_printed_row(printed, row):
+                    opened.add(stamp)
+        return owner in opened
+
     for page in range(1, page_count + 1):
         text = pdf_text.get(page, "") or page_text.get(page, "")
         folio = _index_printed_folio(text) or _index_printed_folio(page_text.get(page, ""))
@@ -5948,9 +5951,7 @@ def index_ranges_agree_with_headings(
             agree += 1
         elif heading in {"AOR's Certificate", "Affidavit"} and owner == MAIN_PETITION_PART:
             agree += 1
-        elif str(owner).startswith("Annexure ") and _annexure_row_opened(
-            rows, owner, page_text, pdf_text, page_count
-        ):
+        elif str(owner).startswith("Annexure ") and annexure_opened(owner):
             agree += 1
         elif {heading, owner} <= {"Main Petition", "Application", "Application 1"} or (
             family_split_name(heading) == APPLICATION_FAMILY
@@ -6694,6 +6695,42 @@ def _restore_master_volume_sections(
             # arbitrary later blank/front-matter pages.
             if page > cover + 2:
                 break
+    return _restore_repeated_volume_index(updated, page_text, page_count)
+
+
+def _tabbed_index_keys(text: str) -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    for line in (text or "").splitlines():
+        cells = line.split("\t")
+        if len(cells) == 3 and re.fullmatch(r"\d+[.),]", cells[0].strip()):
+            keys.add((re.sub(r"\D", "", cells[0]), re.sub(r"[\s–—]", "", cells[2]).upper()))
+    return keys
+
+
+def _restore_repeated_volume_index(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """Keep a later volume's Index that repeats rows of the opening Index."""
+    opening: set[tuple[str, str]] = set()
+    last_opening = 0
+    for page in range(1, page_count + 1):
+        if parts_on_page(page_parts.get(page))[:1] == ["Index"]:
+            opening |= _tabbed_index_keys(page_text.get(page, ""))
+            last_opening = page
+        elif last_opening:
+            break
+    if not opening:
+        return page_parts
+    updated = {page: list(names) for page, names in page_parts.items()}
+    for page in range(last_opening + 1, page_count + 1):
+        text = page_text.get(page, "")
+        keys = _tabbed_index_keys(text)
+        if len(keys) < 2 or annexure_label_from_text(text):
+            continue
+        if len(keys & opening) * 2 > len(keys):
+            updated[page] = ["Index"]
     return updated
 
 
@@ -7924,6 +7961,7 @@ def assign_pages_from_index_folios(
 
     updated = {page: list(names) for page, names in page_parts.items()}
     assigned: dict[int, str] = {}
+    folios = {item: folio_for(item) for item in range(1, page_count + 1)}
     for page in range(1, page_count + 1):
         if page in opening_index:
             continue
@@ -7933,14 +7971,31 @@ def assign_pages_from_index_folios(
         stamp = annexure_label_from_text(page_text.get(page, "")) or annexure_label_from_text(
             pdf_text.get(page, "")
         )
-        if stamp:
-            assigned[page] = stamp
-            updated[page] = [stamp]
-            continue
         folio = folio_for(page)
+        if stamp:
+            listed = next(
+                (
+                    row.mapped_part
+                    for row in rows
+                    if folio and row.mapped_part and _folio_in_printed_row(folio, row)
+                ),
+                None,
+            )
+            stamp_key = _annexure_series_number(stamp)
+            listed_key = _annexure_series_number(listed)
+            nested = bool(
+                stamp_key
+                and listed_key
+                and listed != stamp
+                and (stamp_key[0] != listed_key[0] or stamp_key[1] < listed_key[1])
+                and current[:1] == [listed]
+            )
+            if not nested:
+                assigned[page] = stamp
+                updated[page] = [stamp]
+                continue
         if not folio:
             continue
-        folios = {item: folio_for(item) for item in range(1, page_count + 1)}
         if not _folio_fits_neighbors(page, folio, folios):
             continue
         owner = next(
@@ -7969,26 +8024,80 @@ def assign_pages_from_index_folios(
         if previous and previous == following:
             updated[page] = [previous]
             assigned[page] = previous
+
+    # Sheets whose folio was misread still sit inside the Index range that
+    # both neighbouring assigned sheets prove.
+    anchors = sorted(page for page in assigned if folios.get(page))
+    for left, right in zip(anchors, anchors[1:]):
+        owner = assigned[left]
+        if right - left < 2 or assigned[right] != owner:
+            continue
+        start, end = folios[left], folios[right]
+        if start[0] != end[0] or end[1] - start[1] != right - left:
+            continue
+        if not any(
+            row.mapped_part == owner
+            and _folio_in_printed_row(start, row)
+            and _folio_in_printed_row(end, row)
+            for row in rows
+        ):
+            continue
+        for page in range(left + 1, right):
+            if page in assigned or page in opening_index:
+                continue
+            current = parts_on_page(updated.get(page))
+            if current[:1] == ["Cover Page"]:
+                continue
+            text = page_text.get(page, "") or pdf_text.get(page, "")
+            inside = (start[0], start[1] + page - left, "")
+            if _index_folio_owns_page(text, owner, _index_heading_part(text), rows, inside):
+                updated[page] = [owner]
+                assigned[page] = owner
     return close_main_petition_block(updated, page_text, page_count, pdf_text)
 
 
+_LETTERHEAD_STAMP_RE = re.compile(
+    r"\bannexure\s*[-–—:. ]*([a-z])\s*[-–—/: ]*\s*(\d{1,3})\b",
+    re.IGNORECASE,
+)
+_PROSE_BEFORE_STAMP_RE = re.compile(
+    r"(?i)\b(?:that|the|of|as|in|at|to|and|or|is|are|was|were|see|refer|"
+    r"vide|per|under|from|with|by|for|said|filed|copy\s+of)\s*$"
+)
+
+
 def _opening_annexure_stamp(text: str) -> str | None:
-    """Read an outer annexure stamp, including one printed after a logo line."""
+    """Read an outer annexure stamp, including one printed beside a letterhead."""
     stamp = annexure_label_from_text(text)
     if stamp:
         return stamp
+    if _looks_like_index_table(text) or _looks_like_sci_interlocutory(text):
+        return None
     for line in (text or "").splitlines()[:8]:
         folded = line.casefold()
         if "marked as" in folded or "to the petition" in folded:
             continue
-        match = re.search(
-            r"\bannexure\s*[-–— ]*([a-z])\s*[-–—/ ]*\s*(\d+)\b",
-            line,
-            re.IGNORECASE,
-        )
-        if match and "annexure" in folded[:48]:
-            return normalize_annexure_part_label(match.group(1), int(match.group(2)))
+        match = _LETTERHEAD_STAMP_RE.search(line)
+        if not match or match.start() >= 48:
+            continue
+        prefix = line[: match.start()].strip(" |:-–—")
+        remainder = line[match.end() :].strip(" |.:;-–—")
+        # A citation sits inside a sentence or lists several annexures.
+        if re.match(r"^\(?[0-9a-zA-Z]{1,3}[.)]\s", prefix) or _PROSE_BEFORE_STAMP_RE.search(prefix):
+            continue
+        if re.match(r"(?i)^(?:,|&|and\b|to\b|or\b|[a-z]\s*[-/]?\s*\d+\b|[\[(]?\s*(?:pg|page|pp))", remainder):
+            continue
+        if remainder[:1].islower() or _LETTERHEAD_STAMP_RE.search(remainder):
+            continue
+        if len(remainder) > 80 or re.search(r"[a-z]{2,}[.;]\s+[A-Za-z]", remainder):
+            continue
+        return normalize_annexure_part_label(match.group(1), int(match.group(2)))
     return None
+
+
+def _annexure_series_number(label: str | None) -> tuple[str, int] | None:
+    match = re.fullmatch(r"annexure ([a-z])-?(\d+)", _fold(label or ""))
+    return (match.group(1), int(match.group(2))) if match else None
 
 
 def carry_stamped_annexure_continuations(
@@ -7996,30 +8105,129 @@ def carry_stamped_annexure_continuations(
     page_text: Mapping[int, str],
     page_count: int,
 ) -> PagePartMap:
-    """Keep continuation sheets with the annexure whose stamp opened them."""
+    """Keep continuation sheets with the annexure whose stamp opened them.
+
+    Only a forward stamp in the same series opens the next annexure. A stamp
+    inside a pleading, or a lower-numbered exhibit reproduced inside an
+    annexure, leaves the page with its existing owner.
+    """
+    page_parts = _restore_repeated_volume_index(page_parts, page_text, page_count)
     updated = {page: list(names) for page, names in page_parts.items()}
+    original = {page: parts_on_page(page_parts.get(page)) for page in range(1, page_count + 1)}
+    rows = [
+        row
+        for row in aligned_index_printed_rows(page_parts, page_text)
+        if row.mapped_part and _annexure_series_number(row.mapped_part)
+    ]
+
+    def index_owner(page: int) -> str | None:
+        folio = _index_printed_folio(page_text.get(page, ""))
+        if not folio:
+            return None
+        return next(
+            (row.mapped_part for row in rows if _folio_in_printed_row(folio, row)),
+            None,
+        )
+
     active: str | None = None
+    last_opened: tuple[str, int] | None = None
     for page in range(1, page_count + 1):
         text = page_text.get(page, "")
-        stamp = _opening_annexure_stamp(text)
-        current_before = parts_on_page(updated.get(page))
-        if stamp and current_before[:1] != ["Index"] and not _looks_like_index_table(text):
-            active = stamp
-            updated[page] = [stamp]
-            continue
-        current = parts_on_page(updated.get(page))
-        if current[:1] == ["Index"] or _looks_like_index_table(text):
+        current = original[page]
+        label = current[0] if current else ""
+        if label == "Index" or _looks_like_index_table(text):
             active = None
+            continue
+        in_annexure = family_split_name(label) == ANNEXURE_FAMILY
+        stamp = _opening_annexure_stamp(text)
+        stamp_key = _annexure_series_number(stamp)
+        if stamp and stamp_key:
+            owner = index_owner(page)
+            before = original.get(page - 1) or []
+            after = original.get(page + 1) or []
+            enclosed = bool(before) and before == current and after == current
+            nested = (
+                active is not None
+                and last_opened is not None
+                and (stamp_key[0] != last_opened[0] or stamp_key[1] <= last_opened[1])
+                and owner != stamp
+            )
+            contradicted = bool(owner and owner != stamp and label == owner)
+            opens = in_annexure or not current or label == "Undefined"
+            if not opens and not enclosed and owner in {None, stamp}:
+                opens = bool(annexure_label_from_text(text)) and (
+                    last_opened is None
+                    or (stamp_key[0] == last_opened[0] and stamp_key[1] > last_opened[1])
+                )
+            if opens and not nested and not contradicted:
+                active = stamp
+                last_opened = stamp_key
+                updated[page] = [stamp]
+                continue
+        if not in_annexure:
+            active = None
+            continue
+        if not active:
             continue
         anchor = _outer_anchor_label(text)
-        if active and current and family_split_name(current[0]) == ANNEXURE_FAMILY:
-            if anchor and anchor not in {active, "Annexures"} and not str(anchor).startswith("Annexure "):
-                active = None
-                continue
-            updated[page] = [active]
-            continue
-        if not current or family_split_name(current[0]) != ANNEXURE_FAMILY:
+        if anchor and anchor not in {active, "Annexures"} and not str(anchor).startswith("Annexure "):
             active = None
+            continue
+        current_key = _annexure_series_number(label)
+        active_key = _annexure_series_number(active)
+        if (
+            current_key
+            and active_key
+            and current_key[0] == active_key[0]
+            and current_key[1] > active_key[1]
+            and (
+                index_owner(page) == label
+                or (
+                    current_key[1] == active_key[1] + 1
+                    and (original.get(page + 1) or [])[:1] == [label]
+                )
+            )
+        ):
+            # A later annexure whose stamp was unreadable keeps its own pages.
+            active = label
+            last_opened = current_key
+            continue
+        updated[page] = [active]
+    return updated
+
+
+def restore_combined_authority_pages(
+    page_parts: PagePartMap,
+    model_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """Keep PoA/BR sheets that an Index row lists together with the Vakalatnama."""
+    combined = [
+        row
+        for row in aligned_index_printed_rows(page_parts, page_text)
+        if row.mapped_part == "Vakalatnama"
+        and re.search(
+            r"(?i)resolution|power\s+of\s+attorney|authori[sz]ation|\bpoa\b|\bbr\b",
+            row.particulars,
+        )
+    ]
+    if not combined:
+        return page_parts
+    updated = {page: list(names) for page, names in page_parts.items()}
+    for page in range(1, page_count + 1):
+        if parts_on_page(model_parts.get(page)) != ["PoA/BR"]:
+            continue
+        if parts_on_page(updated.get(page))[:1] != ["Vakalatnama"]:
+            continue
+        text = page_text.get(page, "")
+        folio = _index_printed_folio(text)
+        if (
+            folio
+            and any(_folio_in_printed_row(folio, row) for row in combined)
+            and not _looks_like_vakalatnama_instrument(text)
+        ):
+            updated[page] = ["PoA/BR"]
     return updated
 
 
