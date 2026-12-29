@@ -19,6 +19,7 @@ from workflows import Context, Workflow, step
 from workflows.events import StartEvent, StopEvent
 from workflows.resource import Resource, ResourceConfig
 
+from .clairic_extract import extract_markdown_pack_with_clairic
 from .clients import agent_name, get_llama_cloud_client, project_id
 from .config import (
     EXTRACTED_DATA_COLLECTION,
@@ -279,6 +280,8 @@ def _provider_from_job_id(job_id: str | None) -> str:
         return "local"
     if (job_id or "").startswith("scaledown:"):
         return "scaledown"
+    if (job_id or "").startswith("clairic:"):
+        return "clairic"
     return "llamacloud"
 
 
@@ -304,6 +307,7 @@ class SplitFilesState(BaseModel):
         default_factory=dict
     )
     scaledown_extract_usage: dict[str, Any] = Field(default_factory=dict)
+    clairic_extract_usage: dict[str, Any] = Field(default_factory=dict)
     parse_job_ids: dict[str, str] = Field(default_factory=dict)
     page_markdown: dict[int, str] = Field(default_factory=dict)
     page_parts: dict[int, list[str]] = Field(default_factory=dict)
@@ -856,6 +860,42 @@ class ProcessSplitFilesWorkflow(Workflow):
             )
             return ExtractJobStartedEvent()
 
+        if provider == "clairic":
+            if not pack_text.strip():
+                raise RuntimeError(
+                    "Clairic extract needs the markdown extract pack. "
+                    "The pack was empty, so no PDF was sent."
+                )
+            response_model = (
+                FrontExtractRecord if state.front_extract else LegalExtractRecord
+            )
+            clairic = await extract_markdown_pack_with_clairic(
+                markdown=pack_text,
+                response_model=response_model,
+            )
+            local_job_id = f"clairic:{uuid.uuid4()}"
+            async with ctx.store.edit_state() as mutable:
+                mutable.extraction_provider = provider
+                mutable.extract_pack_file_id = None
+                mutable.extract_job_id = local_job_id
+                mutable.extract_started_at = extract_started_at
+                mutable.local_extraction_data = clairic.data
+                mutable.local_extraction_confidence = clairic.confidence
+                mutable.local_extraction_provenance = clairic.provenance
+                mutable.clairic_extract_usage = clairic.usage
+            ctx.write_event_to_stream(
+                Status(
+                    level="info",
+                    message=(
+                        "Extracted the markdown pack with Clairic "
+                        f"({clairic.usage.get('model')}, "
+                        f"{clairic.usage.get('passes') or 1} passes, "
+                        f"{clairic.usage.get('prompt_tokens')} input tokens)"
+                    ),
+                )
+            )
+            return ExtractJobStartedEvent()
+
         extract_file_id = state.petition_file_id
         pack_file_id: str | None = None
         if pack_text:
@@ -961,7 +1001,7 @@ class ProcessSplitFilesWorkflow(Workflow):
             state.extract_job_id
         )
         job: Any | None = None
-        if provider in {"local", "scaledown"}:
+        if provider in {"local", "scaledown", "clairic"}:
             usage_summary = summarize_llamacloud_usage(state.llamacloud_jobs or [])
         else:
             await llama_cloud_client.extract.wait_for_completion(
@@ -992,7 +1032,7 @@ class ProcessSplitFilesWorkflow(Workflow):
         record_file_id = state.petition_file_id or state.extract_pack_file_id
         extracted_event: ExtractedEvent | ExtractedInvalidEvent
         try:
-            if provider in {"local", "scaledown"}:
+            if provider in {"local", "scaledown", "clairic"}:
                 schema = (
                     FrontExtractRecord if state.front_extract else LegalExtractRecord
                 )
@@ -1051,7 +1091,9 @@ class ProcessSplitFilesWorkflow(Workflow):
             data.metadata["extraction_provider"] = provider
             if provider == "scaledown" and state.scaledown_extract_usage:
                 data.metadata["scaledown"] = state.scaledown_extract_usage
-            if provider in {"local", "scaledown"}:
+            if provider == "clairic" and state.clairic_extract_usage:
+                data.metadata["clairic"] = state.clairic_extract_usage
+            if provider in {"local", "scaledown", "clairic"}:
                 data.metadata["extraction_provenance"] = (
                     state.local_extraction_provenance
                 )

@@ -89,7 +89,7 @@ _COPY: dict[str, tuple[str, ...]] = {
         "Court heading on the petition.",
     ),
     "petition_type": (
-        "Copy the petition type as printed, such as Special Leave Petition (Criminal).",
+        "Copy the petition type printed under the Supreme Court heading, such as Special Leave Petition (Criminal), Writ Petition (Civil), or Review Petition (Civil). Ignore the Annexure D checklist line that says a petition has been filed.",
         "Find the kind of petition printed under the court heading and copy it.",
         "The type of case printed on the petition, such as a special leave petition or a writ petition.",
         "Printed petition type.",
@@ -264,14 +264,14 @@ _COPY: dict[str, tuple[str, ...]] = {
         "Challenged order.",
     ),
     "case_number": (
-        "Copy the case number of the order under challenge.",
+        "Copy the case number of the order named on the cover after Arising out of, or the High Court case this petition challenges.",
         "Find the number of the impugned case and copy it.",
         "The case number of the earlier order.",
         "Impugned case number.",
         "Number of the challenged case.",
     ),
     "order_date": (
-        "Copy the date of the order under challenge.",
+        "Copy the date of the order named on the cover after Arising out of Order dated. Do not copy an earlier annexure judgment date.",
         "Find the date the impugned order was passed and copy it.",
         "The date printed with the order under challenge.",
         "Date of the impugned order.",

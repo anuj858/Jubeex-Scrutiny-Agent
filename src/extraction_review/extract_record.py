@@ -3646,7 +3646,7 @@ def _role_bucket(role: str) -> str | None:
     lowered = role.casefold()
     if "petitioner" in lowered or "appellant" in lowered:
         return "petitioner"
-    if "respondent" in lowered:
+    if "respondent" in lowered or re.search(r"responde\s*nt", lowered):
         return "respondent"
     return None
 
@@ -3853,7 +3853,7 @@ def _parse_markdown_court_table(
         bucket_name = (
             _role_bucket(role_cell)
             if re.search(
-                r"\b(?:petitioner|respondent|appellant)\b",
+                r"\b(?:petitioner|respondent|appellant)\b|responde\s*nt",
                 role_cell,
                 re.IGNORECASE,
             )
@@ -4269,15 +4269,413 @@ def _opening_pages_text(page_markdown: Mapping[int, str] | None) -> str:
 
 
 def _filed_date_in_opening(page_markdown: Mapping[int, str] | None) -> str | None:
-    """Filed on, when the petition has no Date Drafted or Drawn on."""
-    return _last_printed_date(_DATE_FILED, _opening_pages_text(page_markdown))
+    """Filed on from the petition prayer or certificate, not from an annexure."""
+    if not page_markdown:
+        return None
+    chunks: list[str] = []
+    for page in sorted(page_markdown):
+        text = page_markdown.get(page) or ""
+        if re.search(
+            r"special leave petition|writ petition|review petition|filed on|prayer",
+            text,
+            re.IGNORECASE,
+        ) and not re.match(r"^\s*(?:annexure|appendix)\b", text, re.IGNORECASE):
+            chunks.append(text)
+    return _last_printed_date(_DATE_FILED, "\n".join(chunks))
 
 
 _COVER_PETITION_TYPE = re.compile(
-    r"\b(?P<kind>writ\s+petition|special\s+leave\s+petition)\s*"
-    r"\(\s*(?P<side>civil|criminal|crl\.?)\s*\)",
+    r"\b(?P<kind>writ\s+petition|special\s+leave\s+petition|review\s+petition|"
+    r"transfer\s+petition|curative\s+petition)\s*"
+    r"\(\s*(?P<side>civil|criminal|crl\.?|c)\s*\)",
     re.IGNORECASE,
 )
+_CHECKLIST_PETITION_TYPE = re.compile(
+    r"has been filed|proposed advocate|papers of wp",
+    re.IGNORECASE,
+)
+_PETITION_TYPE_FAMILY = {
+    "writ petition": "WRIT PETITION",
+    "special leave petition": "SPECIAL LEAVE PETITION",
+    "review petition": "REVIEW PETITION",
+    "transfer petition": "TRANSFER PETITION",
+    "curative petition": "CURATIVE PETITION",
+}
+
+
+def _fill_review_forum(
+    payload: dict[str, Any],
+    page_markdown: Mapping[int, str] | None,
+) -> None:
+    """A review of this Court's own order is not a High Court forum."""
+    text = _opening_pages_text(page_markdown)
+    if not re.search(r"passed by this Hon[’']?ble Court", text, re.IGNORECASE):
+        return
+    for order in payload.get("impugned_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        forum = str(order.get("Forum") or order.get("forum") or "").strip()
+        if not forum or re.fullmatch(r"high court", forum, re.IGNORECASE):
+            order["Forum"] = "Supreme Court of India"
+
+
+def _strip_party_age_tails(payload: dict[str, Any]) -> None:
+    """Keep the person name when the memo line also printed age or address."""
+    for key in ("petitioners", "respondents"):
+        for party in payload.get(key) or []:
+            if not isinstance(party, dict):
+                continue
+            name = str(party.get("name") or "")
+            cleaned = re.split(
+                r"\s+(?:aged?|s/o|w/o|d/o|r/o|having\s+(?:his|her|its)\s+address)\b",
+                name,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0].strip(" ,.;")
+            if "," in cleaned:
+                head, tail = cleaned.split(",", 1)
+                person_head = bool(
+                    re.fullmatch(r"[A-Za-z .]{3,40}", head)
+                    and 1 <= len(head.split()) <= 4
+                    and not re.search(
+                        r"\b(?:director|commissioner|department|corporation|limited|ltd|board|authority)\b",
+                        head,
+                        re.IGNORECASE,
+                    )
+                )
+                if person_head and re.search(
+                    r"\b(?:floor|road|marg|nagar|mumbai|delhi|sector|apartment|address)\b|\b\d{6}\b|^\s*\d+",
+                    tail,
+                    re.IGNORECASE,
+                ):
+                    cleaned = head.strip(" ,.;")
+            if cleaned:
+                party["name"] = cleaned
+
+
+def _fill_caption_parties(
+    payload: dict[str, Any],
+    page_markdown: Mapping[int, str] | None,
+) -> None:
+    """Fill a missing side from the cover cause title."""
+    text = _opening_pages_text(page_markdown)
+    collapsed = re.sub(r"\s+", " ", text)
+    match = re.search(
+        r"(?P<pet>[A-Za-z0-9 .,&'’/-]{3,80})\s+(?:\.{2,}|…)?\s*petitioners?\s+"
+        r"versus\s+(?P<res>[A-Za-z0-9 .,&'’/-]{3,80})\s+"
+        r"(?:\.{2,}|…)?\s*respondents?",
+        collapsed,
+        re.IGNORECASE,
+    )
+    if match is None:
+        match = re.search(
+            r"versus\s+(?P<res>the state of [A-Za-z .]{3,40})",
+            collapsed,
+            re.IGNORECASE,
+        )
+    if match is None:
+        return
+    if not payload.get("respondents") and match.groupdict().get("res"):
+        name = _clean_printed_span(match.group("res"))
+        name = re.sub(r",?\s*through\b.*$", "", name, flags=re.IGNORECASE).strip(" ,.")
+        if name:
+            payload["respondents"] = [{"name": name}]
+    if not payload.get("petitioners") and match.groupdict().get("pet"):
+        name = _clean_printed_span(match.group("pet"))
+        name = re.sub(r"^.*in the matter of:\s*", "", name, flags=re.IGNORECASE)
+        if name:
+            payload["petitioners"] = [{"name": name}]
+
+
+def _printed_aor_name(page_markdown: Mapping[int, str] | None) -> str | None:
+    """The advocate-on-record name printed beside the AOR label."""
+    chunks: list[str] = []
+    for page in sorted(page_markdown or {}):
+        body = page_markdown.get(page) or ""
+        if re.search(r"annexure\s+d\b|check list|checklist", body[:240], re.IGNORECASE):
+            continue
+        chunks.append(body)
+        if len(chunks) >= 16:
+            break
+    text = "\n".join(chunks)
+    lines = [re.sub(r"[*_#]+", "", line).strip() for line in text.splitlines()]
+    for index, line in enumerate(lines):
+        if not re.search(
+            r"advocate(?:-|\s+)on(?:-|\s+)record|advocate\s+for\s+the\s+petitioners?",
+            line,
+            re.IGNORECASE,
+        ):
+            continue
+        same = _PRINTED_AOR_NAME.search(line)
+        candidates = []
+        if same:
+            candidates.append(same.group(1))
+        for offset in (1, 2, -1):
+            at = index + offset
+            if 0 <= at < len(lines) and lines[at]:
+                candidates.append(lines[at])
+        for candidate in candidates:
+            name = _clean_printed_span(candidate)
+            name = re.sub(r"[()]", " ", name)
+            name = re.sub(r"\s+", " ", name).strip()
+            name = re.sub(
+                r"^(?:advocate(?:-|\s+)on(?:-|\s+)record(?:\s+for\s+the\s+petitioners?)?|"
+                r"advocate\s+for\s+the\s+petitioners?)\s*[:.\-]?\s*",
+                "",
+                name,
+                flags=re.IGNORECASE,
+            )
+            if (
+                name
+                and not _BAD_AOR_NAME.search(name)
+                and not re.search(r"\b(?:code|registration|email|mobile|chamber)\b", name, re.I)
+                and not re.search(r"\d{3,}", name)
+                and re.search(r"[A-Za-z]{3,}", name)
+                and len(name.split()) >= 2
+            ):
+                return name
+    return None
+
+
+def _date_after(left: str, right: str) -> bool:
+    """True when the first printed date is later than the second."""
+    def parts(value: str) -> tuple[int, int, int] | None:
+        match = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})", value.strip())
+        if match is None:
+            return None
+        year = int(match.group(3))
+        if year < 100:
+            year += 2000
+        return int(match.group(1)), int(match.group(2)), year
+
+    first = parts(left)
+    second = parts(right)
+    if first is None or second is None:
+        return False
+    return (first[2], first[1], first[0]) > (second[2], second[1], second[0])
+
+
+def _fuller_printed_case(current: str, text: str) -> str | None:
+    """Prefer the fuller printed case label when the extract kept only the number."""
+    digits = _case_digits(current)
+    if len(digits) < 4 or not text:
+        return None
+    if re.search(r"[A-Za-z]{3,}", current):
+        return None
+    best = current
+    for match in re.finditer(
+        r"((?:S\.?\s*B\.?\s+)?(?:Criminal\s+)?(?:Miscellaneous\s+|Misc\.?\s+)?"
+        r"(?:Bail\s+Application|Writ\s+Petition|Criminal\s+Case)|"
+        r"(?:MCRC|CWP|SLP|W\.?P\.?))"
+        r"\s*(?:no\.?|nos\.?)?\s*\d{2,5}\s*(?:of|/|-)\s*\d{4}(?:-[A-Z])?",
+        text,
+        re.IGNORECASE,
+    ):
+        candidate = _clean_case_number(match.group(0))
+        if _case_digits(candidate) == digits and len(candidate) > len(best):
+            best = candidate
+    return best if best != current else None
+
+
+def _clean_case_number(value: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", value)
+    text = _clean_printed_span(text)
+    text = re.split(
+        r"\s*\(?\s*(?:WITH PRAYER|IN THE MATTER|PAPER BOOK)\b",
+        text,
+        flags=re.IGNORECASE,
+    )[0].strip(" .;")
+    if text.endswith(")") and text.count("(") < text.count(")"):
+        text = text[:-1].rstrip(" .;")
+    if re.search(r"\(O&M$", text, re.IGNORECASE):
+        text += ")"
+    return text
+
+
+def _clean_printed_span(value: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", value)
+    text = re.sub(r"[*_#]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" \t.:;,-")
+    return text
+
+
+def _case_digits(value: str | None) -> str:
+    return re.sub(r"\D", "", value or "")
+
+
+def _repair_aor_from_print(
+    payload: dict[str, Any],
+    page_markdown: Mapping[int, str] | None,
+) -> None:
+    """Keep the advocate-on-record name and code printed on the filing."""
+    text = _opening_pages_text(page_markdown)
+    if not text:
+        return
+    advocates = [
+        row for row in payload.get("advocates_on_record") or [] if isinstance(row, dict)
+    ]
+    if not advocates:
+        printed = _printed_aor_name(page_markdown)
+        if not printed:
+            return
+        advocates = [{"name": printed}]
+        payload["advocates_on_record"] = advocates
+    advocate = advocates[0]
+    printed_name = _printed_aor_name(page_markdown)
+    current_name = str(advocate.get("name") or "").strip()
+    if printed_name and (
+        not current_name
+        or printed_name.casefold().startswith(current_name.casefold())
+        or current_name.casefold() in printed_name.casefold()
+    ):
+        advocate["name"] = printed_name
+        current_name = printed_name
+    if current_name:
+        longer = re.search(
+            rf"\b{re.escape(current_name)}\s+[A-Z][A-Za-z.]+\b",
+            text,
+            re.IGNORECASE,
+        )
+        if longer and not re.search(
+            r"\b(?:advocate|petitioner|respondent|aor)\b",
+            longer.group(0),
+            re.IGNORECASE,
+        ):
+            advocate["name"] = _clean_printed_span(longer.group(0))
+    advocate["name"] = re.sub(
+        r"\s+(?:advocate(?:-on-record)?|aor)\s*$",
+        "",
+        str(advocate.get("name") or ""),
+        flags=re.IGNORECASE,
+    ).strip() or None
+    if not str(advocate.get("name") or "").strip():
+        payload["advocates_on_record"] = [
+            row
+            for row in advocates
+            if str(row.get("name") or "").strip()
+        ]
+    code = str(advocate.get("registration_number") or "").strip()
+    printed_code = _AOR_CODE_NEARBY.search(text)
+    if printed_code and (not code or len(re.sub(r"\D", "", code)) < 3):
+        advocate["registration_number"] = printed_code.group(1)
+    elif code and len(re.sub(r"\D", "", code)) < 3:
+        advocate["registration_number"] = None
+    email = _AOR_EMAIL.search(text)
+    if email and not str(advocate.get("email") or "").strip():
+        advocate["email"] = email.group(0)
+    phone = _printed_phone(text)
+    if phone is None:
+        contact = re.search(
+            r"(?:contact\s+num\w*|mob(?:ile)?\.?)\**\s*[:.\-]?\s*(\d{10})",
+            text,
+            re.IGNORECASE,
+        )
+        phone = contact.group(1) if contact else None
+    if phone:
+        advocate["mobile"] = phone
+
+
+def _repair_impugned_from_print(
+    payload: dict[str, Any],
+    page_markdown: Mapping[int, str] | None,
+) -> None:
+    """Prefer the challenged order printed on the cover or synopsis."""
+    text = re.sub(r"\s+", " ", _opening_pages_text(page_markdown))
+    if not text:
+        return
+    match = _ARISING_ORDER.search(text)
+    printed: dict[str, str] = {}
+    if match:
+        printed = {
+            "order_date": match.group("date").replace("/", ".").replace("-", "."),
+            "Forum": _clean_printed_span(match.group("forum")),
+            "case_number": _clean_case_number(match.group("case")),
+        }
+        if re.search(r"this Hon[’']?ble Court", printed["Forum"], re.IGNORECASE):
+            printed["Forum"] = "Supreme Court of India"
+    else:
+        synopsis = _SYNOPSIS_ORDER.search(text)
+        if synopsis:
+            printed = {
+                "order_date": synopsis.group("date").replace("/", ".").replace("-", "."),
+                "case_number": _clean_printed_span(synopsis.group("case")),
+            }
+            forum = re.search(
+                r"High Court of [A-Z][A-Za-z &.]+",
+                text[max(0, synopsis.start() - 180) : synopsis.end() + 40],
+                re.IGNORECASE,
+            )
+            if forum:
+                printed["Forum"] = _clean_printed_span(forum.group(0))
+    orders = [row for row in payload.get("impugned_orders") or [] if isinstance(row, dict)]
+    order = orders[0] if orders else {}
+    if not printed:
+        fuller = _fuller_printed_case(str(order.get("case_number") or ""), text)
+        if fuller:
+            order["case_number"] = fuller
+            payload["impugned_orders"] = [order, *orders[1:]]
+        return
+    current_case = str(order.get("case_number") or "")
+    printed_case = printed.get("case_number") or ""
+    if printed_case and (
+        not current_case
+        or _SLP_CASE.search(current_case)
+        or _case_digits(printed_case) in _case_digits(current_case)
+        or _case_digits(current_case) in _case_digits(printed_case)
+        or len(_case_digits(printed_case)) >= len(_case_digits(current_case))
+    ):
+        order["case_number"] = printed_case
+    fuller = _fuller_printed_case(str(order.get("case_number") or ""), text)
+    if fuller:
+        order["case_number"] = fuller
+    if printed.get("order_date"):
+        order["order_date"] = printed["order_date"]
+    if printed.get("Forum"):
+        order["Forum"] = printed["Forum"]
+    if order:
+        payload["impugned_orders"] = [order, *orders[1:]]
+
+
+def _fill_listing_bench(
+    payload: dict[str, Any],
+    page_markdown: Mapping[int, str] | None,
+) -> None:
+    """Use the listing-proforma judge line when the bench is still empty."""
+    text = _opening_pages_text(page_markdown)
+    bench = ""
+    for match in _LISTING_JUDGES.finditer(text):
+        candidate = _clean_printed_span(match.group("bench"))
+        if (
+            candidate
+            and not re.fullmatch(r"n\.?a\.?|\[_+\]", candidate, re.IGNORECASE)
+            and _JUDGE_BENCH.search(candidate)
+        ):
+            bench = candidate
+            break
+    if not bench:
+        return
+    for order in payload.get("impugned_orders") or []:
+        if not isinstance(order, dict):
+            continue
+        current = str(order.get("bench") or "").strip()
+        listing_judges = len(re.findall(r"justice|judge", bench, re.IGNORECASE))
+        current_judges = len(re.findall(r"justice|judge", current, re.IGNORECASE))
+        if (
+            not current
+            or _WEAK_BENCH.search(current)
+            or not _JUDGE_BENCH.search(current)
+            or listing_judges > current_judges
+        ):
+            order["bench"] = bench
+            break
+
+
+def _printed_court(page_markdown: Mapping[int, str] | None) -> str | None:
+    """The filing court printed in the opening Supreme Court heading."""
+    text = _opening_pages_text(page_markdown)
+    if re.search(r"\bin the supreme court of india\b", text, re.IGNORECASE):
+        return "Supreme Court of India"
+    return None
 
 
 def _printed_petition_type(page_markdown: Mapping[int, str] | None) -> str | None:
@@ -4285,21 +4683,61 @@ def _printed_petition_type(page_markdown: Mapping[int, str] | None) -> str | Non
     text = _opening_pages_text(page_markdown)
     if not re.search(r"\bsupreme\s+court\b", text, re.IGNORECASE):
         return None
-    match = _COVER_PETITION_TYPE.search(text)
+    cleaned = "\n".join(
+        line
+        for line in text.splitlines()
+        if not _CHECKLIST_PETITION_TYPE.search(line)
+    )
+    match = _COVER_PETITION_TYPE.search(cleaned)
     if match is None:
         return None
-    family = (
-        "WRIT PETITION"
-        if match.group("kind").casefold().startswith("writ")
-        else "SPECIAL LEAVE PETITION"
-    )
-    side = "CIVIL" if match.group("side").casefold().startswith("civ") else "CRIMINAL"
+    kind = re.sub(r"\s+", " ", match.group("kind").casefold()).strip()
+    family = _PETITION_TYPE_FAMILY.get(kind, "SPECIAL LEAVE PETITION")
+    side_token = match.group("side").casefold().rstrip(".")
+    side = "CIVIL" if side_token in {"c", "civil"} or side_token.startswith("civ") else "CRIMINAL"
     return f"{family} ({side})"
 
 
 _AOR_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _AOR_CODE_NEARBY = re.compile(
-    r"\b(?:aor\s*code|registration\s+no\.?|code|c\.?\s*c\.?\s*no\.?)\s*[:.\-]?\s*(\d{3,6})\b",
+    r"\b(?:aor\s*code|computer\s+code|registration\s+no\.?|code|c\.?\s*c\.?\s*no\.?)"
+    r"\s*[:.\-\s]*(\d{3,6})\b",
+    re.IGNORECASE,
+)
+_PRINTED_AOR_NAME = re.compile(
+    r"(?:advocate(?:-|\s+)on(?:-|\s+)record(?:\s+for\s+the\s+petitioner)?|"
+    r"advocate\s+for\s+the\s+petitioner)"
+    r"\s*[:.\-]?\s*([A-Z][A-Za-z.]+(?:\s+[A-Z][A-Za-z.]+){1,4})",
+    re.IGNORECASE,
+)
+_BAD_AOR_NAME = re.compile(
+    r"^(?:for the petitioners?|on record|advocate|the petitioners?|"
+    r"please see|paper book|for index|annexure)\b",
+    re.IGNORECASE,
+)
+_JUDGE_BENCH = re.compile(r"\b(?:justice|judge|chief justice)\b", re.IGNORECASE)
+_ARISING_ORDER = re.compile(
+    r"(?:arising out of|against)\s+(?:the\s+)?(?:final\s+)?(?:impugned\s+)?"
+    r"(?:common\s+)?(?:interim\s+)?(?:order|judgment|judgement)"
+    r"(?:\s+and\s+(?:final\s+)?(?:order|judgment|judgement))?"
+    r"(?:\s+dated)+\s+(?P<date>\d{1,2}[./-]\d{1,2}[./-]\d{2,4})"
+    r".{0,120}?passed by\s+(?:the\s+)?(?P<forum>.{5,80}?)"
+    r"(?:\s+in\s+(?:the\s+)?|\s+dismissing\s+(?:the\s+)?)(?P<case>.{3,90}?)"
+    r"(?=\s*(?:\)\s*\)|\)\s+(?:IN THE MATTER|WITH PRAYER|PAPER BOOK)|\]|$|IN THE MATTER))",
+    re.IGNORECASE,
+)
+_SYNOPSIS_ORDER = re.compile(
+    r"(?:judgment|judgement|order)\s+dated\s+(?P<date>\d{1,2}[./-]\d{1,2}[./-]\d{2,4})"
+    r"\s+in\s+(?P<case>(?:Civil\s+Writ\s+Petition\s*)?\(?C\.?W\.?P\.?\)?"
+    r"[^,\n]{0,40}?\d{2,5}\s*(?:of|/)\s*\d{4})",
+    re.IGNORECASE,
+)
+_LISTING_JUDGES = re.compile(
+    r"names?\s*of\s*judges\s*[:|].{0,60}?(?P<bench>hon[^\n|]{5,140})",
+    re.IGNORECASE,
+)
+_SLP_CASE = re.compile(
+    r"special leave petition|writ petition \(civil\) no|review petition",
     re.IGNORECASE,
 )
 _TRAILING_PERSON = re.compile(
@@ -4312,6 +4750,16 @@ _OFFICE_ONLY_NAME = re.compile(
 )
 _BODY_AT_ADDRESS_START = re.compile(
     r"^(?P<body>.+?\b(?:council|board|corporation|authority|nigam|limited|ltd\.?)\b[^,]*)",
+    re.IGNORECASE,
+)
+_WEAK_BENCH = re.compile(
+    r"chief justice and his companion|division bench of the high court|"
+    r"chief justice of the high court|chief justice of india and his",
+    re.IGNORECASE,
+)
+_NOT_A_JUDGE = re.compile(
+    r"^(?:paper book|index|order|versus|petitioner|respondent|annexure|"
+    r"with prayer|for index|kindly see)\b",
     re.IGNORECASE,
 )
 _BENCH_JUDGE = re.compile(
@@ -4446,10 +4894,16 @@ def _fill_missing_bench(
     if not page_markdown:
         return
     for order in payload.get("impugned_orders") or []:
-        if not isinstance(order, dict) or str(order.get("bench") or "").strip():
+        if not isinstance(order, dict):
             continue
+        bench = str(order.get("bench") or "").strip()
         digits = re.sub(r"\D", "", str(order.get("case_number") or ""))
         if len(digits) < 3:
+            continue
+        complete = bool(bench) and not _WEAK_BENCH.search(bench) and (
+            "&" in bench or "," in bench
+        )
+        if complete:
             continue
         for page in sorted(page_markdown):
             text = page_markdown.get(page) or ""
@@ -4458,7 +4912,11 @@ def _fill_missing_bench(
             names: list[str] = []
             for match in _BENCH_JUDGE.finditer(text):
                 name = re.sub(r"\s+", " ", match.group(0)).strip(" ,.;")
-                if name and all(existing.casefold() != name.casefold() for existing in names):
+                if (
+                    name
+                    and not _WEAK_BENCH.search(name)
+                    and all(existing.casefold() != name.casefold() for existing in names)
+                ):
                     names.append(name)
             if not names:
                 plain = re.sub(r"[*_#]+", " ", text)
@@ -4471,9 +4929,34 @@ def _fill_missing_bench(
                     name = f"{match.group(1).strip()}, {match.group(2).upper()}"
                     if all(existing.casefold() != name.casefold() for existing in names):
                         names.append(name)
+            if not names:
+                for match in re.finditer(
+                    r"\[\s*([A-Z][A-Z.]+(?:\s+[A-Z][A-Z.]+){1,4})\s*\]",
+                    text,
+                ):
+                    name = re.sub(r"\s+", " ", match.group(1)).strip()
+                    if (
+                        name
+                        and not _NOT_A_JUDGE.search(name)
+                        and re.search(r"\b(?:judge|justice)\b|\bJ\.", text, re.IGNORECASE)
+                        and all(existing.casefold() != name.casefold() for existing in names)
+                    ):
+                        names.append(name)
             if names:
+                overlap = any(
+                    bench.casefold() in name.casefold() or name.casefold() in bench.casefold()
+                    for name in names
+                )
+                if bench and not _WEAK_BENCH.search(bench):
+                    if overlap:
+                        order["bench"] = " & ".join(names[:3])
+                        break
+                    continue
                 order["bench"] = " & ".join(names[:3])
                 break
+        else:
+            if bench and _WEAK_BENCH.search(bench):
+                order["bench"] = None
 
 
 def finalize_front_extract(
@@ -4482,12 +4965,21 @@ def finalize_front_extract(
 ) -> dict[str, Any]:
     """Keep the extract keys, put special_category beside petition_type, and clear later-page fields."""
     repair_front_parties(payload, page_markdown)
+    _fill_caption_parties(payload, page_markdown)
+    _strip_party_age_tails(payload)
     _fill_aor_phones(payload, page_markdown)
     _fill_aor_from_signature(payload, page_markdown)
+    printed_court = _printed_court(page_markdown)
+    if printed_court:
+        payload["court"] = printed_court
+    _repair_aor_from_print(payload, page_markdown)
+    _repair_impugned_from_print(payload, page_markdown)
+    _fill_review_forum(payload, page_markdown)
     printed_type = _printed_petition_type(page_markdown)
     if printed_type:
         payload["petition_type"] = printed_type
     _fill_missing_bench(payload, page_markdown)
+    _fill_listing_bench(payload, page_markdown)
     category = _printed_special_category(
         payload.get("special_category"),
         page_markdown,
@@ -4509,7 +5001,9 @@ def finalize_front_extract(
     )
     drafted = drafted_date_in_filing(page_markdown)
     filed = _filed_date_in_opening(page_markdown)
-    if drafted:
+    if drafted and filed and _date_after(drafted, filed):
+        dated = filed
+    elif drafted:
         dated = drafted
     elif filed:
         dated = filed

@@ -106,9 +106,9 @@ _PETITION_TYPES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def extraction_provider() -> str:
     value = os.getenv("EXTRACTION_PROVIDER", "local").strip().lower()
-    if value not in {"local", "llamacloud", "scaledown"}:
+    if value not in {"local", "llamacloud", "scaledown", "clairic"}:
         raise ValueError(
-            "EXTRACTION_PROVIDER must be 'local', 'llamacloud', or 'scaledown'"
+            "EXTRACTION_PROVIDER must be 'local', 'llamacloud', 'scaledown', or 'clairic'"
         )
     return value
 
