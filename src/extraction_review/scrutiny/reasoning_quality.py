@@ -7,6 +7,7 @@ from typing import Any
 
 from ..document_parts import parts_on_page
 from .comparison_values import equivalent_court_references, normalize_value
+from .reading_contracts import reading_contracts
 from .rules import check_requirement
 
 _UNEXPLAINED_COMPARISON = re.compile(
@@ -82,13 +83,55 @@ def no_prior_petition_proof(defect: Any, layout: dict | None) -> tuple[int, str]
 
 def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
     reasons: list[str] = []
-    if response.status not in {"defect_found", "needs_review"}:
+    wording = check_requirement(defect).casefold()
+    party_admission = all(
+        term in wording for term in ("party", "court below", "permission")
+    )
+    substantive_section = "questions of law" in wording or (
+        "grounds" in wording and bool(re.search(r"clearly|precisely", wording))
+    )
+    if (
+        response.status not in {"defect_found", "needs_review"}
+        and not (party_admission and response.status in {"compliant", "not_applicable"})
+        and not (substantive_section and response.status == "compliant")
+    ):
         return reasons
     details = " ".join(
         [response.observed, response.conclusion, response.review_reason]
         + [element.detail for element in response.elements]
     )
-    wording = check_requirement(defect).casefold()
+    if response.status in {"defect_found", "needs_review"}:
+        reasons.extend(reading_contracts(defect))
+    if party_admission:
+        reasons.append(
+            "Enumerate every current petitioner row, including cause-title continuations and stray names outside the first matched row. "
+            "For each candidate establish its actual role from the original columns, match that person to the lower-court party set, "
+            "and evaluate any required permission separately. One matching petitioner does not establish coverage of all petitioners. "
+            "Do not convert an ambiguous extra name into a petitioner without its source row and role."
+        )
+    if (
+        "annexure" in wording
+        and "uncertified" in wording
+        and "true copies" in wording
+        and re.search(r"affirm|affidavit", wording)
+    ):
+        reasons.append(
+            "Evaluate the rule's permitted true-copy affirmation route as well as certified-copy endorsements. "
+            "Read the current supporting affidavit and record-below declaration before requiring a separate mark on every annexure. "
+            "An affirmation does not by itself prove that an unrelated annexure belongs to the appealed-from record; establish that relationship independently."
+        )
+    if re.search(r"\bgrounds\b", wording) and re.search(r"clearly|precisely", wording):
+        reasons.append(
+            "Read the entire grounds section, not just its heading. Identify the specific challenged finding, ground and substantive deficiency before alleging inadequate grounds. "
+            "A heading or generic opening is not proof that the complete section is adequate or defective; do not invent an unexplained reviewer objection."
+        )
+    if re.search(r"\bdead|deceased\b", details, re.IGNORECASE) and re.search(
+        r"\bstatus\b", wording
+    ):
+        reasons.append(
+            "The role examples in a requirement introduced by 'such as' are not a closed enum. Read the complete deceased-party/LR row and its court columns. "
+            "Do not reject the word Dead solely because it is absent from an invented list; establish the actual missing or contradictory procedural position under the pinned rule."
+        )
     if "questions of law" in wording:
         reasons.append(
             "Read the complete questions-of-law section through every continuation "
@@ -122,9 +165,12 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
             "Separate the date-column value, narrative dates and the date on the "
             "actual document. Establish actual attachment order from those documents. "
             "A contradictory narrative year alone is a date inconsistency, not proof "
-            "that attachments or date-column rows were filed out of order."
+            "that attachments or date-column rows were filed out of order. Bind each date "
+            "to its actual event and role: execution of an older instrument and its later "
+            "introduction into the record are different events. Use the role required by "
+            "the pinned rule; do not silently substitute one for the other."
         )
-    if response.status == "needs_review" and re.search(
+    if response.status in {"defect_found", "needs_review"} and re.search(
         r"vernacular|untranslated", wording
     ):
         reasons.append(
@@ -151,7 +197,10 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
         reasons.append(
             "Evaluate the current matter-matched affidavit against the current draft date and supporting-facts clause. A fresh affidavit is required for material changes on refiling, not merely because a category is selected. If the current affidavit already satisfies every applicable date/support element, unknown filing history alone does not establish an unmet element. Preserve evidence of later material changes or a genuinely stale affidavit."
         )
-    if response.status == "defect_found" and "additional documents" in wording:
+    if (
+        response.status in {"defect_found", "needs_review"}
+        and "additional documents" in wording
+    ):
         reasons.append(
             "Establish additional material from the current petition, not an A/number reference inside an annexed earlier application. Read the current Rule 5 declaration and matter-matched certificate; identify a source-supported exception before requiring permission."
         )

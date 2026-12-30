@@ -5,6 +5,46 @@ from extraction_review.billing import store
 from extraction_review.billing.routes import router
 
 
+def test_live_pricing_is_read_only_and_reports_metering_status(monkeypatch):
+    api = client(monkeypatch)
+    monkeypatch.setenv("CREDITS_ENABLED", "false")
+    monkeypatch.setattr(
+        store,
+        "rates",
+        lambda: [{"operation": "translation", "credits_per_page": 5, "revision": 3}],
+    )
+    assert api.get("/v1/credits/pricing").status_code == 401
+    response = api.get("/v1/credits/pricing", headers={"X-API-Key": "service-secret"})
+    assert response.json()["rates"][0]["credits_per_page"] == 5
+    assert response.json()["metering_enabled"] is False
+    assert "translation" in response.json()["metered_operations"]
+    assert "typed_copy" not in response.json()["metered_operations"]
+
+
+def test_job_summary_requires_service_auth_but_not_write_admin_auth(monkeypatch):
+    api = client(monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        store, "summarize_jobs", lambda org, jobs: calls.append((org, jobs)) or []
+    )
+    body = {"organization_id": "org", "job_ids": ["first", "rerun"]}
+    assert api.post("/v1/credits/usage/summary", json=body).status_code == 401
+    response = api.post(
+        "/v1/credits/usage/summary", json=body, headers={"X-API-Key": "service-secret"}
+    )
+    assert response.status_code == 200
+    assert calls == [("org", ["first", "rerun"])]
+    body["job_ids"] = ["job"] * 2001
+    assert (
+        api.post(
+            "/v1/credits/usage/summary",
+            json=body,
+            headers={"X-API-Key": "service-secret"},
+        ).status_code
+        == 422
+    )
+
+
 def client(monkeypatch):
     monkeypatch.setenv("CREDITS_ADMIN_KEY", "admin-secret")
 

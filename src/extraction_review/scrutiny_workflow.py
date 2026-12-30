@@ -33,6 +33,7 @@ from .document_parts import (
     _is_numbered_annexure,
     _requires_annexure_collection_coverage,
     _requires_complete_part_coverage,
+    assert_document_boundaries,
     catalogue_context_parts,
     chunks_cover_part,
     distinctive_trigger_phrases,
@@ -44,9 +45,10 @@ from .document_parts import (
     parts_named_in_where_to_look,
     parts_on_page,
     preferred_parts_for_defect,
-    required_parts_for_defect,
     reconcile_document_ownership,
+    required_parts_for_defect,
     retrieval_plan_for_defect,
+    scope_current_filing_defect,
     select_chunks_for_defect,
     slice_record_for_defect,
 )
@@ -56,6 +58,8 @@ from .layout_index import (
     LAYOUT_ARTIFACT_URL_KEY,
     load_layout_index,
     merge_parse_markdown,
+    merge_visual_page_text,
+    page_text_with_layout,
 )
 from .llm import (
     LLMError,
@@ -66,6 +70,7 @@ from .llm import (
     call_structured_batch,
     create_openrouter_http_client,
     delete_openrouter_batches,
+    is_fatal_llm_error,
     llm_enabled,
     llm_provider,
     llm_requests_per_minute,
@@ -140,11 +145,12 @@ from .scrutiny.schema import (
     apply_evidence_capability_policy,
     apply_evidence_pages,
     apply_final_evidence_contract_policy,
-    apply_publication_decision_policy,
     apply_grounded_defect_policy,
     apply_internal_contradiction_policy,
+    apply_manifest_annexure_inventory_policy,
     apply_margin_layout_policy,
     apply_presence_only_policy,
+    apply_publication_decision_policy,
     apply_retrieval_policy,
     apply_review_reason_consistency_policy,
     apply_reviewed_document_policy,
@@ -605,14 +611,20 @@ class ScrutinyAfterIndexError(Exception):
 
 
 def require_successful_checks(findings: list[DefectFinding], planned: int) -> None:
-    """Fail only when no check produced a usable result.
+    """Reject fatal provider failures and runs with no usable result.
 
-    One model failure stays on that finding and the other findings are
-    returned. Every check failing means the model produced nothing to send.
+    A transient check failure keeps the other findings. An account-wide
+    failure invalidates completion even when manifest-only checks succeeded.
     Zero planned checks means the request excluded every selected defect.
     """
     if planned <= 0:
         return
+    if any(is_fatal_llm_error(finding.error) for finding in findings):
+        raise RuntimeError(
+            "Scrutiny incomplete: model provider authentication, permissions or "
+            "credit balance prevented evaluation. Resolve the provider error "
+            "and rerun scrutiny; partial findings are not a completed report."
+        )
     usable = sum(not finding.error for finding in findings)
     if usable:
         return
@@ -1237,6 +1249,7 @@ class _PreparedDefectEvaluation:
     coverage: Coverage
     system_prompt: str
     user_prompt: str
+    filing_type: str | None = None
     vision_note: str | None = None
     llm_client: httpx.AsyncClient | None = None
     evidence_workspace: EvidenceWorkspace | None = None
@@ -1271,6 +1284,7 @@ def _prepare_defect_evaluation(
     reconciled_layout = reconcile_document_ownership(layout)
     ownership_changed = reconciled_layout != layout
     layout = reconciled_layout
+    defect = scope_current_filing_defect(defect, filing_type, layout)
     if layout and ownership_changed:
         evidence_workspace = EvidenceWorkspace.from_layout(layout)
     evaluation_config = getattr(defect, "evaluation_config", None) or {}
@@ -1344,10 +1358,18 @@ def _prepare_defect_evaluation(
     # Resolve a proven current-filing exception before a manifest absence can
     # turn the intentionally absent counsel document into a certain defect.
     # This uses Hub-selected profiles and affirmative execution evidence.
-    if decision_profile in {
-        "petitioner_in_person_representation",
-        "petitioner_in_person_memo",
-    } and "AOR's Certificate" not in required_parts_for_defect(defect):
+    if (
+        decision_profile
+        in {
+            "petitioner_in_person_representation",
+            "petitioner_in_person_memo",
+        }
+        or (
+            normalize_filing_type(filing_type) == "miscellaneous_application"
+            and "petitioner-in-person" in check_requirement(defect).casefold()
+            and "permission" in check_requirement(defect).casefold()
+        )
+    ) and "AOR's Certificate" not in required_parts_for_defect(defect):
         applicability = apply_conclusive_decision_profile_policy(
             defect,
             DefectResponse(
@@ -1359,6 +1381,7 @@ def _prepare_defect_evaluation(
             ),
             layout,
             scope_complete=False,
+            filing_type=filing_type,
         )
         if (
             applicability.status == "not_applicable"
@@ -1545,6 +1568,7 @@ def _prepare_defect_evaluation(
         coverage=coverage,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
+        filing_type=filing_type,
         vision_note=vision_note,
         llm_client=llm_client,
         evidence_workspace=evidence_workspace,
@@ -1868,6 +1892,7 @@ async def _finalize_defect_evaluation(
         response,
         layout,
         scope_complete=coverage.scope_complete,
+        filing_type=prepared.filing_type,
     )
     response = apply_configured_applicability_policy(defect, response, layout)
     response = apply_conditional_manifest_policy(defect, response, layout)
@@ -2097,6 +2122,18 @@ async def _finalize_defect_evaluation(
         response.summary = "The proposed finding does not identify its affected entry."
         response.conclusion = ""
 
+    # Full stored ownership and full AI text inspection are separate facts.
+    # A prompt limit cannot make an actually absent indexed attachment into
+    # a missing-comparison-value review.
+    if evidence_workspace is not None:
+        manifest_chunks = evidence_workspace.complete_chunks(defect)
+        manifest_complete = _retrieval_evidence_complete(
+            defect, manifest_chunks, layout
+        )
+        response = apply_manifest_annexure_inventory_policy(
+            defect, response, layout, manifest_complete=manifest_complete
+        )
+        coverage = coverage.model_copy(update={"manifest_complete": manifest_complete})
     response = apply_publication_decision_policy(response)
     response = reconcile_review_explanation(
         defect, response, coverage, layout, chunks, check_visual_index
@@ -2331,37 +2368,8 @@ def _layout_document_parts(value: Any) -> list[str]:
 
 
 def _layout_page_text(page: dict[str, Any]) -> str:
-    """Return the parsed page text stored with the complete page manifest.
-
-    LlamaParse-backed layouts can carry page markdown/text without word boxes.
-    Prefer that source verbatim, then rebuild text from grounded boxes for older
-    artifacts.  This makes the manifest a real retrieval fallback instead of
-    silently producing an empty excerpt when Pinecone returns no match.
-    """
-    direct = str(page.get("text") or page.get("markdown") or "").strip()
-    if direct:
-        return direct
-    words = page.get("words") or []
-    if not isinstance(words, list):
-        return ""
-    lines: list[str] = []
-    current: list[str] = []
-    current_line: Any = object()
-    for word in words:
-        if not isinstance(word, dict):
-            continue
-        token = str(word.get("t") or "").strip()
-        if not token:
-            continue
-        line = word.get("line")
-        if current and line != current_line:
-            lines.append(" ".join(current))
-            current = []
-        current.append(token)
-        current_line = line
-    if current:
-        lines.append(" ".join(current))
-    return "\n".join(lines).strip()
+    """Return structured page text with any omitted positioned values."""
+    return page_text_with_layout(page)
 
 
 def _layout_anchor_phrases(defect: Defect) -> list[str]:
@@ -3086,6 +3094,51 @@ def resolve_run_defects(
     )
 
 
+def run_selection_audit(
+    catalogue: Catalogue, selected: list[Defect], completed_checks: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Record selected/excluded/filtered rows from the loaded catalogue snapshot.
+
+    Configuration is retained for filtered rows so a missing check can be
+    distinguished from a completed compliant/NA result. No new rule is inferred.
+    """
+    chosen = {normalize_check_id(d.check_id) for d in selected}
+    excluded = {normalize_check_id(code) for code in completed_checks}
+    explicit = {normalize_check_id(code) for code in enabled_defect_ids()}
+    raw_filter = (os.getenv("SCRUTINY_DEFECTS") or "").strip()
+    narrowed = bool(raw_filter and raw_filter.casefold() != "all")
+    rows = {d.check_id: d for d in [*catalogue.defects, *selected]}
+    result = {}
+    for code, defect in rows.items():
+        normalized = normalize_check_id(code)
+        if normalized in chosen:
+            reason = "selected"
+        elif normalized in excluded:
+            reason = "excluded_by_request"
+        elif not defect.is_enabled:
+            reason = "disabled_in_catalogue"
+        elif narrowed and normalized not in explicit:
+            reason = "excluded_by_environment_filter"
+        elif (defect.release_stage or "production") != "production":
+            reason = "outside_production_release"
+        elif {"D-84": "D-55", "D-85": "D-57"}.get(normalized) in chosen:
+            reason = "duplicate_canonical_check_selected"
+        else:
+            reason = "not_selected_by_filing_category_or_court_applicability"
+        result[code] = {
+            "selection": reason,
+            "defect_version": defect.defect_version,
+            "main_category": defect.main_category,
+            "special_category": defect.special_category,
+            "filing_types": defect.agent_filing_types,
+            "court_code": defect.court_code,
+            "is_global": defect.is_global,
+            "inspect_parts": defect.inspect_parts,
+            "dependency_parts": defect.dependency_parts,
+        }
+    return result
+
+
 async def collect_defect_findings(
     defects: list[Defect],
     runner: Any,
@@ -3113,7 +3166,9 @@ async def collect_defect_findings(
             if abort.is_set():
                 raise asyncio.CancelledError
             finding = await runner(defect)
-            if stop_on_error and getattr(finding, "error", None):
+            if (
+                stop_on_error and getattr(finding, "error", None)
+            ) or is_fatal_llm_error(getattr(finding, "error", None)):
                 abort.set()
             return finding
 
@@ -3138,7 +3193,7 @@ async def collect_defect_findings(
             findings.append(finding)
             if on_update is not None:
                 await on_update(list(findings), False)
-            if stop_on_error and finding.error:
+            if (stop_on_error and finding.error) or is_fatal_llm_error(finding.error):
                 stopped_early = True
                 abort.set()
                 for task in tasks:
@@ -3317,6 +3372,7 @@ class ScrutinyWorkflow(Workflow):
         )
         if isinstance(metadata, dict):
             layout = await _layout_with_parse_markdown(layout, metadata)
+        assert_document_boundaries(layout or {})
         scrutiny_credit = await credit_meter.begin("scrutiny", len(layout), "filing")
         visual_url = (
             metadata.get(VISUAL_ARTIFACT_URL_KEY)
@@ -3453,6 +3509,12 @@ class ScrutinyWorkflow(Workflow):
         )
 
         planned = len(defects)
+        selection_trace = run_selection_audit(
+            catalogue, defects, list(event.completed_checks or [])
+        )
+        catalogue_digest = hashlib.sha256(
+            catalogue.model_dump_json().encode()
+        ).hexdigest()
         image_plans = with_slot_files(
             plan_defect_images(defects, layout),
             metadata if isinstance(metadata, dict) else None,
@@ -3491,6 +3553,9 @@ class ScrutinyWorkflow(Workflow):
                 detected.pop("incomplete_check_ids", None)
                 visual_index = detected
 
+        layout = merge_visual_page_text(layout, visual_index)
+        evidence_workspace = EvidenceWorkspace.from_layout(layout)
+
         def build_report(
             current: list[DefectFinding], *, stopped_early: bool
         ) -> ScrutinyReport:
@@ -3522,7 +3587,26 @@ class ScrutinyWorkflow(Workflow):
                 summary=summarize(snapshot),
                 usage=summarize_usage(snapshot, model=defect_model),
                 planned_checks=planned,
+                planned_check_ids=[d.check_id for d in defects],
+                selection_audit=selection_trace,
+                catalogue_snapshot_sha256=catalogue_digest,
+                source_text_recovery={
+                    str(n): {
+                        "slot_id": p.get("slot_id"),
+                        "local_page": p.get("local_page"),
+                        "spans": p["visual_text"],
+                    }
+                    for n, p in layout.items()
+                    if p.get("visual_text")
+                },
                 stopped_early=stopped_early,
+                execution_status=(
+                    "incomplete"
+                    if stopped_early
+                    or len(snapshot) < planned
+                    or any(f.error for f in snapshot)
+                    else "complete"
+                ),
                 completed_checks=list(event.completed_checks or []),
             )
 
@@ -3888,6 +3972,7 @@ class ScrutinyWorkflow(Workflow):
                         terminal_openrouter_batch_ids.add(str(result.batch_id))
                     safe_fallback = (
                         isinstance(result, OpenRouterBatchError)
+                        and not is_fatal_llm_error(result)
                         and not result.accepted
                         and openrouter_batch_sync_fallback_enabled()
                     )

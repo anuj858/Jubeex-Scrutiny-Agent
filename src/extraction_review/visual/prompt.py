@@ -79,6 +79,23 @@ measurements for absolute font size; without them return null rather than guessi
 point size from a raster image. Baseline gaps are supporting measurements, not an
 authored line-spacing setting. State uncertainty when the layout cannot be assessed.
 Readability alone is not a font-size or line-spacing assessment.
+
+When transcribing dates, retain the nearby label and role. A notary registration,
+renewal or expiry number/date is not the date on which the deponent swore the
+affidavit. Read the actual attestation/sworn-date region independently of OCR.
+If a handwritten month or digit is ambiguous, state uncertainty rather than
+normalizing it to a different date. Do not combine parts of different seals.
+
+For requested feature 'source_text', parsed text missed a prayer, continuation,
+or counsel execution description. Transcribe the complete readable body and
+closing execution block, including FILED BY, the typed counsel name and represented
+side, dates, and contact labels. Do not limit transcription to the prayer alone.
+Transcribe only text actually readable on this image into page_quality.recovered_text:
+[{text: exact visible words, bbox: normalized x,y,width,height, confidence: 0..1}].
+Keep paragraphs and their source regions separate. Preserve spelling, dates and
+qualifications; never supply missing wording from the preceding page, a template
+or the document title. Omit unreadable spans and use an empty array for a blank
+page. This is source transcription, not a decision about compliance.
 """
 
 VISION_BATCH_SYSTEM_PROMPT = (
@@ -118,7 +135,11 @@ def user_prompt(
         "Inspect this private legal-document page. The first image is the complete page. "
         "Later images, when present, are sanitized reference sheets. "
         "Return every relevant object independently in `elements`, and return the complete-page "
-        "legibility result in `page_quality`. Every element must contain probable_type, "
+        "legibility result in `page_quality`. Include page_quality.pagination for the "
+        "complete page and page_quality.annexure_mark on an Annexure's first page, "
+        "as specified in the system instructions. Requested assessment fields must "
+        "not be omitted: use an explicit uncertain state with a reason when unreadable. "
+        "Every element must contain probable_type, "
         "bbox_normalized, legal_relevance, a short relevance_reason, associated_label, "
         "field_role, visible_text, near_label, signature_role, confidence (0..1), and reason. "
         f"Allowed types: {types}. Never identify a signer and never claim authenticity or "
@@ -166,7 +187,12 @@ def batch_user_prompt(pages: list[dict[str, object]]) -> str:
         "Every element must contain probable_type, bbox_normalized, legal_relevance, a "
         "short relevance_reason, associated_label, field_role, visible_text, near_label, "
         "signature_role, confidence (0..1), and reason. page_quality must contain readable, "
-        "issue, and confidence. "
+        "issue, confidence, and pagination as specified in the system instructions. "
+        "For an Annexure's first page also include annexure_mark. Each requested "
+        "inspection feature requires its matching page_quality field: pagination, "
+        "annexure_mark, typography, blank_fields_inspected plus blank_fields for "
+        "affidavit_blanks, and recovered_text for source_text. Never silently omit "
+        "an assessment: use an explicit uncertain state/reason when needed. "
         f"Allowed element types: {types}. Never identify a signer or claim authenticity "
         "or legal validity. Images following the DOCUMENT IMAGE sequence, if any, are "
         "explicitly labelled reference sheets; they are guidance only and must not produce "

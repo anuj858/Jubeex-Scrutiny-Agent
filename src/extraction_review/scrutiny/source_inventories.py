@@ -3,8 +3,9 @@
 import re
 from itertools import pairwise
 
-from ..document_parts import parts_on_page
+from ..document_parts import annexure_ref_in_heading, chunks_cover_part, parts_on_page
 from .citations import excerpt_label
+from .form_assertions import asserted_represented_sides
 from .rules import check_requirement
 
 _ANNEXURE_REFERENCE = re.compile(
@@ -13,12 +14,80 @@ _ANNEXURE_REFERENCE = re.compile(
 )
 
 
+def memo_representation_proof(layout):
+    """Read only the current Memo/VA, retaining the actual designation quote.
+
+    Printed choices and cause-title party names are not selected assertions.
+    Two explicit, incompatible designations prevent a conclusive shortcut.
+    """
+    proof, sides = [], set()
+    for number, page in sorted((layout or {}).items()):
+        labels = parts_on_page(page.get("document_part"))
+        if not any(
+            chunks_cover_part([{"document_part": labels}], part)
+            for part in ("Vakalatnama", "Memo of Appearance")
+        ):
+            continue
+        text = str(page.get("markdown") or page.get("text") or "")
+        page_sides = asserted_represented_sides(text)
+        sides.update(page_sides)
+        if page_sides:
+            # Preserve the source text, including line breaks and markup.
+            proof.append((number, text))
+    return proof if len(sides) == 1 else []
+
+
 def annexure_references(text):
     """Explicit references only; dates and unmarked narrative are not annexures."""
     return {
         re.sub(r"\W", "", match[1]).upper() + str(int(match[2]))
         for match in _ANNEXURE_REFERENCE.finditer(text)
     }
+
+
+def annexure_inventory_delta(layout):
+    """Compare explicit Index attachments with the complete routed inventory.
+
+    Preserve the P/A/respondent series. A recital inside another document is
+    not an attachment. Unknown ownership prevents a conclusive absence claim.
+    """
+    expected, filed = {}, set()
+    for number, page in sorted((layout or {}).items()):
+        labels = parts_on_page(page.get("document_part"))
+        if not labels or any(
+            label.casefold() in {"unidentified", "unknown"} for label in labels
+        ):
+            return None
+        text = str(page.get("markdown") or page.get("text") or "")
+        if "Index" in labels:
+            for line in text.splitlines():
+                for mark in annexure_references(line):
+                    expected.setdefault(mark, []).append((number, line))
+            continue
+        routed = (
+            annexure_references(" ".join(labels))
+            if any(label.startswith("Annexure") for label in labels)
+            else set()
+        )
+        filed.update(routed)
+        # Conflicting opening banners make ownership uncertain. Never count
+        # an older proceeding's nested exhibit as a current filed attachment.
+        banner = annexure_ref_in_heading(text)
+        if banner and not annexure_references(banner.label).issubset(routed):
+            return None
+    return {
+        "expected": expected,
+        "filed": filed,
+        "missing": sorted(set(expected) - filed),
+    }
+
+
+def display_annexure_reference(mark):
+    match = re.fullmatch(r"([PA]|R(?:[IVX]+)?)(\d+)", mark)
+    if not match:
+        return mark
+    series, number = match.groups()
+    return f"R-{series[1:]}/{number}" if len(series) > 1 else f"{series}-{number}"
 
 
 def record_declaration_proof(layout):
@@ -73,6 +142,172 @@ def record_declaration_proof(layout):
     return proof if all(re.search(p, text, re.IGNORECASE) for p in checks) else []
 
 
+def exemption_only_application_proof(layout):
+    """Affirmatively classify every current application; empty ones are unknown."""
+    groups = {}
+    for number, page in sorted((layout or {}).items()):
+        labels = parts_on_page(page.get("document_part"))
+        if any(re.fullmatch(r"Application(?:\s+\d+)?", label) for label in labels):
+            groups.setdefault(page.get("slot_id") or tuple(labels), []).append(
+                (number, page)
+            )
+    if not groups:
+        return []
+    proof = []
+    title = re.compile(
+        r"(?im)^\s*(?:an?\s+)?application\s+(?:for|seeking|under)\s+([a-z]+)"
+    )
+    for pages in groups.values():
+        body = "\n".join(
+            str(p.get("markdown") or p.get("text") or "") for _, p in pages
+        )
+        prayer = re.split(r"\bPRAYER\b", body, maxsplit=1, flags=re.IGNORECASE)
+        if len(prayer) == 2 and re.search(
+            r"\b(?:grant|release|enlarge)\b.{0,100}\bbail\b|\bsuspend\w*\b.{0,100}\bsentence\b",
+            prayer[1],
+            re.IGNORECASE | re.DOTALL,
+        ):
+            return []
+        found = []
+        for number, page in pages:
+            raw = str(page.get("markdown") or page.get("text") or "")
+            for paragraph in re.split(r"\n\s*\n", raw):
+                text = re.sub(r"<[^>]+>|[#*_]", " ", paragraph)
+                matches = list(title.finditer(text))
+                if any(m.group(1).casefold() != "exemption" for m in matches):
+                    return []
+                if matches:
+                    found.append((number, paragraph.strip()))
+        if not found:
+            return []
+        proof.extend(found)
+    return proof
+
+
+def aor_code_comparison_proof(layout):
+    """Explicit code fields on the certificate and actual Vakalatnama instrument."""
+    values = {"certificate": set(), "vakalatnama": set()}
+    refs = []
+    for number, page in sorted((layout or {}).items()):
+        labels = parts_on_page(page.get("document_part"))
+        kind = (
+            "certificate"
+            if "AOR's Certificate" in labels
+            else "vakalatnama"
+            if "Vakalatnama" in labels
+            else None
+        )
+        if kind is None:
+            continue
+        raw = str(page.get("markdown") or page.get("text") or "")
+        for paragraph in re.split(r"\n\s*\n", raw):
+            text = re.sub(r"<[^>]+>|[#*_]", " ", paragraph)
+            codes = re.findall(
+                r"\b(?:AOR\s+)?Code\s*(?:No\.?)?\s*[:.#-]?\s*(\d{1,8})\b",
+                text,
+                re.IGNORECASE,
+            )
+            if codes:
+                values[kind].update(codes)
+                refs.append((number, paragraph.strip()))
+    if all(len(v) == 1 for v in values.values()):
+        return values["certificate"] == values["vakalatnama"], refs
+    return None
+
+
+def special_leave_prayer_proof(layout):
+    """Affirmative current-SLP relief, never a lower-court restoration recital."""
+    proof, slot, previous = [], None, None
+    for number, page in sorted((layout or {}).items()):
+        if "Main Petition" not in parts_on_page(page.get("document_part")):
+            if proof:
+                break
+            continue
+        raw = str(page.get("markdown") or page.get("text") or "")
+        if not proof:
+            heading = re.search(r"\bMAIN\s+PRAYER\b", raw, re.IGNORECASE)
+            if not heading:
+                continue
+            raw = raw[heading.start() :]
+            slot = page.get("slot_id")
+        elif page.get("slot_id") != slot or page.get("local_page") != previous + 1:
+            break
+        end = re.search(
+            r"\b(?:PRAYER\s+FOR\s+INTERIM|INTERIM\s+RELIEF|FILED\s+BY)\b",
+            raw,
+            re.IGNORECASE,
+        )
+        proof.append((number, raw[: end.start()].strip() if end else raw.strip()))
+        previous = page.get("local_page")
+        if end or previous is None:
+            break
+    text = " ".join(re.sub(r"<[^>]+>|[#*_]", " ", q) for _, q in proof)
+    if not re.search(r"\b(?:grant|allow)\s+special\s+leave\b", text, re.IGNORECASE):
+        return []
+    restorations = re.findall(r"\brestor\w*\b[^;]*(?:;|$)", text, re.IGNORECASE)
+    for clause in restorations:
+        if not re.search(
+            r"\b(?:high\s+court|court\s+below|tribunal)\b", clause, re.IGNORECASE
+        ) or re.search(
+            r"\b(?:supreme\s+court|this\s+(?:hon[’']?ble\s+)?court)\b",
+            clause,
+            re.IGNORECASE,
+        ):
+            return []
+    return proof
+
+
+def legal_representative_application_proof(layout):
+    """Read an actual LR application's prayer through its own continuation."""
+    groups = {}
+    for number, page in sorted((layout or {}).items()):
+        labels = parts_on_page(page.get("document_part"))
+        if any(re.fullmatch(r"Application(?:\s+\d+)?", label) for label in labels):
+            key = page.get("slot_id") or tuple(labels)
+            groups.setdefault(key, []).append((number, page))
+    clean = lambda value: re.sub(r"<[^>]+>|[#*_]", " ", value)
+    for pages in groups.values():
+        text = "\n".join(
+            str(p.get("markdown") or p.get("text") or "") for _, p in pages
+        )
+        if not re.search(
+            r"\bAPPLICATION\b.{0,180}(?:BRINGING\s+ON\s+RECORD\s+THE\s+LEGAL\s+REPRESENTATIVES|SUBSTITUTION)",
+            clean(text),
+            re.IGNORECASE | re.DOTALL,
+        ):
+            continue
+        proof, started, previous = [], False, None
+        for number, page in pages:
+            raw = str(page.get("markdown") or page.get("text") or "")
+            heading = re.search(r"\bPRAYER\b", raw, re.IGNORECASE)
+            if not started:
+                if not heading:
+                    continue
+                started = True
+                raw = raw[heading.start() :]
+            elif previous is not None and page.get("local_page") != previous + 1:
+                break
+            end = re.search(r"\bFILED\s+BY\b", raw, re.IGNORECASE)
+            quote = raw[: end.start()] if end else raw
+            proof.append((number, quote.strip()))
+            previous = page.get("local_page")
+            if end:
+                break
+        prayer = " ".join(clean(q) for _, q in proof)
+        match = re.search(
+            r"\bbring\s+on\s+record\s+(?:the\s+)?legal\s+(?:heirs|representatives)\b",
+            prayer,
+            re.IGNORECASE,
+        )
+        if match and not re.search(
+            r"\b(?:not|never|refuse\s+to)\s*$",
+            prayer[max(0, match.start() - 30) : match.start()],
+            re.IGNORECASE,
+        ):
+            return proof
+    return []
+
+
 def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
     """Keep the comparison's source documents together in bounded rechecks.
 
@@ -87,12 +322,15 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
     judgment = "cause title" in wording and bool(
         re.search(r"impugned\s+(?:judg(?:e)?ment|order)", wording)
     )
+    party_admission = all(
+        term in wording for term in ("party", "court below", "permission")
+    )
     affidavit_alternative = (
         "uncertified" in wording
         and "true copies" in wording
         and bool(re.search(r"affirm|affidavit", wording))
     )
-    if not (annexures or judgment or affidavit_alternative):
+    if not (annexures or judgment or affidavit_alternative or party_admission):
         return []
     pages = [
         c
@@ -117,6 +355,14 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
             labels = parts_on_page(group[0].get("document_part"))
             if {"Affidavit", "AOR's Certificate"}.intersection(labels):
                 sources.extend(group)
+            if "Main Petition" in labels:
+                for index, item in enumerate(group):
+                    if re.search(
+                        r"declaration\s+in\s+terms\s+of\s+rule\s*5|annexures?.{0,180}(?:record|court\s+below)",
+                        str(item.get("text") or ""),
+                        re.IGNORECASE | re.DOTALL,
+                    ):
+                        sources.extend(group[index : index + 2])
         packets = [([], _unique_chunks(sources))] if sources else []
     elif annexures:
         references = []
@@ -159,6 +405,16 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
                 {"Impugned Order", "Main Petition", "Cover Page", "Memo of Parties"}
             ):
                 anchors.extend(group[:3])
+                if party_admission:
+                    anchors.extend(
+                        c
+                        for c in group[3:]
+                        if re.search(
+                            r"position\s+of\s+parties|\|[^\n]*(?:petitioner|appellant|respondent)[^\n]*\|",
+                            str(c.get("text") or ""),
+                            re.IGNORECASE,
+                        )
+                    )
             mentions.extend(
                 c
                 for c in group
@@ -241,6 +497,21 @@ def cause_title_pages(layout):
 
 
 def filing_representation_context(layout):
+    if not any(
+        "Main Petition" in parts_on_page(page.get("document_part"))
+        for page in (layout or {}).values()
+    ):
+        proof = current_advocate_proof(layout)
+        if proof:
+            number, quote = proof
+            return (
+                f"The current application packet's execution block on physical page {number} states:\n"
+                f"{quote}\n"
+                "Use this current-file statement to establish the represented party, "
+                "rather than counsel or party roles inside annexed older proceedings. "
+                "A typed role does not prove a physical signature or resolve an "
+                "independent filing-series obligation."
+            )
     pages = []
     for number, page in (layout or {}).items():
         if "Main Petition" not in parts_on_page(page.get("document_part")):
@@ -312,7 +583,11 @@ def current_petitioner_in_person_proof(layout):
 def current_advocate_proof(layout):
     """A current, named AOR execution/registration, never historic counsel."""
     for number, page in sorted((layout or {}).items()):
-        if not set(parts_on_page(page.get("document_part"))).intersection(
+        labels = set(parts_on_page(page.get("document_part")))
+        current_application = any(
+            re.fullmatch(r"Application(?:\s+\d+)?", label) for label in labels
+        )
+        if not current_application and not labels.intersection(
             {
                 "Main Petition",
                 "Cover Page",
@@ -326,6 +601,13 @@ def current_advocate_proof(layout):
         text = re.sub(
             r"<[^>]+>|[*_#]", " ", str(page.get("markdown") or page.get("text") or "")
         )
+        closing = re.search(r"\bFILED\s+BY\b[\s\S]{0,900}$", text, re.IGNORECASE)
+        if closing and re.search(
+            r"\b(?:advocate|AOR)\s+for\s+(?:the\s+)?(?:petitioner|respondent|respondnet|appellant|applicant)s?\b",
+            closing.group(),
+            re.IGNORECASE,
+        ):
+            return int(number), closing.group().strip()
         for line in text.splitlines():
             if re.search(
                 r"\b[A-Z][a-z]+\s+[A-Z][a-z]+.{0,80}\badvocate[ -]+on[ -]+record\b.{0,35}\b(?:code|reg(?:istration)?)\s*[:.#-]?\s*\d{2,}",
@@ -477,7 +759,10 @@ def party_status_position_context(defect, layout):
     Empty cells still need inspection; no role is inferred from a party name.
     """
     wording = check_requirement(defect).casefold()
-    if not ("cause title" in wording and "status" in wording):
+    if not (
+        ("cause title" in wording and "status" in wording)
+        or all(term in wording for term in ("party", "court below", "permission"))
+    ):
         return ""
     blocks = []
     for n, p in sorted((layout or {}).items()):

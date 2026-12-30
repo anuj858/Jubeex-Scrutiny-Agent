@@ -7,13 +7,14 @@ import re
 from typing import Any
 
 from ..document_parts import parts_on_page, required_parts_for_defect
+from ..layout_index import page_text_with_layout
 from .rules import check_requirement
 from .schema import DefectResponse, ElementFinding, EvidenceRef, _set_accuracy_outcome
 from .source_inventories import positioned_party_status_rows
 
 
 def _text(page: dict[str, Any]) -> str:
-    return str(page.get("markdown") or page.get("text") or "")
+    return page_text_with_layout(page)
 
 
 def apply_affidavit_blank_policy(defect, response, layout, visual_index):
@@ -162,10 +163,25 @@ def filing_index_pages(
     """Find actual filing inventories for this matter, never index references."""
     if not filing_presence_check(defect) or not layout:
         return []
+    explicit_index_route = bool(
+        re.search(
+            r"filing\s+memo\s*/\s*index", check_requirement(defect), re.IGNORECASE
+        )
+    )
+    primary = {"Main Petition"}
+    if not any(
+        "Main Petition" in parts_on_page(p.get("document_part"))
+        for p in layout.values()
+    ):
+        primary = {"Cover Page", "Application"}
     petition = " ".join(
         _text(page)
         for page in layout.values()
-        if "Main Petition" in parts_on_page(page.get("document_part"))
+        if any(
+            name in primary
+            or ("Application" in primary and name.startswith("Application "))
+            for name in parts_on_page(page.get("document_part"))
+        )
     )
     petition_key = re.sub(r"\W+", "", petition.casefold())
     found = []
@@ -180,14 +196,17 @@ def filing_index_pages(
             continue
         if not re.search(r"\bFILED\s+BY\b", text, re.IGNORECASE):
             continue
-        if not re.search(r"\bPARTICULARS\b", text, re.IGNORECASE) or not re.search(
-            r"\b(?:COPIES|COURT\s+FEES|NO\.?\s+OF\s+PAGES)\b", text, re.IGNORECASE
+        if not re.search(r"\bPARTICU\s*LARS\b", text, re.IGNORECASE) or (
+            not explicit_index_route
+            and not re.search(
+                r"\b(?:COPIES|COURT\s+FEES|NO\.?\s+OF\s+PAGES)\b", text, re.IGNORECASE
+            )
         ):
             continue
         if (
             len(
                 re.findall(
-                    r"\b(?:Synopsis|SLP|Affidavit|Annexures?|V/A|Vakalatnama)\b",
+                    r"\b(?:Synopsis|SLP|Affidavit|Annexures?|Application|V/A|Vakalatnama)\b",
                     text,
                     re.IGNORECASE,
                 )

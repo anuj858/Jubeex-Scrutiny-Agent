@@ -17,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..document_parts import (
+    catalogue_context_parts,
     catalogue_inspect_parts,
     family_split_name,
     filing_type_label,
@@ -25,9 +26,10 @@ from ..document_parts import (
     pinecone_queries_for_defect,
     required_parts_for_defect,
 )
-from ..layout_index import page_entry
+from ..layout_index import page_entry, page_text_with_layout
 from ..parsed_document import attach_side_cells
 from .citations import citation_id
+from .reading_contracts import reading_contracts
 from .rules import (
     Catalogue,
     Defect,
@@ -150,7 +152,9 @@ satisfy a requirement for the current Supreme Court filing document. Use \
 such material only as context. For example, an affidavit inside an Annexure \
 is not the affidavit accompanying the petition, and a lower-court memo of \
 parties is not the Supreme Court Memo of Parties.
-10. Decide applicability before searching for a defect. For standards that \
+10. Printed form alternatives are not completed conflicting answers. Identify the selected branch or a filled response before alleging a contradiction. A blank inactive delay/refiling branch is not itself a defect.\
+A petition’s ordinary grounds for interim relief do not alone prove that it relies on new material outside the lower-court record. For such a condition, identify the specific new document or ground and its relationship to the record.\
+Decide applicability before searching for a defect. For standards that \
 apply only “if”, “where”, or “in case” a condition exists (for example a \
 particular application, power-of-attorney arrangement, multiple signatories, \
 or a special case category), return not_applicable when the filing evidence \
@@ -305,7 +309,14 @@ def _format_evidence(
     for chunk in chunks:
         kind = chunk.get("chunk_kind")
         page = chunk.get("page")
-        text = attach_side_cells(str(chunk.get("text") or ""))
+        text = str(chunk.get("text") or "")
+        if (
+            kind != "summary"
+            and layout
+            and (meta := page_entry(layout, _safe_int(page)))
+        ):
+            text = page_text_with_layout(meta, text)
+        text = attach_side_cells(text)
         chunk["text"] = text
         label = ""
         if kind != "summary" and page is not None:
@@ -398,10 +409,15 @@ def _visual_part_matches(document_type: str, targets: list[str]) -> bool:
 def _format_visual_observations(
     defect: Defect, visual_index: dict[str, Any] | None
 ) -> str:
-    """Format positive stored visual detections for the inspected parts."""
+    """Format stored visual observations with their actual source identities."""
     if not isinstance(visual_index, dict):
         return "No stored visual observations are available."
     targets = catalogue_inspect_parts(defect)
+    index_pagination = "Index" in targets and all(
+        word in check_requirement(defect).casefold() for word in ("actual", "pagin")
+    )
+    if index_pagination:
+        targets = list(dict.fromkeys([*targets, *catalogue_context_parts(defect)]))
     lines: list[str] = []
     quality = [
         item
@@ -419,6 +435,16 @@ def _format_visual_observations(
             "Readability does not by itself establish physical paper size, required margins or one-sided printing. Do not describe inspected images as unavailable."
         )
         for item in quality:
+            issue = str(item.get("issue") or "").strip()
+            if item.get("readable") is not True or issue:
+                lines.append(
+                    f"- Physical page {item['page']}, "
+                    f"{_document_page_label(str(item.get('document_type') or 'Document'), item.get('local_page') or item['page'])}: "
+                    f"readable={item.get('readable')}; "
+                    f"recorded page-image concern={issue or 'No specific concern was recorded'}. "
+                    "Assess the stated region against this check; a concern about a stamp, "
+                    "margin or isolated field does not by itself establish an illegible document."
+                )
             if "blank" in check_requirement(defect).casefold() and item.get(
                 "blank_fields_inspected"
             ):
@@ -489,14 +515,33 @@ def _format_visual_observations(
             f"{present} with filing numbers; {len(absent)} reported absent. "
             "This inventory is separate from the limited displayed quotations."
         )
+        if index_pagination:
+            # A count of numbered pages cannot support an Index-to-document
+            # range comparison. Keep the actual observed folios and their
+            # physical/local source identities, without guessing neighbors.
+            groups: dict[tuple[str, str], list[str]] = {}
+            for item in sorted(pagination, key=lambda row: int(row["page"])):
+                assessment = item["pagination"]
+                key = (
+                    str(item.get("document_type") or ""),
+                    str(item.get("slot_id") or ""),
+                )
+                groups.setdefault(key, []).append(
+                    f"physical {item['page']}/local {item.get('local_page', '?')}: "
+                    f"{assessment.get('number')!r} ({assessment.get('state')}, "
+                    f"{assessment.get('number_kind')}, confidence {assessment.get('confidence')})"
+                )
+            lines.extend(
+                f"- Observed filing folios for {document} [{slot}]: "
+                + "; ".join(values)
+                for (document, slot), values in groups.items()
+            )
         for item in pagination:
             if item["pagination"].get("state") == "present":
                 continue
             lines.append(
                 f"- Physical page {item['page']}: pagination {item['pagination']}"
             )
-            if len(lines) >= 12:
-                break
     for item in visual_index.get("field_assessments") or []:
         if not isinstance(item, dict):
             continue
@@ -534,8 +579,6 @@ def _format_visual_observations(
         lines.append(
             f"- {_document_page_label(document_type, page)}: " + "; ".join(details)
         )
-        if len(lines) >= 20:
-            break
     if not lines:
         return (
             "No positive visual mark relevant to these document parts was stored. "
@@ -543,7 +586,8 @@ def _format_visual_observations(
             "value is missing."
         )
     return (
-        "These are positive detections only; absence from this list is not proof of "
+        "These are stored page-image observations, including the specific concerns "
+        "recorded above. Absence from the positive mark detections is not proof of "
         "absence. Do not infer authenticity or signer identity.\n" + "\n".join(lines)
     )
 
@@ -2282,6 +2326,40 @@ def build_defect_prompt(
         operational_note = _operational_ai_note(ai_note)
         if operational_note:
             sections.extend(["", "## Note for AI", operational_note])
+    contracts = reading_contracts(defect)
+    if contracts:
+        sections.extend(
+            [
+                "",
+                "## Source-reading checks",
+                "These instructions do not add to or replace the pinned DB requirement and AI Note.",
+                *contracts,
+            ]
+        )
+    if (
+        re.search(
+            r"\bmain\s+petition\s+and\s+(?:each|every)\s+application\b",
+            check_requirement(defect),
+            re.IGNORECASE,
+        )
+        and "Main Petition" not in required_parts_for_defect(defect)
+        and any(
+            part.startswith("Application") for part in required_parts_for_defect(defect)
+        )
+    ):
+        sections.extend(
+            [
+                "",
+                "## Current filing scope",
+                "This is a standalone application packet with no newly filed Main Petition. "
+                "The joint Main-Petition-and-each-Application obligation has been scoped to "
+                "every current Application in this packet. Inspect all their closing blocks "
+                "and retain the required placement below counsel's name or signature. "
+                "Do not require an unrelated original Main Petition as an additional "
+                "document for this scoped evaluation. This does not waive an actual "
+                "missing side or another applicable requirement.",
+            ]
+        )
     evaluation_policy = _evaluation_policy_for_prompt(defect)
     if evaluation_policy:
         sections.extend(["", "## Evidence decision contract", evaluation_policy])

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any
 
 from ..document_parts import family_split_name, parts_on_page
@@ -261,7 +262,10 @@ def plan_defect_images(
     markdown = _markdown_from_layout(layout or {})
     plans: list[DefectImagePlan] = []
     for defect in defects:
+        recovery = _text_recovery_plan(defect, pages, markdown)
         if not defect_needs_ink(defect):
+            if recovery:
+                plans.append(recovery)
             continue
         owned = application_annexure_scope(defect, layout)
         scoped = (
@@ -274,8 +278,94 @@ def plan_defect_images(
                 or not any(name.startswith("Annexure") for name in p.document_parts)
             ]
         )
-        plans.append(_plan_one(defect, scoped, markdown))
+        plan = _plan_one(defect, scoped, markdown)
+        if recovery:
+            merged = {p.page: p for p in (*plan.pages, *plan.leftover_pages)}
+            for page in (*recovery.pages, *recovery.leftover_pages):
+                old = merged.get(page.page)
+                merged[page.page] = replace(
+                    page,
+                    inspection_features=tuple(
+                        dict.fromkeys(
+                            [
+                                *(old.inspection_features if old else ()),
+                                *page.inspection_features,
+                            ]
+                        )
+                    ),
+                )
+            values = sorted(merged.values(), key=lambda p: p.page)
+            plan = DefectImagePlan(
+                defect.check_id,
+                tuple(values[:MAX_DEFECT_IMAGES]),
+                tuple(values[MAX_DEFECT_IMAGES:]),
+            )
+        plans.append(plan)
     return plans
+
+
+def _text_recovery_plan(
+    defect: Defect, sources: Sequence[PageSource], markdown: Mapping[int, str]
+) -> DefectImagePlan | None:
+    """Recover incomplete prayers or counsel descriptions from their own PDFs."""
+    wording = check_requirement(defect).casefold()
+    prayer = "prayer" in wording and "application" in wording
+    execution = (
+        re.search(r"description|represent(?:ing|ation)|whether", wording)
+        and "application" in wording
+        and re.search(r"counsel|advocate", wording)
+    )
+    if not prayer and not execution:
+        return None
+    chosen = {}
+    if execution:
+        for part in ("Main Petition", "Application"):
+            for group in _groups_for_part(part, sources):
+                ordered = sorted(group, key=lambda p: p.local_page)
+                closing = ordered[-2:]
+                text = "\n".join(str(markdown.get(p.page) or "") for p in closing)
+                if re.search(
+                    r"\b(?:AOR|advocate|counsel)\s+for\s+(?:the\s+)?"
+                    r"(?:petitioner|respondent|appellant|intervenor)",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    continue
+                for source in closing:
+                    chosen[source.page] = replace(
+                        _image_page(source, part, markdown),
+                        inspection_features=("source_text",),
+                    )
+    for group in _groups_for_part("Application", sources):
+        if not prayer:
+            break
+        ordered = sorted(group, key=lambda p: p.local_page)
+        for left, right in pairwise(ordered):
+            before, after = (
+                str(markdown.get(left.page) or ""),
+                str(markdown.get(right.page) or ""),
+            )
+            if right.local_page != left.local_page + 1:
+                continue
+            if not re.search(
+                r"\bP\s*R\s*A\s*Y\s*E\s*R\b", before, re.IGNORECASE
+            ) or not before.rstrip().endswith(":"):
+                continue
+            if len(re.findall(r"[A-Za-z]{2,}", after)) >= 12:
+                continue
+            for source in (left, right):
+                chosen[source.page] = replace(
+                    _image_page(source, "Application", markdown),
+                    inspection_features=("source_text",),
+                )
+    if not chosen:
+        return None
+    pages = sorted(chosen.values(), key=lambda p: p.page)
+    return DefectImagePlan(
+        defect.check_id,
+        tuple(pages[:MAX_DEFECT_IMAGES]),
+        tuple(pages[MAX_DEFECT_IMAGES:]),
+    )
 
 
 def _plan_one(
@@ -287,6 +377,11 @@ def _plan_one(
     seen: set[int] = set()
     parts = list(defect.inspect_parts or [])
     wording = check_requirement(defect).casefold()
+    index_pagination = "Index" in parts and "actual" in wording and "pagin" in wording
+    if index_pagination:
+        # An Index-only image cannot prove whether the referenced documents'
+        # filing folios agree with the Index. Inspect those pages as well.
+        parts.extend(label for source in sources for label in source.document_parts)
     if re.search(r"re[ -]?filing", wording) and "fresh affidavit" in wording:
         parts.extend(defect.context_parts or [])
     for name in dict.fromkeys(parts):
@@ -324,12 +419,31 @@ def _plan_one(
                 chosen.append((120, _image_page(closing, label, markdown)))
     features = []
     wording = check_requirement(defect).casefold()
+    if index_pagination or re.search(r"paginat|page numbers?", wording):
+        features.append("pagination")
     if re.search(r"font\s+size|spacing", wording):
         features.append("typography")
     if "blank" in wording and "body" in wording and "affidavit" in wording:
         features.append("affidavit_blanks")
     chosen = [
-        (priority, replace(page, inspection_features=tuple(features)))
+        (
+            priority,
+            replace(
+                page,
+                inspection_features=tuple(
+                    [
+                        *features,
+                        *(
+                            ["annexure_mark"]
+                            if page.local_page == 1
+                            and page.document_type.casefold().startswith("annexure")
+                            and re.search(r"\bmarked\b|\bfiling mark", wording)
+                            else []
+                        ),
+                    ]
+                ),
+            ),
+        )
         for priority, page in chosen
     ]
     # The closing page carries the drafting, filing, and execution date.
