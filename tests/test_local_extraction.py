@@ -14,6 +14,13 @@ def test_local_extraction_is_default_and_legacy_provider_is_explicit(monkeypatch
     assert extraction_provider() == "local"
     monkeypatch.setenv("EXTRACTION_PROVIDER", "llamacloud")
     assert extraction_provider() == "llamacloud"
+    monkeypatch.setenv("EXTRACTION_PROVIDER", "scaledown")
+    assert extraction_provider() == "scaledown"
+    monkeypatch.setenv("EXTRACTION_PROVIDER", "clairic")
+    assert extraction_provider() == "clairic"
+    monkeypatch.setenv("EXTRACTION_PROVIDER", "nope")
+    with pytest.raises(ValueError, match="clairic"):
+        extraction_provider()
 
 
 def test_local_rules_are_not_forwarded_to_llamacloud():
