@@ -155,3 +155,55 @@ def test_misread_folios_inside_one_index_range_join_that_document() -> None:
     assert placed[4] == ["Synopsis"]
     assert placed[5] == ["Synopsis"]
     assert placed[8] == ["Impugned Order"]
+
+
+def test_writ_petition_index_row_with_affidavit_is_the_main_petition() -> None:
+    from extraction_review.split_audit import map_index_particulars_to_part
+
+    assert map_index_particulars_to_part("Writ Petition (c) With affidavit") == "Main Petition"
+    assert map_index_particulars_to_part("W.P.(C) along with affidavit") == "Main Petition"
+    assert (
+        map_index_particulars_to_part("ANNEXURE P-3: Copy of the writ petition filed before the High Court")
+        == "Annexure P-3"
+    )
+    assert map_index_particulars_to_part("Affidavit in support of the writ petition") == "Affidavit"
+
+
+
+def test_second_jev_answer_is_kept_only_with_page_support() -> None:
+    from extraction_review.split_repair import accept_jev_review
+
+    texts = {
+        1: "INDEX\nS.No. Particulars Page No.\n8.\tWrit Petition (c) With affidavit\t1-3\n9.\tANNEXURE P-1\t4-5",
+        2: "IN THE SUPREME COURT OF INDIA\nWRIT PETITION\nMOST RESPECTFULLY SHOWETH\n1",
+        3: "Grounds continued\n2",
+        4: "3",
+    }
+    pipeline = {1: ["Index"], 2: ["Main Petition"], 3: ["Affidavit"], 4: ["Annexure P-1"]}
+    original = {1: ["Index"], 2: ["Main Petition"], 3: ["Main Petition"], 4: ["Annexures"]}
+    reviewed = {3: "Main Petition", 4: "Annexures"}
+    kept = accept_jev_review(pipeline, original, reviewed, texts, 4)
+    # Folio 2 is inside the petition's Index range, so Jev's answer is supported.
+    assert kept[3] == ["Main Petition"]
+    assert kept[4] == ["Annexure P-1"]
+
+    texts[3] = "Continuation with no folio and no heading"
+    unsupported = accept_jev_review(pipeline, original, {3: "Synopsis"}, texts, 4)
+    assert unsupported[3] == ["Affidavit"]
+
+
+def test_neighbouring_applications_get_separate_numbers() -> None:
+    from extraction_review.split_repair import split_applications_at_new_openings
+
+    texts = {
+        1: "IN THE SUPREME COURT OF INDIA\nI.A. NO. OF 2026\nAPPLICATION FOR EXEMPTION FROM FILING CERTIFIED COPY",
+        2: "3. That the order was downloaded.\nPRAYER",
+        3: "IN THE SUPREME COURT OF INDIA\nI.A. NO. OF 2026\nAPPLICATION FOR EXEMPTION FROM FILING OFFICIAL TRANSLATION",
+        4: "3. That the annexures were translated.\nPRAYER",
+        5: "FILING MEMO",
+    }
+    parts = {1: ["Application 1"], 2: ["Application 1"], 3: ["Application 1"], 4: ["Application 1"], 5: ["Filing Memo"]}
+    split = split_applications_at_new_openings(parts, texts, 5)
+    assert split[1] == split[2] == ["Application 1"]
+    assert split[3] == split[4] == ["Application 2"]
+    assert split[5] == ["Filing Memo"]
