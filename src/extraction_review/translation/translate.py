@@ -27,7 +27,7 @@ from extraction_review.llm import (
     strict_json_schema,
 )
 
-from .glossary import glossary_note
+from .glossary import apply_official_english, glossary_note
 from .models import FlaggedBlock, rows_text
 from .page_model import ROW_KINDS, Element, PageModel
 
@@ -456,6 +456,7 @@ def page_user_prompt(
     *,
     feedback: dict[str, str] | None = None,
     source_language: str | None = None,
+    organization_id: str | None = None,
     document_context: str | None = None,
     locked_terms: list[LockedTerm] | None = None,
     windows: dict[str, dict[str, str]] | None = None,
@@ -479,7 +480,11 @@ def page_user_prompt(
             "itself prints in English, such as a party name, a case citation, or an "
             "Act title already written in English.\n"
         )
-    glossary = glossary_note([element.source_text() for element in elements])
+    glossary = glossary_note(
+        [element.source_text() for element in elements],
+        language=source_language,
+        organization_id=organization_id,
+    )
     settled = locked_term_note(locked_terms)
     facts = document_context_note(document_context)
     return (
@@ -699,6 +704,7 @@ async def translate_elements(
     model: str,
     page_of: dict[str, int],
     source_language: str | None = None,
+    organization_id: str | None = None,
     document_context: str | None = None,
     locked_terms: list[LockedTerm] | None = None,
     windows: dict[str, dict[str, str]] | None = None,
@@ -726,6 +732,7 @@ async def translate_elements(
                 pending,
                 feedback=feedback,
                 source_language=source_language,
+                organization_id=organization_id,
                 document_context=document_context,
                 locked_terms=locked_terms,
                 windows=windows,
@@ -998,6 +1005,7 @@ async def translate_pages(
     *,
     model: str,
     source_language: str | None = None,
+    organization_id: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[PageModel], list[FlaggedBlock], dict[str, Any], list[LockedTerm]]:
     gate = asyncio.Semaphore(4)
@@ -1018,6 +1026,7 @@ async def translate_pages(
                 model=model,
                 page_of=page_of,
                 source_language=language,
+                organization_id=organization_id,
                 document_context=document,
                 windows=windows,
                 client=client,
@@ -1042,6 +1051,7 @@ async def translate_pages(
         )
     )
     apply_indian_name_fixes(pages)
+    apply_official_english(pages, language, organization_id)
     return pages, flagged, _usage_payload(usage), locked_terms
 
 

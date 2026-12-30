@@ -1407,6 +1407,72 @@ def test_page_gets_only_the_glossary_entries_it_contains() -> None:
     assert "Romanized Meitei is Meitei" in LEGAL_ENGLISH_PROMPT
 
 
+def test_hindi_page_gets_official_glossary_terms() -> None:
+    from extraction_review.translation.glossary import apply_official_english
+    from extraction_review.translation.page_model import PageModel
+
+    note = glossary_note(["उसकी अंक सूची न्यायालय में दाखिल की गई।"], language="Hindi")
+    assert "अंक सूची = mark sheet" in note
+    punjabi = glossary_note(["ਉਸ ਦੀ ਅੰਕ ਸੂਚੀ ਅਦਾਲਤ ਵਿੱਚ ਦਾਖਲ ਕੀਤੀ ਗਈ।"], language="Punjabi")
+    assert "mark sheet" not in punjabi
+    page = PageModel(
+        page=1,
+        elements=[
+            Element(
+                id="p1e1",
+                kind="paragraph",
+                text="अंक सूची",
+                english="mark list",
+            )
+        ],
+    )
+    apply_official_english([page], "Hindi")
+    assert page.elements[0].english == "mark sheet"
+    prompt = page_user_prompt(
+        [Element(id="p1e1", kind="paragraph", text="अंक सूची")],
+        source_language="Hindi",
+    )
+    assert "अंक सूची = mark sheet" in prompt
+
+
+def test_organization_word_bank_overrides_public_english() -> None:
+    from pathlib import Path
+
+    from extraction_review.translation.glossary import (
+        WORDBANK_ROOT,
+        clear_wordbank_cache,
+        glossary_note,
+    )
+
+    org_a = WORDBANK_ROOT / "org" / "org-alpha"
+    org_b = WORDBANK_ROOT / "org" / "org-beta"
+    org_a.mkdir(parents=True, exist_ok=True)
+    path = org_a / "hindi.json"
+    path.write_text(
+        '{"language":"Hindi","terms":[{"source":"अंक सूची","english":"marks register"}]}',
+        encoding="utf-8",
+    )
+    clear_wordbank_cache()
+    try:
+        public = glossary_note(["अंक सूची"], language="Hindi")
+        alpha = glossary_note(["अंक सूची"], language="Hindi", organization_id="org-alpha")
+        beta = glossary_note(["अंक सूची"], language="Hindi", organization_id="org-beta")
+        assert "अंक सूची = mark sheet" in public
+        assert "अंक सूची = marks register" in alpha
+        assert "marks register" not in beta
+        assert "अंक सूची = mark sheet" in beta
+        assert Path("src/extraction_review/translation/glossary.json").exists() is False
+        assert (WORDBANK_ROOT / "public" / "hindi.json").is_file()
+        assert (WORDBANK_ROOT / "public" / "court.json").is_file()
+    finally:
+        path.unlink(missing_ok=True)
+        if org_a.exists() and not any(org_a.iterdir()):
+            org_a.rmdir()
+        if org_b.exists() and not any(org_b.iterdir()):
+            org_b.rmdir()
+        clear_wordbank_cache()
+
+
 def test_the_whole_file_keeps_one_source_language() -> None:
     from extraction_review.translation.translate import document_language
 

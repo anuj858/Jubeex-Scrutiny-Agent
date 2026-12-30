@@ -281,7 +281,10 @@ class TranslationWorkflow(Workflow):
         language = document_language([page.text for page in source.pages])
         logger.info("document language: %s", language or "unknown")
         pages, flagged, usage, _locked_terms = await translate_pages(
-            pages, model=translator, source_language=language
+            pages,
+            model=translator,
+            source_language=language,
+            organization_id=event.organization_id,
         )
         suggestions, suggestion_usage = await find_verdict_suggestions(
             pages,
