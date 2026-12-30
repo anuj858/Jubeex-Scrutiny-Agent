@@ -271,10 +271,19 @@ def map_index_particulars_to_part(particulars: str) -> str | None:
         # The Index names an appeal pleading directly (often "Criminal Appeal
         # with affidavit") rather than calling it a petition or Form 28.
         return "Main Petition"
+    # "Writ Petition (C) with affidavit" names the main pleading. A row that
+    # merely encloses a writ, such as "Copy of the writ petition", does not.
+    leading_writ = re.match(
+        r"^[^a-z0-9]{0,3}(?:(?:civil|criminal)\s+)?(?:writ\s+petition|w\.?\s*p\.?\s*\()"
+        r"|^[^a-z0-9]{0,3}(?:copy\s+of\s+(?:the\s+)?)?petition\s+under\s+article\s+"
+        r"(?:32|226|227)\b",
+        text,
+    )
     if (
         "special leave" in text
         or re.search(r"\bs\.?\s*l\.?\s*p\.?\b", text)
         or "form 28" in text
+        or leading_writ
         or (
             "petition" in text
             and "transfer" not in text

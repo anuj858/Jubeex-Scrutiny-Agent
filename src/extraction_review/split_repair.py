@@ -8231,6 +8231,129 @@ def restore_combined_authority_pages(
     return updated
 
 
+
+def split_applications_at_new_openings(
+    page_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """Give each separately opened application its own number.
+
+    Every Index application row is read as Application 1, so folio placement
+    can join two neighbouring applications. A page that opens a new Supreme
+    Court application starts the next application, and its continuation pages
+    follow it.
+    """
+    updated = {page: list(names) for page, names in page_parts.items()}
+    active: str | None = None
+    count = 0
+    for page in range(1, page_count + 1):
+        current = parts_on_page(updated.get(page))
+        if not current or family_split_name(current[0]) != APPLICATION_FAMILY:
+            active = None
+            continue
+        text = page_text.get(page, "")
+        opens = page_starts_application(text) and not _AFFIDAVIT_HEADING_RE.search(
+            _heading_window(text, lines=24)
+        )
+        if active is None or opens:
+            count += 1
+            active = f"Application {count}"
+        updated[page] = [active if name == current[0] else name for name in current]
+    return updated
+
+
+def pages_for_jev_review(
+    page_parts: PagePartMap,
+    original_parts: PagePartMap,
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> list[int]:
+    """Pages worth a second Jev look.
+
+    These are pages whose label the pipeline changed, and pages that carry no
+    heading of their own but were labeled differently from the page before.
+    """
+    pages: list[int] = []
+    for page in range(1, page_count + 1):
+        current = parts_on_page(page_parts.get(page))
+        if not current or current == ["Undefined"]:
+            continue
+        if current != parts_on_page(original_parts.get(page)):
+            pages.append(page)
+            continue
+        if page == 1:
+            continue
+        previous = parts_on_page(page_parts.get(page - 1))
+        text = page_text.get(page, "")
+        anchor = _outer_anchor_label(text)
+        stamp = annexure_label_from_text(text)
+        if anchor and anchor != current[0] and family_split_name(anchor) != family_split_name(current[0]):
+            pages.append(page)
+            continue
+        if previous and previous != current and not anchor and not stamp:
+            pages.append(page)
+    return pages
+
+
+def accept_jev_review(
+    page_parts: PagePartMap,
+    original_parts: PagePartMap,
+    reviewed: Mapping[int, str],
+    page_text: Mapping[int, str],
+    page_count: int,
+) -> PagePartMap:
+    """Keep a second Jev answer only when the page itself supports it.
+
+    The pipeline label stays unless Jev's new answer matches the page heading,
+    the annexure stamp, or the Index row for the printed folio. A generic
+    Annexures answer does not replace a numbered annexure.
+    """
+    rows = aligned_index_printed_rows(page_parts, page_text)
+    updated = {page: list(names) for page, names in page_parts.items()}
+    for page, choice in reviewed.items():
+        current = parts_on_page(updated.get(page))
+        if not current or not choice or choice == current[0]:
+            continue
+        if choice in {"Annexures", "Annexure", "Application", "Applications"}:
+            continue
+        text = page_text.get(page, "")
+        stamp = annexure_label_from_text(text)
+        heading = stamp or _outer_anchor_label(text)
+        folio = _index_printed_folio(text)
+        indexed = None
+        if folio:
+            indexed = next(
+                (
+                    row.mapped_part
+                    for row in rows
+                    if row.mapped_part and _folio_in_printed_row(folio, row)
+                ),
+                None,
+            )
+        # Every Index application row is read as Application 1, so an Index
+        # match cannot tell two neighbouring applications apart.
+        if family_split_name(choice) == APPLICATION_FAMILY:
+            indexed = None
+        supported = choice in {heading, indexed}
+        original = parts_on_page(original_parts.get(page))
+        if original and choice == original[0] and heading and heading != choice:
+            continue
+        previous = parts_on_page(updated.get(page - 1)) if page > 1 else []
+        if (
+            not heading
+            and previous
+            and choice == previous[0]
+            and family_split_name(choice) == family_split_name(previous[0])
+        ):
+            updated[page] = [choice]
+            continue
+        if not supported and not (heading and choice == heading):
+            continue
+        updated[page] = [choice]
+    return updated
+
+
 def close_main_petition_block(
     page_parts: PagePartMap,
     page_text: Mapping[int, str],

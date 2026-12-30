@@ -4743,6 +4743,7 @@ class ProcessFileWorkflow(Workflow):
             carry_stamped_annexure_continuations,
             close_main_petition_block,
             restore_combined_authority_pages,
+            split_applications_at_new_openings,
         )
 
         structured_texts = {unit.pdf_page: unit.text for unit in structured.page_units}
@@ -4755,7 +4756,10 @@ class ProcessFileWorkflow(Workflow):
             parts = restore_combined_authority_pages(
                 parts, llama_page_parts, structured_texts, pdf_page_count
             )
-            return carry_stamped_annexure_continuations(
+            parts = carry_stamped_annexure_continuations(
+                parts, structured_texts, pdf_page_count
+            )
+            return split_applications_at_new_openings(
                 parts, structured_texts, pdf_page_count
             )
 
@@ -4782,6 +4786,35 @@ class ProcessFileWorkflow(Workflow):
                 page_parts.update(extra_parts)
                 if jev_usage is not None:
                     jev_usage = jev_usage.plus(extra_usage)
+            from .split_repair import pages_for_jev_review
+
+            changed = pages_for_jev_review(
+                page_parts, llama_page_parts, structured_texts, pdf_page_count
+            )
+            if changed:
+                from .jev_split import (
+                    categories_from_split_config,
+                    review_pages_with_jev,
+                )
+                from .split_repair import accept_jev_review
+
+                reviewed, review_usage = await review_pages_with_jev(
+                    structured_texts,
+                    categories=categories_from_split_config(split_config),
+                    pages=changed,
+                    proposed={
+                        page: parts_on_page(page_parts.get(page))[0] for page in changed
+                    },
+                    original={
+                        page: (parts_on_page(llama_page_parts.get(page)) or [""])[0]
+                        for page in changed
+                    },
+                )
+                page_parts = accept_jev_review(
+                    page_parts, llama_page_parts, reviewed, structured_texts, pdf_page_count
+                )
+                if jev_usage is not None:
+                    jev_usage = jev_usage.plus(review_usage)
         reconciliation_changes = getattr(structured, "reconciliation_changes", [])
         logger.info(
             "[SplitReconciliation] mode=%s committed_pages=%s",
