@@ -19,7 +19,7 @@ from .api import JOBS, JobState, _run_workflow
 from .billing import meter as credit_meter
 from .callbacks import notify_job_finished
 from .job_lease import JobLease
-from .job_progress import load_job_status, save_job_status
+from .job_progress import forget_job_progress, load_job_status, save_job_status
 from .logging_utils import silence_http_client_request_logs
 from .process_file import FileEvent
 from .process_file import workflow as process_file_workflow
@@ -31,7 +31,7 @@ from .queue import (
     sqs_enabled,
     visibility_timeout,
 )
-from .s3_artifacts import set_job_context
+from .s3_artifacts import forget_recorded_artifacts, set_job_context
 from .scrutiny_workflow import ScrutinyEvent
 from .scrutiny_workflow import workflow as scrutiny_workflow
 from .translation.workflow import TranslationEvent
@@ -228,6 +228,8 @@ async def process_message(message: dict[str, Any]) -> None:
                 "Could not release S3 lease for job %s", job_id, exc_info=True
             )
         JOBS.pop(job_id, None)
+        forget_recorded_artifacts(job_id)
+        forget_job_progress(job_id)
 
 
 def _require_index_artifact_version(kind: str, event: dict[str, Any]) -> None:

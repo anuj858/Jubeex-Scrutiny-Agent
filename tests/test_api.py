@@ -280,6 +280,9 @@ def test_approve_filing(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> 
             return SimpleNamespace(id="agd-approve-1", data=dict(stored))
 
     class FakeClient:
+        async def close(self) -> None:
+            pass
+
         beta = SimpleNamespace(agent_data=FakeAgentData())
 
     monkeypatch.setattr(
@@ -484,6 +487,9 @@ async def test_prepare_extracted_filing_normalizes_llamaextract_error(
             return SimpleNamespace(id=item_id, data=dict(stored))
 
     class FakeClient:
+        async def close(self) -> None:
+            pass
+
         def __init__(self) -> None:
             self.beta = SimpleNamespace(agent_data=FakeAgentData())
 

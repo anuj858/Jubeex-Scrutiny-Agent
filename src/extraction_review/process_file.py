@@ -122,6 +122,8 @@ DEFAULT_SLOT_UPLOAD_CONCURRENCY = 8
 DEFAULT_LLAMA_UPLOAD_MAX_ATTEMPTS = 6
 DEFAULT_LLAMA_LARGE_UPLOAD_BYTES = 20 * 1024 * 1024
 _FILE_BYTES: dict[str, bytes] = {}
+_FILE_BYTES_MAX_BYTES = 64 * 1024 * 1024
+_FILE_BYTES_MAX_ENTRIES = 16
 _UPLOAD_LOCKS = tuple(asyncio.Lock() for _ in range(64))
 _LARGE_UPLOAD_SEMAPHORE = asyncio.Semaphore(1)
 
@@ -364,6 +366,14 @@ def remember_file_bytes(file_id: str | None, data: bytes | None) -> None:
     key = (file_id or "").strip()
     if not key or not data:
         return
+    _FILE_BYTES.pop(key, None)
+    if len(data) > _FILE_BYTES_MAX_BYTES:
+        return  # The existing download path can fetch an uncached file later.
+    while _FILE_BYTES and (
+        len(_FILE_BYTES) >= _FILE_BYTES_MAX_ENTRIES
+        or sum(map(len, _FILE_BYTES.values())) + len(data) > _FILE_BYTES_MAX_BYTES
+    ):
+        _FILE_BYTES.pop(next(iter(_FILE_BYTES)))
     _FILE_BYTES[key] = data
 
 
@@ -3180,6 +3190,7 @@ async def _load_bundle_pdf(
                 "[process-file] Source URL reload failed for %s: %s",
                 file_id,
                 exc,
+                exc_info=True,
             )
     return await _download_file_bytes(client, file_id)
 

@@ -70,6 +70,11 @@ _TRANSLATION_RULES: list[tuple[int, str, tuple[str, ...]]] = [
 
 _last_write_at: dict[str, float] = {}
 _WRITE_MIN_INTERVAL_S = 2.0
+_MAX_WRITE_TRACKING_JOBS = 1024
+
+
+def forget_job_progress(job_id: str) -> None:
+    _last_write_at.pop(job_id, None)
 
 
 def progress_for_status(message: str, *, kind: str = "process_file") -> tuple[int, str]:
@@ -86,10 +91,9 @@ def progress_for_status(message: str, *, kind: str = "process_file") -> tuple[in
     best_pct = 5
     best_stage = "running"
     for pct, stage, keywords in rules:
-        if any(k in text for k in keywords):
-            if pct >= best_pct:
-                best_pct = pct
-                best_stage = stage
+        if any(k in text for k in keywords) and pct >= best_pct:
+            best_pct = pct
+            best_stage = stage
     return best_pct, best_stage
 
 
@@ -139,7 +143,11 @@ def save_job_status(payload: dict[str, Any], *, force: bool = False) -> bool:
             Body=json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"),
             ContentType="application/json",
         )
-        _last_write_at[job_id] = now
+        _last_write_at.pop(job_id, None)
+        if payload.get("status") not in {"completed", "failed"}:
+            while len(_last_write_at) >= _MAX_WRITE_TRACKING_JOBS:
+                _last_write_at.pop(next(iter(_last_write_at)))
+            _last_write_at[job_id] = now
         return True
     except Exception:
         logger.warning("Could not persist job status for %s", job_id, exc_info=True)
@@ -154,8 +162,13 @@ def load_job_status(job_id: str) -> dict[str, Any] | None:
     try:
         client = _s3_client()
         response = client.get_object(Bucket=bucket, Key=job_status_key(cleaned))
-        body = response["Body"].read()
+        stream = response["Body"]
+        try:
+            body = stream.read()
+        finally:
+            stream.close()
         data = json.loads(body)
         return data if isinstance(data, dict) else None
     except Exception:
+        logger.debug("Could not load job status for %s", cleaned, exc_info=True)
         return None
