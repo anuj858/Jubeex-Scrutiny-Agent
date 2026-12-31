@@ -42,7 +42,12 @@ from .clients import get_llama_cloud_client
 from .config import EXTRACTED_DATA_COLLECTION as FILING_COLLECTION
 from .config import JUBEEX_FILING_TYPES, config_identity
 from .extract_record import stamp_review_status
-from .job_progress import load_job_status, progress_for_status, save_job_status
+from .job_progress import (
+    forget_job_progress,
+    load_job_status,
+    progress_for_status,
+    save_job_status,
+)
 from .llm import ScrutinyModelError, normalize_model_tier, scrutiny_model
 from .logging_utils import silence_http_client_request_logs
 from .process_file import (
@@ -55,7 +60,7 @@ from .process_file import (
 )
 from .process_file import workflow as process_file_workflow
 from .queue import enqueue_job, sqs_enabled
-from .s3_artifacts import recorded_artifacts, set_job_context
+from .s3_artifacts import forget_recorded_artifacts, recorded_artifacts, set_job_context
 from .scrutiny.prompts import ist_calendar_date
 from .scrutiny.rules import normalize_completed_checks, special_categories_for_catalog
 from .scrutiny_workflow import ScrutinyAfterIndexError, ScrutinyEvent
@@ -712,12 +717,28 @@ class JobState:
 
 
 JOBS: dict[str, JobState] = {}
+_MAX_LOCAL_COMPLETED_JOBS = 128
+
+
+def _prune_completed_jobs() -> None:
+    completed = [
+        job_id for job_id, job in JOBS.items()
+        if job.status in {"completed", "failed"}
+    ]
+    for job_id in completed[:-_MAX_LOCAL_COMPLETED_JOBS]:
+        JOBS.pop(job_id, None)
 
 
 def _persist_accepted_job(job: JobState) -> None:
-    if job.persist(force=True) or not sqs_enabled():
+    _prune_completed_jobs()
+    persisted = job.persist(force=True)
+    if not sqs_enabled():
         return
     JOBS.pop(job.job_id, None)
+    if persisted:
+        # Queue workers own execution; the API polls the durable S3 snapshot.
+        forget_job_progress(job.job_id)
+        return
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Job status storage is unavailable; the job was not queued",
@@ -881,41 +902,51 @@ async def _run_workflow(
         job.stage_message = "Worker stopped before completion; awaiting retry"
         raise
     finally:
-        if not cancelled:
-            await credit_meter.cleanup()
-        job.updated_at = datetime.now(UTC).isoformat()
-        if not cancelled:
-            job.completed_at = job.updated_at
-        artifacts = recorded_artifacts(job.job_id)
-        if job.result is None and artifacts:
-            job.result = {"artifacts": artifacts}
-        elif isinstance(job.result, dict) and artifacts:
-            job.result["artifacts"] = artifacts
-        if cancelled:
-            job.persist(force=True)
-        else:
-            persisted = job.persist(force=True)
-            if persisted or not require_durable_status:
-                job.callback_delivered = bool(
-                    await notify_job_finished(
-                        callback_url=job.callback_url,
-                        job_id=job.job_id,
-                        kind=job.callback_kind or job.kind,
-                        status=job.status,
-                        agent_data_id=job.agent_data_id,
-                        organization_id=job.organization_id,
-                        workspace_id=job.workspace_id,
-                        error=job.error,
-                        result=job.result,
-                        artifacts=artifacts,
-                        event_id=job.event_id,
+        persisted = False
+        try:
+            if not cancelled:
+                await credit_meter.cleanup()
+            job.updated_at = datetime.now(UTC).isoformat()
+            if not cancelled:
+                job.completed_at = job.updated_at
+            artifacts = recorded_artifacts(job.job_id)
+            if job.result is None and artifacts:
+                job.result = {"artifacts": artifacts}
+            elif isinstance(job.result, dict) and artifacts:
+                job.result["artifacts"] = artifacts
+            if cancelled:
+                job.persist(force=True)
+            else:
+                persisted = job.persist(force=True)
+                if persisted or not require_durable_status:
+                    job.callback_delivered = bool(
+                        await notify_job_finished(
+                            callback_url=job.callback_url,
+                            job_id=job.job_id,
+                            kind=job.callback_kind or job.kind,
+                            status=job.status,
+                            agent_data_id=job.agent_data_id,
+                            organization_id=job.organization_id,
+                            workspace_id=job.workspace_id,
+                            error=job.error,
+                            result=job.result,
+                            artifacts=artifacts,
+                            event_id=job.event_id,
+                        )
                     )
-                )
-                persisted = job.persist(force=True) and persisted
-            if require_durable_status and not persisted:
-                raise RuntimeError(
-                    f"Could not persist terminal status for {job.job_id}"
-                )
+                    persisted = job.persist(force=True) and persisted
+                if require_durable_status and not persisted:
+                    raise RuntimeError(
+                        f"Could not persist terminal status for {job.job_id}"
+                    )
+        finally:
+            # Durable snapshots/callbacks now own the artifact manifest. Keep
+            # no per-job bookkeeping after completion, including failure paths.
+            forget_recorded_artifacts(job.job_id)
+            forget_job_progress(job.job_id)
+            if persisted and not cancelled:
+                JOBS.pop(job.job_id, None)
+            _prune_completed_jobs()
     return job.callback_delivered
 
 
@@ -1351,39 +1382,43 @@ async def prepare_extracted_filing_for_scrutiny(
     """Move LlamaExtract job status off the review-status field before the worker runs."""
     client = get_llama_cloud_client()
     try:
-        item = await client.beta.agent_data.get(agent_data_id)
-    except Exception:
-        logger.warning(
-            "Could not load Agent Data %s before scrutiny; worker will load it",
-            agent_data_id,
+        try:
+            item = await client.beta.agent_data.get(agent_data_id)
+        except Exception:
+            logger.warning(
+                "Could not load Agent Data %s before scrutiny; worker will load it",
+                agent_data_id,
+                exc_info=True,
+            )
+            return
+        data = _as_data_dict(getattr(item, "data", None))
+        _assert_filing_scope(
+            data, organization_id=organization_id, workspace_id=workspace_id
         )
-        return
-    data = _as_data_dict(getattr(item, "data", None))
-    _assert_filing_scope(
-        data, organization_id=organization_id, workspace_id=workspace_id
-    )
-    current = str(data.get("status") or "").strip().lower()
-    if current == "rejected":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Scrutiny cannot run on a rejected filing.",
-        )
-    stamped = stamp_review_status(data)
-    if str(stamped.get("status") or "").strip().lower() == current:
-        return
-    try:
-        await client.beta.agent_data.update(agent_data_id, data=stamped)
-        logger.info(
-            "Normalized Agent Data %s status %r → pending_review before scrutiny",
-            agent_data_id,
-            data.get("status"),
-        )
-    except Exception:
-        logger.warning(
-            "Could not normalize Agent Data %s status before scrutiny",
-            agent_data_id,
-            exc_info=True,
-        )
+        current = str(data.get("status") or "").strip().lower()
+        if current == "rejected":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Scrutiny cannot run on a rejected filing.",
+            )
+        stamped = stamp_review_status(data)
+        if str(stamped.get("status") or "").strip().lower() == current:
+            return
+        try:
+            await client.beta.agent_data.update(agent_data_id, data=stamped)
+            logger.info(
+                "Normalized Agent Data %s status %r → pending_review before scrutiny",
+                agent_data_id,
+                data.get("status"),
+            )
+        except Exception:
+            logger.warning(
+                "Could not normalize Agent Data %s status before scrutiny",
+                agent_data_id,
+                exc_info=True,
+            )
+    finally:
+        await client.close()
 
 
 async def _require_scrutiny_before_annexure_index(agent_data_id: str) -> None:
@@ -1440,6 +1475,8 @@ async def _load_filing_item(agent_data_id: str) -> Any:
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not verify the filing with LlamaCloud.",
         ) from exc
+    finally:
+        await client.close()
 
 
 async def _require_filing_for_index(
@@ -1466,10 +1503,10 @@ async def update_filing(
     body: UpdateFilingRequest,
 ) -> dict[str, Any]:
     """Set review status (`approved` / `rejected` / `pending_review`) without the Llama UI."""
-    client = get_llama_cloud_client()
     item = await _load_filing_item(agent_data_id)
     data = _as_data_dict(getattr(item, "data", None))
     data["status"] = body.status
+    client = get_llama_cloud_client()
     try:
         updated = await client.beta.agent_data.update(agent_data_id, data=data)
     except Exception as exc:
@@ -1478,6 +1515,8 @@ async def update_filing(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to update filing status: {exc}",
         ) from exc
+    finally:
+        await client.close()
     return _filing_out(
         agent_data_id,
         updated,

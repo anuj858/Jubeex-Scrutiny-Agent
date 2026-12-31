@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from typing import Any
@@ -581,7 +583,8 @@ def merge_pdf_text_words(layout: LayoutIndex, pdf_bytes: bytes) -> LayoutIndex:
                     entry["words"] = [
                         word
                         for word in existing
-                        if isinstance(word, Mapping) and not _markup_token(word.get("t"))
+                        if isinstance(word, Mapping)
+                        and not _markup_token(word.get("t"))
                     ]
                 continue
             if entry is None:
@@ -676,6 +679,167 @@ def stitch_slot_layouts(
             stitched[next_page] = copied
             next_page += 1
     return stitched
+
+
+def _page_text_with_words(page: Mapping[str, Any], text: str | None = None) -> str:
+    """Keep parsed structure and expose positioned words the parser omitted.
+
+    PDF form values and annotations can survive in word boxes while disappearing
+    from Markdown tables. Supplements stay on their source page and retain
+    coordinates; they are not assigned to an inferred table cell. A partial
+    retrieval excerpt only receives words missing from the *whole parsed page*,
+    rather than unrelated text outside that excerpt.
+    """
+    direct = str(page.get("text") or page.get("markdown") or "").strip()
+    base = direct if text is None else text
+    marker = "[Positioned page text omitted from parsed text"
+    if marker in base:
+        return base
+    words = page.get("words")
+    if not isinstance(words, list):
+        return base
+    lines: list[list[Mapping[str, Any]]] = []
+    previous: Any = object()
+    for word in words:
+        if (
+            not isinstance(word, Mapping)
+            or not str(word.get("t") or word.get("text") or "").strip()
+        ):
+            continue
+        key = word.get("line", word.get("y"))
+        if not lines or key != previous:
+            lines.append([])
+        lines[-1].append(word)
+        previous = key
+    rendered = [
+        " ".join(str(w.get("t") or w.get("text") or "").strip() for w in line)
+        for line in lines
+    ]
+    if not direct and text is None:
+        return "\n".join(rendered)
+    # Compare tokens, not substrings: page range '29-31' is not present merely
+    # because those digits occur elsewhere in a paragraph or date.
+    tokens = set(re.findall(r"\w+(?:[./-]\w+)*", direct.casefold()))
+    supplements: list[str] = []
+    for line, value in zip(lines, rendered, strict=True):
+        if not any(
+            t not in tokens for t in re.findall(r"\w+(?:[./-]\w+)*", value.casefold())
+        ):
+            continue
+        positioned = all(
+            isinstance(w.get(k), (int, float))
+            for w in line
+            for k in ("x", "y", "w", "h")
+        )
+        if positioned:
+            x = min(w["x"] for w in line)
+            y = min(w["y"] for w in line)
+            right = max(w["x"] + w["w"] for w in line)
+            bottom = max(w["y"] + w["h"] for w in line)
+            supplements.append(
+                f"[box {x:.6f},{y:.6f},{right:.6f},{bottom:.6f}] {value}"
+            )
+        else:
+            supplements.append(value)
+    if not supplements:
+        return base
+    return (
+        base
+        + "\n\n"
+        + marker
+        + "; same page, normalized x0,y0,x1,y1. These values do not establish cell ownership. Verify the corresponding row/field before alleging a blank.]\n"
+        + "\n".join(supplements)
+    )
+
+
+def page_text_with_layout(page: Mapping[str, Any], text: str | None = None) -> str:
+    value = _page_text_with_words(page, text)
+    marker = "[Text recovered from the same page image"
+    if marker in value:
+        return value
+    spans = page.get("visual_text") or []
+    if not isinstance(spans, list):
+        return value
+    lines = [
+        f"[box {span['bbox']}] {span['text']}"
+        for span in spans
+        if isinstance(span, dict) and span.get("text") and span.get("bbox")
+    ]
+    if lines:
+        value += (
+            "\n\n"
+            + marker
+            + "; verbatim transcription with normalized x,y,width,height; no inferred text]\n"
+            + "\n".join(lines)
+        )
+    return value
+
+
+def merge_visual_page_text(
+    layout: LayoutIndex, visual_index: dict[str, Any] | None
+) -> LayoutIndex:
+    """Merge confident image transcriptions only onto their exact source page."""
+    result = dict(layout)
+    index = visual_index or {}
+    reviewed = set(index.get("pages") or [])
+    failed = {f.get("page") for f in index.get("failures") or [] if isinstance(f, dict)}
+    rows = [q for q in index.get("quality_assessments") or [] if isinstance(q, dict)]
+    counts = Counter(q.get("page") for q in rows if isinstance(q.get("page"), int))
+    for q in rows:
+        number = q.get("page")
+        if not isinstance(number, int):
+            continue
+        page = page_entry(layout, number)
+        if (
+            not page
+            or number not in reviewed
+            or number in failed
+            or q.get("readable") is not True
+        ):
+            continue
+        if counts[number] != 1:
+            continue
+        if str(q.get("slot_id") or "") != str(page.get("slot_id") or "") or q.get(
+            "local_page"
+        ) != page.get("local_page"):
+            continue
+        spans = []
+        recovered = q.get("recovered_text")
+        if not isinstance(recovered, list):
+            continue
+        for span in recovered[:32]:
+            if not isinstance(span, dict) or not isinstance(span.get("text"), str):
+                continue
+            bbox = span.get("bbox")
+            if not isinstance(bbox, dict) or any(
+                not isinstance(bbox.get(k), (int, float)) or not math.isfinite(bbox[k])
+                for k in ("x", "y", "w", "h")
+            ):
+                continue
+            if not (
+                0 <= bbox["x"] < 1
+                and 0 <= bbox["y"] < 1
+                and bbox["w"] > 0
+                and bbox["h"] > 0
+                and bbox["x"] + bbox["w"] <= 1.000001
+                and bbox["y"] + bbox["h"] <= 1.000001
+            ):
+                continue
+            confidence = span.get("confidence")
+            if not isinstance(confidence, (int, float)) or not 0.9 <= confidence <= 1:
+                continue
+            if not span["text"].strip():
+                continue
+            spans.append(
+                {
+                    "text": span["text"][:6000],
+                    "bbox": dict(bbox),
+                    "confidence": confidence,
+                }
+            )
+        if spans:
+            result[number] = {**page, "visual_text": spans[:32]}
+    return result
 
 
 def merge_parse_markdown(
@@ -860,9 +1024,7 @@ def _run_forward(
     nlen = len(needle_canon)
     hlen = len(hay_tokens)
     while needle_index < nlen and hay_index < hlen:
-        step = _token_step(
-            needle_canon, hay_tokens, hay_canon, needle_index, hay_index
-        )
+        step = _token_step(needle_canon, hay_tokens, hay_canon, needle_index, hay_index)
         if step == 0:
             break
         hay_index += step
@@ -1027,7 +1189,9 @@ def _cover_token_runs(
         needle_at = prev_needle
         hay_cursor = hay_at
     runs.sort(key=lambda item: item[0])
-    return [(hay_at, hay_run, needle_run) for hay_at, hay_run, _needle, needle_run in runs]
+    return [
+        (hay_at, hay_run, needle_run) for hay_at, hay_run, _needle, needle_run in runs
+    ]
 
 
 def _fragment_limits(nlen: int) -> tuple[int, int]:
@@ -1493,11 +1657,7 @@ def _boxes_on_page(
             if index == 0:
                 return [], "page_only"
             continue
-        boxes = [
-            box
-            for group in groups
-            for box in union_line_boxes(group, page)
-        ]
+        boxes = [box for group in groups for box in union_line_boxes(group, page)]
         collected.extend(boxes)
         bottom = max(_num(box.get("y")) + _num(box.get("h")) for box in boxes)
         floor = bottom if floor is None else max(floor, bottom)

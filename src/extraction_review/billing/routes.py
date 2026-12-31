@@ -3,7 +3,7 @@
 import os
 import secrets
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -47,6 +47,16 @@ class SettlementIn(BaseModel):
     success: bool = Field(strict=True)
 
 
+class UsageSummaryIn(BaseModel):
+    organization_id: str = Field(min_length=1, max_length=200)
+    job_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        max_length=2000
+    )
+    resource_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=2000
+    )
+
+
 def require_admin(x_credits_admin_key: str | None = Header(default=None)):
     expected = os.getenv("CREDITS_ADMIN_KEY", "")
     if not expected:
@@ -63,6 +73,29 @@ def router(require_api_key):
     @result.get("/rates")
     def rates():
         return store.rates()
+
+    @result.get("/pricing")
+    def pricing():
+        from .meter import enabled
+
+        return {
+            "metering_enabled": enabled(),
+            "metered_operations": [
+                "parsing",
+                "extraction",
+                "split",
+                "scrutiny",
+                "translation",
+            ],
+            "rates": store.rates(),
+        }
+
+    @result.post("/usage/summary")
+    def usage_summary(body: UsageSummaryIn):
+        options = {"resource_ids": body.resource_ids} if body.resource_ids else {}
+        return {
+            "items": store.summarize_jobs(body.organization_id, body.job_ids, **options)
+        }
 
     @result.put("/rates/{operation}", dependencies=[Depends(require_admin)])
     def update_rate(operation: str, body: RateIn):

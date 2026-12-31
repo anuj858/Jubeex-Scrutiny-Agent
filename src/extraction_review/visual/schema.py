@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-PROMPT_VERSION = "visual-v13-fields-layout"
+PROMPT_VERSION = "visual-v16-execution-text-recovery"
 VISUAL_SCHEMA = "visual_index_v1"
 VisualStatus = Literal["ok", "skipped", "error"]
 
@@ -172,6 +172,12 @@ class TypographyAssessment(BaseModel):
     confidence: float = Field(default=0.5, ge=0, le=1)
 
 
+class RecoveredTextSpan(BaseModel):
+    text: str = Field(min_length=1, max_length=6000)
+    bbox: dict[str, float]
+    confidence: float = Field(ge=0, le=1)
+
+
 class VisualQualityAssessment(BaseModel):
     """Vision assessment of whether the page can be read reliably."""
 
@@ -184,6 +190,7 @@ class VisualQualityAssessment(BaseModel):
     blank_fields_inspected: bool = False
     blank_fields: list[BlankFieldAssessment] = Field(default_factory=list)
     typography: TypographyAssessment | None = None
+    recovered_text: list[RecoveredTextSpan] = Field(default_factory=list, max_length=32)
     confidence: float = 0.5
     slot_id: str | None = None
     local_page: int | None = None

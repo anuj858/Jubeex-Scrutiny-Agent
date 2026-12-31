@@ -43,6 +43,24 @@ def rates():
         ).fetchall()
 
 
+def summarize_jobs(
+    organization_id: str, job_ids: list[str], resource_ids: list[str] | None = None
+):
+    """Read actual ledger usage for a bounded set of application-owned jobs."""
+    ids = sorted(set(job_ids))
+    resources = sorted(set(resource_ids or []))
+    if not ids and not resources:
+        return []
+    with connect() as conn:
+        return conn.execute(
+            "SELECT job_id,resource_id,operation,status,sum(pages) AS pages,sum(credits) AS credits "
+            "FROM credit_meter.usage WHERE organization_id=%s "
+            "AND (job_id=ANY(%s) OR resource_id=ANY(%s)) "
+            "GROUP BY job_id,resource_id,operation,status ORDER BY job_id,operation,status",
+            (organization_id, ids, resources),
+        ).fetchall()
+
+
 def set_rate(operation: str, value: int):
     if operation not in OPERATIONS or type(value) is not int or value < 0:
         raise CreditError("Invalid operation or credits_per_page")

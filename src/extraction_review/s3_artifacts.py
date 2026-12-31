@@ -132,6 +132,11 @@ def recorded_artifacts(job_id: str | None = None) -> dict[str, dict[str, str]]:
     return {}
 
 
+def forget_recorded_artifacts(job_id: str) -> None:
+    """Release transient metadata once job results and callbacks contain it."""
+    _ARTIFACTS_BY_JOB.pop(job_id, None)
+
+
 def artifact_bucket() -> str:
     return (os.getenv("AWS_S3_BUCKET") or "").strip() or (
         os.getenv("JUBEEX_ARTIFACT_BUCKET") or ""

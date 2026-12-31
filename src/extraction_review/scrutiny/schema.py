@@ -33,18 +33,23 @@ from ..document_parts import (
     parts_named_in_where_to_look,
     parts_on_page,
     preferred_parts_for_defect,
-    required_parts_for_defect,
     reconcile_document_ownership,
+    required_parts_for_defect,
 )
 from ..layout_index import (
     boxes_on_pages,
     page_entry,
+    page_text_with_layout,
     part_for_page,
     quote_body,
     quote_in_text,
 )
 from .citations import excerpt_label, source_quote_in_text
 from .comparison_values import compare_values, value_is_quoted
+from .form_assertions import (
+    asserted_represented_sides,
+    has_printed_limitation_alternatives,
+)
 from .prompts import (
     compose_reasoning,
     location_for_finding,
@@ -57,12 +62,21 @@ from .rules import (
     Defect,
     check_requirement,
     get_catalogue,
+    normalize_filing_type,
     source_match_tokens,
 )
 from .source_inventories import (
+    annexure_inventory_delta,
     annexure_references,
+    aor_code_comparison_proof,
+    current_advocate_proof,
     current_petitioner_in_person_proof,
+    display_annexure_reference,
+    exemption_only_application_proof,
+    legal_representative_application_proof,
+    memo_representation_proof,
     record_declaration_proof,
+    special_leave_prayer_proof,
     volume_refs,
 )
 
@@ -457,6 +471,7 @@ class Coverage(BaseModel):
     scope_complete: bool = False
     prompt_truncated: bool = False
     evidence_complete: bool = False
+    manifest_complete: bool = False
     visual_required: bool = False
     visual_complete: bool = False
     visual_pages_reviewed: list[int] = Field(default_factory=list)
@@ -2153,6 +2168,16 @@ def apply_publication_decision_policy(response: DefectResponse) -> DefectRespons
     """Last-mile invariant: an unresolved element alone cannot prove a defect."""
     if response.status != "defect_found" or response._conclusive_profile:
         return response
+    if _ADMITTED_UNCERTAINTY.search(response.conclusion) and not re.search(
+        r"\b(?:missing|absent|defective|incomplete|omits?|not\s+(?:met|satisfied|filed))\b",
+        response.conclusion,
+        re.IGNORECASE,
+    ):
+        return _move_to_review(
+            response,
+            gap="ambiguous",
+            detail="The check's conclusion leaves its required fact unresolved; it does not establish a defect.",
+        )
     failures = [
         item for item in response.elements if item.state in {"missing", "incomplete"}
     ]
@@ -2178,19 +2203,30 @@ def apply_publication_decision_policy(response: DefectResponse) -> DefectRespons
     return response
 
 
-_PARTY_ROLES = re.compile(
-    r"\b(petitioner(?:s)?|appellant(?:s)?|respondent(?:s)?|intervenor(?:s)?)\b",
-    re.IGNORECASE,
-)
-
-
 def apply_internal_contradiction_policy(
     defect: Defect, response: DefectResponse
 ) -> DefectResponse:
     """Treat an affirmative filing contradiction as a defect, not uncertainty."""
     if response.status != "needs_review" or response.gap != "conflict":
         return response
+    if _decision_profile(defect) == "office_report_delay" and (
+        has_printed_limitation_alternatives(
+            "\n".join(ref.quote for ref in response.evidence)
+        )
+    ):
+        # Branch selection belongs to the source-based evaluation. Merely
+        # quoting the two preprinted branches cannot promote review to Defect.
+        return response
     wording = f"{defect.defect} {check_requirement(defect)}".casefold()
+    represented_sides = set().union(
+        *(asserted_represented_sides(ref.quote or "") for ref in response.evidence)
+    )
+    representation_check = _decision_profile(defect) == "memo_side_representation" or (
+        "specify whether" in wording
+        and any(term in wording for term in ("appears", "appearing", "represented"))
+    )
+    if representation_check and len(represented_sides) < 2:
+        return response
     conflict_text = " ".join(
         (
             response.summary,
@@ -2270,12 +2306,7 @@ def apply_internal_contradiction_policy(
         term in wording for term in ("specify whether", "inconsistent", "correctly")
     ):
         return response
-    roles = {
-        match.group(1).casefold().rstrip("s")
-        for ref in response.evidence
-        for match in _PARTY_ROLES.finditer(ref.quote or "")
-    }
-    if len(roles) < 2:
+    if len(represented_sides) < 2:
         return response
     response.status = "defect_found"
     response.confidence = max(response.confidence, 0.9)
@@ -2993,13 +3024,14 @@ _ADMITTED_UNCERTAINTY = re.compile(
     r"(?:be\s+)?(?:determin(?:e|ed)|establish(?:ed)?|verif(?:y|ied)|"
     r"compar(?:e|ed)|confirm(?:ed)?|ascertain(?:ed)?|read|decid(?:e|ed)|completed|made)|"
     r"\b(?:authoritative\s+)?(?:filing\s+date|filed\s+date|date\s+needed\s+for\s+comparison)\b.{0,80}\bunavailable\b|"
-    r"\b(?:not|never)\s+(?:(?:clearly|fully|conclusively)\s+)?(?:established|determined|verified|confirmed|measured)|"
+    r"\b(?:not|never)\s+(?:(?:been|be)\s+)?(?:(?:clearly|fully|conclusively|independently|authoritatively)\s+)?(?:established|determined|verified|confirmed|measured)|"
+    r"\bnot\s+(?:clearly\s+)?identifiable\b|"
     r"\bunmeasured\b|\bunavailable\s+for\s+(?:comparison|inspection|verification)\b|"
     r"\b(?:does|do|did)\s+not\s+(?:establish|prove|confirm|verify)\b|"
     r"\b(?:not\s+enough|insufficient)\s+(?:evidence|proof)\b|"
     r"\bno\s+(?:reliable\s+)?(?:measurement|assessment|observation|verification)\b|"
     r"\b(?:unclear|uncertain|undetermined|unresolved|unverified|insufficient\s+evidence|inconclusive|"
-    r"requires?\s+(?:manual\s+)?review)\b",
+    r"requires?\s+(?:manual\s+)?(?:review|verification))\b",
     re.IGNORECASE,
 )
 _LATER_VOLUME = re.compile(
@@ -3010,7 +3042,8 @@ _PETITIONER_IN_PERSON = re.compile(
 )
 _CERTIFICATION_PRESENT = re.compile(
     r"\b(?:certified\s+(?:to\s+be\s+)?(?:a\s+)?true\s+copy|"
-    r"true\s+copy\s+certified|copying\s+section|certifying\s+officer)\b",
+    r"true\s+copy\s+certified|copying\s+section|certifying\s+officer)\b|"
+    r"\[(?:seal|stamp|endorsement):[^\]]{0,240}\bcertified\s+copy\s+of\s+(?:the\s+)?(?:order|judg(?:e)?ment)\b",
     re.IGNORECASE,
 )
 _CERTIFICATION_EXEMPTION = re.compile(
@@ -3033,6 +3066,7 @@ _EXEMPTION_ALLOWED = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _OFFICIAL_TRANSLATION_EXEMPTION = re.compile(
+    r"\bexemption\s+from\s+official\s+(?:english\s+)?translations?\b|"
     r"\b(?:application\s+(?:seeking|for)\s+)?(?:exemption|dispensation)\b"
     r".{0,240}\bfil(?:e|ing)\b.{0,80}\bofficial\s+(?:english\s+)?translations?\b|"
     r"\bexempt\b.{0,160}\bfrom\s+filing\b.{0,80}"
@@ -3046,13 +3080,6 @@ _GOVERNMENT_SERVICE_OFFICE = re.compile(
 )
 _POSTAL_DESTINATION = re.compile(
     r"\b(?:pin(?:\s*code)?|pincode)\s*[:.-]?\s*\d{6}\b",
-    re.IGNORECASE,
-)
-_MEMO_SIDE_REPRESENTATION = re.compile(
-    r"\b(?:advocate|counsel)\s+for\s+(?:the\s+)?"
-    r"(?:petitioner|appellant|respondent|intervenor)s?\b|"
-    r"\bappearance\s+(?:is\s+)?(?:entered\s+)?(?:on\s+behalf\s+of|for)\s+"
-    r"(?:the\s+)?(?:petitioner|appellant|respondent|intervenor)s?\b",
     re.IGNORECASE,
 )
 _VAKALATNAMA_IDENTIFICATION_ENDORSEMENT = re.compile(
@@ -3131,7 +3158,7 @@ def apply_configured_applicability_policy(
             {
                 "chunk_kind": "page",
                 "document_part": page.get("document_part"),
-                "text": str(page.get("text") or page.get("markdown") or ""),
+                "text": page_text_with_layout(page),
             }
             for page in (layout or {}).values()
             if isinstance(page, dict)
@@ -3201,7 +3228,7 @@ def apply_configured_applicability_policy(
             {
                 "chunk_kind": "page",
                 "document_part": page.get("document_part"),
-                "text": str(page.get("text") or page.get("markdown") or ""),
+                "text": page_text_with_layout(page),
             }
             for page in (layout or {}).values()
             if isinstance(page, dict)
@@ -3239,6 +3266,17 @@ def apply_configured_applicability_policy(
         outcome = _configured_result_state(
             conditional.get("on_target_present"), "compliant"
         )
+        if outcome == "needs_review":
+            # This branch says presence alone cannot decide the check. Keep
+            # the source-based content evaluation, including a proven missing
+            # provision; do not replace it with a generic presence review.
+            return response
+        if outcome == "compliant" and any(
+            element.state != "present" for element in response.elements
+        ):
+            # Presence does not settle content, execution or completeness.
+            # Keep the model's specific elements and reasoning together.
+            return response
         return _set_accuracy_outcome(
             response,
             status=outcome,
@@ -3314,17 +3352,7 @@ def _layout_text(
         names = parts_on_page(page.get("document_part"))
         if part and not any(name.casefold() == part.casefold() for name in names):
             continue
-        direct = str(page.get("text") or page.get("markdown") or "").strip()
-        if direct:
-            values.append(direct)
-            continue
-        values.append(
-            " ".join(
-                str(item.get("text") or item.get("t") or "").strip()
-                for item in page.get("words") or []
-                if isinstance(item, dict)
-            )
-        )
+        values.append(page_text_with_layout(page))
     return "\n".join(values)
 
 
@@ -3783,6 +3811,32 @@ def _set_accuracy_outcome(
     return response
 
 
+def _translation_scope_covers(
+    text: str, layout: dict[int, dict[str, Any]] | None
+) -> bool:
+    text = html.unescape(re.sub(r"<[^>]+>|[#*_]", " ", text))
+    prayer = re.split(r"\bPRAYER\b", text, maxsplit=1, flags=re.IGNORECASE)
+    scope = prayer[-1]
+    if re.search(r"\b(?:do not|not to|refuse|reject|dismiss)\b", scope, re.IGNORECASE):
+        return False
+    covered = {
+        re.sub(r"\W", "", value).upper()
+        for value in re.findall(
+            r"\b(?:[PA]\s*[-/]?\s*\d+|R\s*[-/]?\s*[IVX]+\s*/\s*\d+)\b",
+            scope,
+            re.IGNORECASE,
+        )
+    }
+    filed = {
+        mark
+        for page in (layout or {}).values()
+        for label in parts_on_page(page.get("document_part"))
+        if label.startswith("Annexure")
+        for mark in annexure_references(label)
+    }
+    return not covered or filed.issubset(covered)
+
+
 def _application_proof(
     layout: dict[int, dict[str, Any]] | None, pattern: re.Pattern[str]
 ) -> list[EvidenceRef]:
@@ -3799,12 +3853,83 @@ def _application_proof(
         # Parsed headings may be '# <u>APPLICATION ...</u>' or bold HTML.
         # Normalize presentation for heading detection only; the proof quote
         # below remains an exact passage from the original source.
-        for paragraph in re.split(r"\n\s*\n", text):
-            heading = html.unescape(re.sub(r"<[^>]+>", "", paragraph))
-            if re.match(
-                r"^[ \t#*>_]*APPLICATION\b", heading, re.IGNORECASE
-            ) and pattern.search(heading):
+        paragraphs = re.split(r"\n\s*\n", text)
+        for index, paragraph in enumerate(paragraphs):
+            heading = html.unescape(re.sub(r"<[^>]+>|[#*_]", " ", paragraph))
+            if not re.match(
+                r"^[ \t#*>_]*(?:AN?\s+)?APPLICATION\b", heading, re.IGNORECASE
+            ):
+                continue
+            # Parsers can split a wrapped all-capitals title into separate
+            # heading paragraphs. Join only an adjacent title continuation,
+            # never an application body or a different source page.
+            if not pattern.search(heading) and index + 1 < len(paragraphs):
+                continuation = html.unescape(
+                    re.sub(r"<[^>]+>|[#*_]", " ", paragraphs[index + 1])
+                ).strip()
+                if continuation.isupper() and len(continuation) <= 200:
+                    heading += " " + continuation
+                    paragraph += "\n\n" + paragraphs[index + 1]
+            if pattern.search(heading):
+                if pattern is _OFFICIAL_TRANSLATION_EXEMPTION:
+                    scope = {
+                        n: p
+                        for n, p in (layout or {}).items()
+                        if (
+                            p.get("slot_id") == page.get("slot_id")
+                            if page.get("slot_id")
+                            else parts_on_page(p.get("document_part")) == names
+                        )
+                    }
+                    if not _translation_scope_covers(_layout_text(scope), layout):
+                        continue
                 return [EvidenceRef(page=number, quote=paragraph)]
+    # A scrambled title must not hide an explicit exemption prayer. Recover
+    # only within the same application and preserve each source quotation.
+    groups: dict[Any, list[tuple[int, dict[str, Any]]]] = {}
+    for number, page in sorted((layout or {}).items()):
+        labels = parts_on_page(page.get("document_part"))
+        if any(re.fullmatch(r"Application(?:\s+\d+)?", name) for name in labels):
+            groups.setdefault(page.get("slot_id") or tuple(labels), []).append(
+                (number, page)
+            )
+    for pages in groups.values():
+        proof, previous = [], None
+        for number, page in pages:
+            raw = _layout_text({number: page})
+            if not proof:
+                heading = re.search(r"(?im)^(?:[\s#*_]|<[^>]+>)*PRAYER\b", raw)
+                if not heading:
+                    continue
+                raw = raw[heading.start() :]
+            elif previous is None or page.get("local_page") != previous + 1:
+                break
+            end = re.search(r"\bFILED\s+BY\b", raw, re.IGNORECASE)
+            proof.append(
+                EvidenceRef(
+                    page=number,
+                    quote=raw[: end.start()].strip() if end else raw.strip(),
+                )
+            )
+            previous = page.get("local_page")
+            if end:
+                break
+        prayer = "\n".join(ref.quote for ref in proof)
+        clean = html.unescape(re.sub(r"<[^>]+>|[#*_]", " ", prayer))
+        if (
+            not pattern.search(clean)
+            or not re.search(
+                r"\b(?:exempt|grant|allow|dispense)\b", clean, re.IGNORECASE
+            )
+            or re.search(
+                r"\b(?:do not|not to|refuse|reject|dismiss)\b", clean, re.IGNORECASE
+            )
+        ):
+            continue
+        if pattern is _OFFICIAL_TRANSLATION_EXEMPTION:
+            if not _translation_scope_covers(clean, layout):
+                continue
+        return proof
     return []
 
 
@@ -3814,6 +3939,7 @@ def apply_conclusive_decision_profile_policy(
     layout: dict[int, dict[str, Any]] | None,
     *,
     scope_complete: bool,
+    filing_type: str | None = None,
 ) -> DefectResponse:
     """Resolve affirmative alternatives and N/A branches before guardrails.
 
@@ -3823,6 +3949,131 @@ def apply_conclusive_decision_profile_policy(
     comparison and visual proof guards prevents a valid alternative document
     from being hidden behind an unrelated evidence-gap message.
     """
+    requirement = check_requirement(defect).casefold()
+    if (
+        scope_complete
+        and normalize_filing_type(filing_type) == "miscellaneous_application"
+        and re.fullmatch(
+            r"each annexure referred to in the main petition must be a true copy of the document it reproduces\.?",
+            " ".join(requirement.split()),
+        )
+    ):
+        parts = _manifest_parts(layout)
+        if (
+            parts is not None
+            and "main petition" not in parts
+            and any(re.fullmatch(r"application(?:\s+\d+)?", part) for part in parts)
+        ):
+            return _set_accuracy_outcome(
+                response,
+                status="not_applicable",
+                conclusive=True,
+                summary="The current filing is a standalone miscellaneous application, with no Main Petition annexures governed by this check.",
+                observed="The complete current packet contains applications and their supporting documents, but no new Main Petition.",
+                conclusion="This Main-Petition-specific requirement does not transfer to the standalone application; its separate supporting-copy requirements remain applicable.",
+            )
+    if (
+        _decision_profile(defect) == "memo_side_representation"
+        and scope_complete
+        and " ".join(requirement.split()).rstrip(".")
+        == "the memo of appearance must specify whether the advocate is appearing for the petitioner(s), appellant(s), respondent(s), or intervenor(s)"
+    ):
+        memo_proof = memo_representation_proof(layout)
+        if memo_proof:
+            response.evidence = [EvidenceRef(page=n, quote=q) for n, q in memo_proof]
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                conclusive=True,
+                summary="The combined Memo and Vakalatnama identifies the side represented by the Advocate.",
+                observed="The current instrument contains an explicit, unambiguous counsel designation; its printed alternatives are not additional selected sides.",
+                conclusion="The represented-side requirement is satisfied by the completed designation on the current instrument.",
+            )
+    if re.fullmatch(
+        r"the aor['’]s certificate below the main prayer must state the advocate-on-record['’]s code number,? and that code must be the same as the aor code on the vakalatnama\.?",
+        " ".join(requirement.split()),
+    ):
+        code_proof = aor_code_comparison_proof(layout)
+        if code_proof:
+            matched = code_proof[0]
+            response.evidence = [EvidenceRef(page=n, quote=q) for n, q in code_proof[1]]
+            return _set_accuracy_outcome(
+                response,
+                status="compliant" if matched else "defect_found",
+                conclusive=True,
+                summary="The certificate and Vakalatnama state the same Advocate-on-Record code."
+                if matched
+                else "The certificate and Vakalatnama state different Advocate-on-Record codes.",
+                observed="Explicit code fields on both current instruments identify one code on each source.",
+                conclusion="The code-presence and matching-code requirement is satisfied."
+                if matched
+                else "The explicit code values do not satisfy the matching-code requirement.",
+            )
+    if (
+        normalize_filing_type(filing_type) in {"slp_civil", "slp_criminal"}
+        and all(term in requirement for term in ("dismissed", "default"))
+        and re.search(r"\brestor\w*\b", requirement)
+    ):
+        fresh_relief = special_leave_prayer_proof(layout)
+        if fresh_relief:
+            response.evidence = [EvidenceRef(page=n, quote=q) for n, q in fresh_relief]
+            return _set_accuracy_outcome(
+                response,
+                status="not_applicable",
+                conclusive=True,
+                summary="The current petition seeks special leave, not restoration of a Supreme Court proceeding dismissed for default.",
+                observed="The current Main Prayer seeks special leave; any identified restoration relief concerns the lower court, not a Supreme Court default dismissal.",
+                conclusion="A restoration recital in an earlier proceeding does not activate this current-filing restoration clock.",
+            )
+    if re.fullmatch(
+        r"where a party in the court below has died,? an application for bringing the (?:lrs|legal representatives) on record or application for substitution must be filed\.?",
+        " ".join(requirement.split()),
+    ):
+        lr_proof = legal_representative_application_proof(layout)
+        if lr_proof:
+            response.evidence = [EvidenceRef(page=n, quote=q) for n, q in lr_proof]
+            return _set_accuracy_outcome(
+                response,
+                status="compliant",
+                conclusive=True,
+                summary="An application seeking to bring the legal representatives on record is filed.",
+                observed="The actual application and its continued prayer expressly seek to bring the legal heirs on record.",
+                conclusion="The required LR/substitution application's filing-presence requirement is satisfied.",
+            )
+    if (
+        normalize_filing_type(filing_type) == "miscellaneous_application"
+        and "petitioner-in-person" in requirement
+        and "permission" in requirement
+        and layout
+        and not any(
+            "Main Petition" in parts_on_page(p.get("document_part"))
+            for p in layout.values()
+        )
+    ):
+        applications = {
+            n: p
+            for n, p in layout.items()
+            if any(
+                re.fullmatch(r"Application(?:\s+\d+)?", label)
+                for label in parts_on_page(p.get("document_part"))
+            )
+        }
+        counsel = current_advocate_proof(applications)
+        if counsel and not re.search(
+            r"\b(?:petitioner|party)[ -]+in[ -]+person\b",
+            _layout_text(applications),
+            re.IGNORECASE,
+        ):
+            number, quote = counsel
+            response.evidence = [EvidenceRef(page=number, quote=quote)]
+            return _set_accuracy_outcome(
+                response,
+                status="not_applicable",
+                conclusive=True,
+                summary="The current miscellaneous application is filed through counsel.",
+                observed="The application's Filed By closing identifies an advocate for the represented party.",
+                conclusion="Permission to appear and argue in person is not required for this counsel-filed application.",
+            )
     declaration = no_prior_petition_proof(defect, layout)
     if declaration:
         page, quote = declaration
@@ -3947,6 +4198,50 @@ def apply_conclusive_decision_profile_policy(
     return response
 
 
+def apply_manifest_annexure_inventory_policy(
+    defect: Defect,
+    response: DefectResponse,
+    layout: dict[int, dict[str, Any]] | None,
+    *,
+    manifest_complete: bool,
+) -> DefectResponse:
+    """Complete ownership inventory can prove absence without an AI page scan."""
+    wording = f"{defect.defect} {check_requirement(defect)}"
+    if not manifest_complete or not (
+        re.search(r"\bannexures?\b", wording, re.IGNORECASE)
+        and re.search(r"\b(?:index|list\s+of\s+dates)\b", wording, re.IGNORECASE)
+    ):
+        return response
+    inventory = annexure_inventory_delta(layout)
+    missing = inventory["missing"] if inventory else []
+    if not missing:
+        return response
+    chronology = bool(re.search(r"\bchronological(?:ly)?\b", wording, re.IGNORECASE))
+    if chronology and len(inventory["filed"]) > 1:
+        # Other filed documents can still be in the wrong order.
+        return response
+    response.evidence = [
+        EvidenceRef(page=number, quote=quote)
+        for mark in missing
+        for number, quote in inventory["expected"][mark]
+    ]
+    label = ", ".join(
+        f"Annexure {display_annexure_reference(value)}" for value in missing
+    )
+    return _set_accuracy_outcome(
+        response,
+        status="not_applicable" if chronology else "defect_found",
+        conclusive=True,
+        summary=f"Chronology cannot be assessed because {label} is not filed."
+        if chronology
+        else f"The Index-referenced {label} is absent from the filed annexures.",
+        observed=f"The complete routed annexure inventory contains no filed {label}.",
+        conclusion="The missing-document check owns the absence; there is no independent attachment-order comparison."
+        if chronology
+        else "The indexed attachment is absent from the complete filed-document inventory.",
+    )
+
+
 def apply_accuracy_policy(
     defect: Defect,
     response: DefectResponse,
@@ -3966,7 +4261,7 @@ def apply_accuracy_policy(
     config = _evaluation_config(defect)
     modes = _evaluation_modes(defect)
     profile = _decision_profile(defect)
-    wording = f"{getattr(defect, 'defect', '')} {check_requirement(defect)}"
+    requirement = check_requirement(defect).casefold()
     if profile == "high_court_award_particulars" and response.status == "defect_found":
         order = _layout_text(layout, part="Impugned Order")
         award_decision = re.search(
@@ -4029,96 +4324,35 @@ def apply_accuracy_policy(
                 gap="conflict",
                 detail="The filed record refers to other accused. Applicability cannot be excluded from the petition party table alone; the co-accused disclosure must be checked against the affidavit and case record.",
             )
-    if profile == "current_bail_application_history":
-        applications = [
-            str(page.get("text") or page.get("markdown") or "")
-            for page in (layout or {}).values()
-            if isinstance(page, dict)
-            and chunks_cover_part(
-                [{"chunk_kind": "page", "document_part": page.get("document_part")}],
-                "Application",
-            )
-        ]
-        if applications and scope_complete:
-            headings = [text[:1200] for text in applications]
-            exemption_only = all(
-                re.search(r"APPLICATION\s+FOR\s+EXEMPTION", text, re.IGNORECASE)
-                or not re.search(
-                    r"\bAPPLICATION\s+(?:FOR|UNDER)\b", text, re.IGNORECASE
-                )
-                for text in headings
-            ) and any(
-                re.search(r"APPLICATION\s+FOR\s+EXEMPTION", text, re.IGNORECASE)
-                for text in headings
-            )
-            if exemption_only:
-                return _set_accuracy_outcome(
-                    response,
-                    status="not_applicable",
-                    conclusive=True,
-                    summary="The filed applications seek exemption, not bail under the specified provisions.",
-                    observed="The complete current application scope contains exemption relief; references to earlier bail proceedings do not activate this application-history requirement.",
-                    conclusion="The current bail-application history requirement is not activated.",
-                )
-    annexure_inventory_check = bool(
-        re.search(r"\bannexures?\b", wording, re.IGNORECASE)
-        and re.search(r"\b(?:index|list\s+of\s+dates)\b", wording, re.IGNORECASE)
-    )
-    if scope_complete and annexure_inventory_check:
-        expected_text = "\n".join(
-            value
-            for value in (
-                _layout_text(layout, part="Index"),
-                _layout_text(layout, part="List of Dates & Events"),
-                _layout_text(layout, part="Synopsis"),
-            )
-            if value
+    bail_history_rule = profile == "current_bail_application_history" or all(
+        term in requirement
+        for term in (
+            "application under section",
+            "bail",
+            "must disclose",
+            "date of disposal",
         )
-        expected = {
-            f"P-{int(number)}"
-            for number in re.findall(
-                r"\bANNEXURE\s*[-:]?\s*P\s*[-/]?\s*(\d+)\b",
-                expected_text,
-                re.IGNORECASE,
-            )
-        }
-        filed: set[str] = set()
-        for page in (layout or {}).values():
-            if not isinstance(page, dict):
-                continue
-            names = parts_on_page(page.get("document_part"))
-            if any(name.casefold() == "index" for name in names):
-                continue
-            page_text = str(page.get("text") or page.get("markdown") or "")
-            for source in (*names, page_text[:500]):
-                filed.update(
-                    f"P-{int(number)}"
-                    for number in re.findall(
-                        r"\bANNEXURE\s*[-:]?\s*P\s*[-/]?\s*(\d+)\b",
-                        source,
-                        re.IGNORECASE,
-                    )
-                )
-        missing = sorted(expected - filed)
-        if missing:
-            label = ", ".join(f"Annexure {value}" for value in missing)
-            if re.search(r"\bchronological(?:ly)?\b", wording, re.IGNORECASE):
-                return _set_accuracy_outcome(
-                    response,
-                    status="not_applicable",
-                    conclusive=True,
-                    summary=f"Chronology cannot be assessed because {label} is not filed.",
-                    observed=f"The Index/List of Dates refers to {label}, but the complete annexure inventory does not contain it.",
-                    conclusion="The missing-document check must report the absence; this chronology check is not independently decidable.",
-                )
+    )
+    if bail_history_rule and scope_complete:
+        exemption_proof = exemption_only_application_proof(layout)
+        if exemption_proof:
+            response.evidence = [
+                EvidenceRef(page=n, quote=q) for n, q in exemption_proof
+            ]
             return _set_accuracy_outcome(
                 response,
-                status="defect_found",
+                status="not_applicable",
                 conclusive=True,
-                summary=f"The Index-referenced {label} is absent from the filed annexures.",
-                observed=f"The complete annexure inventory contains no filed {label}.",
-                conclusion="The Index/List of Dates does not match the annexures actually filed.",
+                summary="The filed applications seek exemption, not bail under the specified provisions.",
+                observed="Every current application's own heading identifies exemption relief; references to earlier bail proceedings do not activate this application-history requirement.",
+                conclusion="The current bail-application history requirement is not activated.",
             )
+    if scope_complete:
+        response = apply_manifest_annexure_inventory_policy(
+            defect, response, layout, manifest_complete=True
+        )
+        if response._conclusive_profile:
+            return response
     if profile == "authoritative_filing_date" and response.status == "defect_found":
         authoritative_date_proof = any(
             re.search(
@@ -4159,15 +4393,9 @@ def apply_accuracy_policy(
             return apply_conclusive_decision_profile_policy(
                 defect, response, layout, scope_complete=scope_complete
             )
-        if scope_complete and (not visual_required or visual_complete):
-            return _set_accuracy_outcome(
-                response,
-                status="defect_found",
-                conclusive=True,
-                summary="Neither a certified-copy endorsement nor a certified-copy exemption application is present.",
-                observed="The complete impugned-order and application scope contains neither permitted route.",
-                conclusion="The certified-copy requirement is not satisfied.",
-            )
+        # No regex match is not proof of absence. Preserve the evaluated
+        # response: a different endorsement/heading or unreadable seal must
+        # not manufacture a conclusive negative and bypass publication guards.
     if response.status != "defect_found":
         return response
     if bool(config.get("require_complete_scope")) and not scope_complete:
@@ -4271,15 +4499,15 @@ def apply_accuracy_policy(
         )
 
     if profile == "memo_side_representation" and scope_complete:
-        memo_text = "\n".join(
-            value
-            for value in (
-                _layout_text(layout, part="Memo of Appearance"),
-                _layout_text(layout, part="Vakalatnama"),
-            )
-            if value
-        )
-        if _MEMO_SIDE_REPRESENTATION.search(memo_text):
+        memo_proof = memo_representation_proof(layout)
+        unrelated_failures = [
+            item
+            for item in response.elements
+            if item.state in {"missing", "incomplete", "not_visible"}
+            and not re.search(r"\bside\b|represent|appearan", item.name, re.IGNORECASE)
+        ]
+        if memo_proof and not unrelated_failures:
+            response.evidence = [EvidenceRef(page=n, quote=q) for n, q in memo_proof]
             return _set_accuracy_outcome(
                 response,
                 status="compliant",
@@ -4328,17 +4556,29 @@ def apply_accuracy_policy(
         )
 
     if profile == "office_report_delay":
-        failures = " ".join(
+        failure_details = [
             f"{item.name} {item.detail}".casefold()
             for item in response.elements
             if item.state in {"missing", "incomplete"}
+        ]
+        delay_only = bool(failure_details) and all(
+            "delay" in item for item in failure_details
         )
-        delay_only = bool(failures) and all(term in failures for term in ("delay",))
+        printed_alternatives = has_printed_limitation_alternatives(quote_text)
+        if printed_alternatives and re.search(
+            r"contradict|conflict", _response_claim_text(response), re.IGNORECASE
+        ):
+            return _unsupported_finding_review(
+                response,
+                "The Office Report prints alternative within-time and delayed-filing clauses. Verify which branch was selected or completed; the printed alternatives alone do not prove conflicting answers.",
+            )
         no_delay = re.search(
             r"\b(?:within\s+(?:the\s+prescribed\s+)?(?:time|limitation)|"
             r"no\s+delay|delay\s*[:\-]?\s*(?:nil|none|zero|n\s*/?\s*a))\b",
             quote_text,
             re.IGNORECASE,
+        ) and not re.search(
+            r"\bnot\s+within\b|\bbarred\s+by\s+time\b", quote_text, re.IGNORECASE
         )
         if delay_only and no_delay:
             return _set_accuracy_outcome(
@@ -5233,6 +5473,7 @@ class ScrutinySummary(BaseModel):
     defects_found: int
     compliant: int
     needs_review: int
+    failed_checks: int = 0
     rule_verification_pending: int = 0
     # Kept in the response schema for backward compatibility. New runs never
     # publish this legacy outcome, so the count is always zero.
@@ -5251,8 +5492,8 @@ class ScrutinyReport(BaseModel):
     model: str | None = None
     index_generation: str | None = None
     vector_schema_version: str | None = None
-    prompt_version: str = "scrutiny-v3-evidence-coverage"
-    decision_policy_version: str = "scrutiny-accuracy-2026-12-24-v1"
+    prompt_version: str = "scrutiny-v7-source-proof-contracts"
+    decision_policy_version: str = "scrutiny-accuracy-2026-12-30-v5"
     document_hashes: dict[str, str] = Field(default_factory=dict)
     evaluation_policies: dict[str, dict[str, Any]] = Field(default_factory=dict)
     generated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -5261,7 +5502,12 @@ class ScrutinyReport(BaseModel):
     summary: ScrutinySummary
     usage: UsageSummary | None = None
     planned_checks: int | None = None
+    planned_check_ids: list[str] = Field(default_factory=list)
+    selection_audit: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    catalogue_snapshot_sha256: str | None = None
+    source_text_recovery: dict[str, dict[str, Any]] = Field(default_factory=dict)
     stopped_early: bool = False
+    execution_status: Literal["complete", "incomplete"] | None = None
     # Normalized check ids this request left out of the defect select.
     # Present so a later debug can see the exclusion. Callers read findings.
     completed_checks: list[str] = Field(default_factory=list)
@@ -5591,13 +5837,15 @@ def summarize_usage(
 
 
 def summarize(findings: list[DefectFinding]) -> ScrutinySummary:
-    counts = Counter(f.status for f in findings)
-    confidences = [f.confidence for f in findings] or [0.0]
+    evaluated = [f for f in findings if not f.error]
+    counts = Counter(f.status for f in evaluated)
+    confidences = [f.confidence for f in evaluated] or [0.0]
     return ScrutinySummary(
         total_defects=len(findings),
         defects_found=counts.get("defect_found", 0),
         compliant=counts.get("compliant", 0),
         needs_review=counts.get("needs_review", 0),
+        failed_checks=len(findings) - len(evaluated),
         rule_verification_pending=counts.get("rule_verification_pending", 0),
         not_determined=counts.get("not_determined", 0),
         not_applicable=counts.get("not_applicable", 0),

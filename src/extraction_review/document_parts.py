@@ -327,7 +327,7 @@ def reconcile_document_ownership(
             "List of Dates & Events": r"(?im)^\s*(?:SYNOPSIS\s+AND\s+)?LIST\s+OF\s+DATES(?:\s*(?:&|AND)\s*EVENTS)?\s*$",
             "Vakalatnama": r"(?im)^\s*VAKALAT\s*NAMA\s*$",
             "Memo of Appearance": r"(?im)^\s*MEMO\s+OF\s+APPEARANCE\s*$",
-            "Application": r"(?im)^\s*APPLICATION\s+(?:FOR|SEEKING)\s+EXEMPTION\b",
+            "Application": r"(?im)^\s*(?:AN?\s+)?APPLICATION\s+(?:FOR|SEEKING)\s+EXEMPTION\b",
         }
         additions = [
             name for name, pattern in patterns.items() if re.search(pattern, text)
@@ -342,6 +342,160 @@ def reconcile_document_ownership(
                 "document_part": list(dict.fromkeys([*names, *additions])),
             }
     return result
+
+
+def scope_current_filing_defect(
+    defect: Defect,
+    filing_type: str | None,
+    layout: Mapping[int, Mapping[str, Any]] | None,
+) -> Defect:
+    """Resolve source context required by a check against the actual packet.
+
+    A main-petition-only obligation is not transferred to an application. Only
+    the explicit joint rule is scoped. An Index-to-source pagination check
+    receives the actual filed papers, not just the Index. Catalogue unchanged.
+    """
+    if not layout:
+        return defect
+    labels = [
+        name for p in layout.values() for name in parts_on_page(p.get("document_part"))
+    ]
+    requirement = check_requirement(defect).casefold()
+    if "office report" in requirement and "limitation" in requirement:
+        # The configured fresh/refiling branch can depend on the current
+        # cover, filing memo or registry annotations outside the report.
+        # Include those actual filed papers without presuming either branch.
+        defect = defect.model_copy(
+            update={
+                "context_parts": list(
+                    dict.fromkeys(
+                        [
+                            *defect.context_parts,
+                            *(
+                                name
+                                for name in labels
+                                if name in {"Cover Page", "Filing Memo", "Index"}
+                            ),
+                        ]
+                    )
+                )
+            }
+        )
+    if "annexure" in requirement and re.search(
+        r"\bmarked\b|\bfiling mark", requirement
+    ):
+        # Mark presence and the filing party's permitted series are distinct.
+        # Current execution blocks establish who is filing an application;
+        # party roles inside an annexed proceeding do not.
+        defect = defect.model_copy(
+            update={
+                "context_parts": list(
+                    dict.fromkeys(
+                        [
+                            *defect.context_parts,
+                            *(
+                                name
+                                for name in labels
+                                if name == "Main Petition"
+                                or re.fullmatch(r"Application(?:\s+\d+)?", name)
+                            ),
+                        ]
+                    )
+                )
+            }
+        )
+    if "annexure" in requirement and re.search(r"\btrue\s+cop(?:y|ies)\b", requirement):
+        proof_parts = [
+            name for name in ("Affidavit", "AOR's Certificate") if name in labels
+        ]
+        defect = defect.model_copy(
+            update={
+                "context_parts": list(
+                    dict.fromkeys([*defect.context_parts, *proof_parts])
+                )
+            }
+        )
+    if (
+        defect.inspect_parts == ["Index"]
+        and "index" in requirement
+        and re.search(
+            r"running\s+pagination|pagination.{0,80}(?:actual|correspond)|page\s+ranges?",
+            requirement,
+        )
+    ):
+        defect = defect.model_copy(
+            update={
+                "context_parts": list(
+                    dict.fromkeys(
+                        [
+                            *defect.context_parts,
+                            *(name for name in labels if name != "Index"),
+                        ]
+                    )
+                )
+            }
+        )
+    if normalize_filing_type(filing_type) != "miscellaneous_application":
+        return defect
+    if "Main Petition" in labels or not any(
+        re.fullmatch(r"Application(?:\s+\d+)?", name) for name in labels
+    ):
+        return defect
+    if not re.search(
+        r"\bmain\s+petition\s+and\s+(?:each|every)\s+application\b",
+        check_requirement(defect),
+        re.IGNORECASE,
+    ):
+        return defect
+    return defect.model_copy(
+        update={
+            key: [name for name in getattr(defect, key) if name != "Main Petition"]
+            for key in ("inspect_parts", "context_parts", "dependency_parts")
+        }
+    )
+
+
+def assert_document_boundaries(layout: Mapping[int, Mapping[str, Any]]) -> None:
+    """Reject a merged petition/affidavit before absence-based scrutiny runs.
+
+    This checks integrity; it does not infer a re-split or change citations.
+    Annexed documents and genuine single affidavits are excluded.
+    """
+    slots: dict[str, list[tuple[int, str]]] = {}
+    for number, page in layout.items():
+        if parts_on_page(page.get("document_part")) != ["Affidavit"]:
+            continue
+        slot = str(page.get("slot_id") or "")
+        if not slot:
+            continue
+        raw = str(page.get("text") or page.get("markdown") or "")
+        text = re.sub(r"<[^>]+>|[#*_]", "", raw)
+        slots.setdefault(slot, []).append((number, text))
+    for pages in slots.values():
+        ordered = sorted(pages)
+        affidavit_starts = [
+            n
+            for n, text in ordered
+            if re.search(r"(?im)^\s*A\s*F\s*F\s*I\s*D\s*A\s*V\s*I\s*T\s*$", text)
+        ]
+        if not affidavit_starts:
+            continue
+        before = [(n, text) for n, text in ordered if n < min(affidavit_starts)]
+        body = "\n".join(text for _, text in before)
+        if (
+            re.search(
+                r"\bIN\s+THE\s+SUPREME\s+COURT\s+OF\s+INDIA\b", body, re.IGNORECASE
+            )
+            and re.search(r"(?im)^\s*(?:[IVX\d]+[.)]?\s*)?GROUNDS\s*:?[ \t]*$", body)
+            and re.search(
+                r"(?im)^\s*(?:[IVX\d]+[.)]?\s*)?(?:MAIN\s+)?PRAYER\s*:?[ \t]*$", body
+            )
+        ):
+            raise ValueError(
+                "Split boundary conflict: the Affidavit includes petition grounds "
+                f"and prayer before the affidavit starts (assembled pages {before[0][0]}–{before[-1][0]}). "
+                "Correct the document boundaries in Split Review and reindex before scrutiny."
+            )
 
 
 def _contiguous_groups(pages: list[int]) -> list[tuple[int, int]]:
@@ -884,7 +1038,11 @@ def _looks_like_bank_transfer_form(text: str) -> bool:
     """Return true when a bare P08-like token is a bank field, not a stamp."""
     window = (text or "")[:5000]
     return (
-        sum(bool(re.search(cue, window, re.IGNORECASE)) for cue in _BANK_TRANSFER_FORM_CUES) >= 2
+        sum(
+            bool(re.search(cue, window, re.IGNORECASE))
+            for cue in _BANK_TRANSFER_FORM_CUES
+        )
+        >= 2
     )
 
 

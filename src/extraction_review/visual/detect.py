@@ -481,10 +481,11 @@ def parse_vision_quality(
     annexure_mark = None
     if isinstance(raw.get("annexure_mark"), dict):
         try:
-            annexure_mark = AnnexureMarkAssessment.model_validate(raw["annexure_mark"])
-            annexure_mark.bbox = (
-                safe_normalized_bbox(annexure_mark.bbox) if annexure_mark.bbox else None
+            value = dict(raw["annexure_mark"])
+            value["bbox"] = safe_normalized_bbox(
+                value.get("bbox") or value.get("bbox_normalized")
             )
+            annexure_mark = AnnexureMarkAssessment.model_validate(value)
             if annexure_mark.state == "present" and (
                 not annexure_mark.visible_text.strip() or not annexure_mark.bbox
             ):
@@ -494,9 +495,11 @@ def parse_vision_quality(
     raw_pagination = raw.get("pagination")
     if isinstance(raw_pagination, dict):
         try:
-            pagination = PaginationAssessment.model_validate(raw_pagination)
-            if pagination.bbox is not None:
-                pagination.bbox = safe_normalized_bbox(pagination.bbox)
+            value = dict(raw_pagination)
+            value["bbox"] = safe_normalized_bbox(
+                value.get("bbox") or value.get("bbox_normalized")
+            )
+            pagination = PaginationAssessment.model_validate(value)
             # A "present" result without a literal number and an image
             # location is not affirmative evidence of filing pagination.
             if pagination.state == "present" and (
@@ -516,8 +519,11 @@ def parse_vision_quality(
         if not isinstance(value, dict):
             continue
         try:
+            value = dict(value)
+            value["bbox"] = safe_normalized_bbox(
+                value.get("bbox") or value.get("bbox_normalized")
+            )
             field = BlankFieldAssessment.model_validate(value)
-            field.bbox = safe_normalized_bbox(field.bbox) if field.bbox else None
             blanks.append(field)
         except (ValidationError, TypeError, ValueError):
             continue
@@ -545,10 +551,33 @@ def parse_vision_quality(
         ),
         blank_fields=blanks,
         typography=typography,
+        recovered_text=_parse_recovered_text(raw, target),
         confidence=max(0.0, min(1.0, confidence)),
         slot_id=target.slot_id,
         local_page=target.local_page,
     )
+
+
+def _parse_recovered_text(raw: dict[str, Any], target: VisualPageTarget) -> list:
+    from .schema import RecoveredTextSpan
+
+    if "source_text" not in target.inspection_features:
+        return []
+    result = []
+    values = raw.get("recovered_text")
+    if not isinstance(values, list):
+        return []
+    for item in values[:32]:
+        if not isinstance(item, dict):
+            continue
+        bbox = safe_normalized_bbox(item.get("bbox"))
+        if bbox is None:
+            continue
+        try:
+            result.append(RecoveredTextSpan.model_validate({**item, "bbox": bbox}))
+        except (ValidationError, TypeError, ValueError):
+            continue
+    return result
 
 
 def _document_type_for_page(target: VisualPageTarget) -> str:
@@ -640,6 +669,43 @@ async def _download_pdf(url: str, http: httpx.AsyncClient) -> bytes:
     return data
 
 
+def require_requested_quality(
+    parsed: Any,
+    *,
+    target: VisualPageTarget,
+    quality: VisualQualityAssessment | None,
+    usage: LlmUsage | None = None,
+) -> None:
+    """An inspected image is not proof that its requested fields were read.
+
+    Missing assessments are retryable output-contract failures. Explicit
+    uncertainty is retained as uncertainty, rather than inventing a value.
+    """
+    raw = parsed.get("page_quality", {}) if isinstance(parsed, dict) else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    missing = []
+    for feature in target.inspection_features:
+        if feature in {"pagination", "annexure_mark", "typography"}:
+            if quality is None or getattr(quality, feature, None) is None:
+                missing.append(feature)
+        elif feature == "affidavit_blanks":
+            if not isinstance(
+                raw.get("blank_fields_inspected"), bool
+            ) or not isinstance(raw.get("blank_fields"), list):
+                missing.append(feature)
+        elif feature == "source_text" and not isinstance(
+            raw.get("recovered_text"), list
+        ):
+            missing.append(feature)
+    if missing:
+        raise LLMError(
+            f"Vision omitted requested assessment(s) {', '.join(missing)} "
+            f"on physical page {target.page}",
+            usage=usage,
+        )
+
+
 async def analyze_page_image(
     *,
     page_image: bytes,
@@ -696,7 +762,9 @@ async def analyze_page_image(
             slot_id=target.slot_id,
             local_page=target.local_page,
         )
-        return marks, parse_vision_quality(parsed, target=target), usage
+        quality = parse_vision_quality(parsed, target=target)
+        require_requested_quality(parsed, target=target, quality=quality, usage=usage)
+        return marks, quality, usage
 
     content_parts: list[dict[str, Any]] = [
         {"type": "text", "text": prompt},
@@ -815,7 +883,9 @@ async def analyze_page_image(
         slot_id=target.slot_id,
         local_page=target.local_page,
     )
-    return marks, parse_vision_quality(parsed, target=target), usage
+    quality = parse_vision_quality(parsed, target=target)
+    require_requested_quality(parsed, target=target, quality=quality, usage=usage)
+    return marks, quality, usage
 
 
 async def analyze_page_images(
@@ -948,10 +1018,9 @@ async def analyze_page_images(
             slot_id=target.slot_id,
             local_page=target.local_page,
         )
-        results[target.page] = (
-            marks,
-            parse_vision_quality(item, target=target),
-        )
+        quality = parse_vision_quality(item, target=target)
+        require_requested_quality(item, target=target, quality=quality, usage=usage)
+        results[target.page] = marks, quality
     logger.info(
         "Vision pages=%s model=%s tokens=%s cost=%s",
         sorted(results),

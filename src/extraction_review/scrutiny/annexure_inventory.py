@@ -5,7 +5,66 @@ import re
 from ..document_parts import parts_on_page, required_parts_for_defect
 from .page_evidence import _page_number_box, _refs
 from .rules import check_requirement
-from .schema import ElementFinding
+from .schema import ElementFinding, EvidenceRef, _set_accuracy_outcome
+from .source_inventories import current_advocate_proof
+
+
+def _standalone_respondent_series(layout, requirement):
+    """Resolve only one current application with an explicit numbered filer."""
+    if not re.search(r"R[-–]I\s*/", requirement, re.IGNORECASE):
+        return None
+    if any(
+        "Main Petition" in parts_on_page(p.get("document_part"))
+        for p in layout.values()
+    ):
+        return None
+    apps = {
+        n: p
+        for n, p in layout.items()
+        if any(
+            re.fullmatch(r"Application(?:\s+\d+)?", label)
+            for label in parts_on_page(p.get("document_part"))
+        )
+    }
+    slots = {p.get("slot_id") or str(p.get("document_part")) for p in apps.values()}
+    if len(slots) != 1:
+        return None
+    proofs = []
+    for number, page in apps.items():
+        proof = current_advocate_proof({number: page})
+        if not proof or "FILED" not in proof[1].upper():
+            continue
+        if re.search(r"\b(?:petitioner|appellant)\b", proof[1], re.IGNORECASE):
+            return None
+        match = re.search(
+            r"\brespond(?:ent|net)\s+(?:no\.?\s*)?(\d+)\b", proof[1], re.IGNORECASE
+        )
+        if match:
+            proofs.append((int(match[1]), *proof))
+    if not proofs or len({item[0] for item in proofs}) != 1:
+        return None
+    number, page, quote = proofs[0]
+    if not 1 <= number <= 3999:
+        return None
+    roman, remaining = "", number
+    for value, letters in (
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ):
+        count, remaining = divmod(remaining, value)
+        roman += letters * count
+    return f"R-{roman}/", number, page, quote
 
 
 def apply_annexure_mark_policy(defect, response, layout, chunks, visual_index):
@@ -57,7 +116,9 @@ def apply_annexure_mark_policy(defect, response, layout, chunks, visual_index):
             absent.append(number)
         elif mark.get("state") == "present" and _page_number_box(mark.get("bbox")):
             value = re.sub(r"[\s–—]", "", str(mark.get("visible_text") or "").upper())
-            matched = re.fullmatch(r"(?:ANNEXURE)?([PA][-]?\d+|R[-]?[IVX]+/\d+)", value)
+            matched = re.fullmatch(
+                r"(?:ANNEXURE[-:]?)?([PA][-]?\d+|R[-]?[IVX]+/\d+)", value
+            )
             if matched:
                 found[number] = matched[1]
             else:
@@ -93,6 +154,42 @@ def apply_annexure_mark_policy(defect, response, layout, chunks, visual_index):
         response.conclusion = ""
         return response
     else:
+        owner = _standalone_respondent_series(layout, requirement)
+        if owner:
+            prefix, respondent, owner_page, owner_quote = owner
+            failed = [
+                n
+                for n, value in found.items()
+                if not value.replace("-", "").startswith(prefix.replace("-", ""))
+            ]
+            if failed:
+                response.evidence = [
+                    *_refs(failed, layout, chunks),
+                    EvidenceRef(page=owner_page, quote=owner_quote),
+                ]
+                return _set_accuracy_outcome(
+                    response,
+                    status="defect_found",
+                    conclusive=True,
+                    summary=f"The respondent's Annexure mark does not use the required {prefix} filing series.",
+                    observed=f"The current application is filed for Respondent No. {respondent}; the inspected marks are "
+                    + ", ".join(found[n] for n in failed)
+                    + ".",
+                    conclusion="The mark is present, but its series does not satisfy the stored rule for this numbered respondent.",
+                )
+        # Observing a mark resolves its presence, not whether its series is
+        # appropriate for the actual filing party. Do not erase a separately
+        # grounded party/series failure merely because some mark is visible.
+        if response.status in {"defect_found", "needs_review"} and any(
+            element.state in {"missing", "incomplete", "not_visible"}
+            and re.search(
+                r"\bseries\b|respondent\s+(?:no\.?\s*)?\d|R[-–]?[IVX]+/",
+                f"{element.name} {element.detail}",
+                re.IGNORECASE,
+            )
+            for element in response.elements
+        ):
+            return response
         # Repeated marks and representation-series conflicts need semantic
         # comparison with the Index/party role; do not silently certify them.
         duplicate_marks = len(set(found.values())) != len(found)

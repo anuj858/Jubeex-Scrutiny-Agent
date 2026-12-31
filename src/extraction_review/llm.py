@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -73,6 +74,19 @@ class LLMError(RuntimeError):
 
 class LLMFatalError(LLMError):
     """Auth / billing / permission failures that must not be retried."""
+
+
+def is_fatal_llm_error(error: BaseException | str | None) -> bool:
+    """Recognize account-wide failures even after finding/batch serialization."""
+    if isinstance(error, LLMFatalError):
+        return True
+    return bool(
+        re.match(
+            r"^(?:OpenRouter\s+(?:401|402|403)\b|(?:Vertex|Gemini(?:\s+Developer\s+API)?)\s+auth/billing:)",
+            str(error or ""),
+            re.IGNORECASE,
+        )
+    )
 
 
 class OpenRouterBatchError(LLMError):
@@ -1675,7 +1689,9 @@ async def call_structured_batch[T: BaseModel](
                 else OpenRouterBatchError
             )
             if error_type is LLMFatalError:
-                raise LLMFatalError(message)
+                raise LLMFatalError(
+                    f"OpenRouter {submitted.status_code} (auth/billing — not retried): {message}"
+                )
             explicit_rejection = submitted.status_code in {
                 400,
                 404,
