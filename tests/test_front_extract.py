@@ -2186,6 +2186,52 @@ def test_court_column_table_uses_this_court_role() -> None:
     assert [party["name"] for party in done["respondents"]] == ["State of Kerala"]
 
 
+def test_shared_address_row_is_not_a_party_name() -> None:
+    """A residence line under numbered petitioners is an address, not a party."""
+    done = finalize_front_extract(
+        {
+            "petitioners": [
+                {
+                    "name": "Both resident of Village Rampur, District Pune, Maharashtra"
+                }
+            ],
+            "respondents": [{"name": "State of Maharashtra"}],
+            "impugned_orders": [{"case_number": "SBCRA No. 219/1988"}],
+        },
+        page_markdown={
+            8: """
+            IN THE SUPREME COURT OF INDIA
+            SPECIAL LEAVE PETITION (CRL) NO. OF 2018
+            (From the Final Judgment dated 06.09.2018 passed by the
+            High Court in S.B. Criminal Appeal No. 219 of 1988)
+            IN THE MATTER OF:
+            Ramesh Patil and anr. ... Petitioners
+            Versus
+            State of Maharashtra ... Respondent
+            | | Before Trial Court | Before High Court | In this Hon'ble Court |
+            | --- | --- | --- | --- |
+            | 1. | Ramesh Patil son of Suresh Patil | Accused No. 1 | Appellant No. 1 | Petitioner No. 1 |
+            | 2. | Suresh Patil son of Anil Patil | Accused No. 2 | Appellant No. 2 | Petitioner No. 2 |
+            | | Both resident of Village Rampur, District Pune, Maharashtra | | | |
+            | | Versus | | | |
+            | 1. State of Maharashtra | Prosecution | Respondent | Contesting |
+            | | Through Secretary | | Respondent |
+            """,
+            9: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "From the judgment in S.B. Criminal Appeal No. 219 of 1988\n"
+            ),
+        },
+    )
+    assert [party["name"] for party in done["petitioners"]] == [
+        "Ramesh Patil",
+        "Suresh Patil",
+    ]
+    assert done["respondents"][0]["name"] == "State of Maharashtra"
+    assert "resident of" not in (done["cause_title"].get("formatted_title") or "").casefold()
+    assert done["impugned_orders"][0]["case_number"] == "S.B. Criminal Appeal No. 219 of 1988"
+
+
 def test_criminal_jurisdiction_fills_bare_slp_type() -> None:
     done = finalize_front_extract(
         {"petition_type": "SPECIAL LEAVE PETITION"},

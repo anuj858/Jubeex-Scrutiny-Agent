@@ -150,7 +150,8 @@ def clairic_question_groups() -> dict[str, dict[str, dict[str, Any]]]:
                     "here, even when the same person was not a party below. "
                     "Do not take names from the High Court judgment, a case "
                     "citation, or the High Court memo of parties. Copy the "
-                    "party name only. Skip And Anr. and And Ors."
+                    "party name only. Do not copy a shared residence or "
+                    "address line printed under the names. Skip And Anr. and And Ors."
                 ),
             },
             "respondents": {

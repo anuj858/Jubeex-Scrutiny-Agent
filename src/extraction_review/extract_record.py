@@ -191,7 +191,8 @@ _PARTY_SCHEDULE_END = re.compile(
     r")"
 )
 _PARTY_NAME_TAIL = re.compile(
-    r"\s+(?:s\s*/\s*o|d\s*/\s*o|w\s*/\s*o|r\s*/\s*o|c\s*/\s*o|"
+    r"\s+(?:s\s*/\s*o|d\s*/\s*o|w\s*/\s*o|son\s+of|daughter\s+of|wife\s+of|"
+    r"r\s*/\s*o|c\s*/\s*o|"
     r"aged?\b|age\b|resident\b|residing\b|address\b|through\b|"
     r"petitioner\s+no\b|respondent\s+no\b).*$",
     re.IGNORECASE,
@@ -2686,6 +2687,12 @@ def _looks_like_party_name(name: str | None) -> bool:
         re.IGNORECASE,
     ):
         return False
+    if re.match(
+        r"^(?:both\s+)?(?:residents?\s+of|r/o|residing\s+at)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
     if re.fullmatch(r"(?:and\s+)?(?:anrs?|ors)\.?", text, re.IGNORECASE):
         return False
     if re.search(r"\bwrit(?:\s*-\s*[a-z])?\b", text, re.IGNORECASE) and re.search(r"\d", text):
@@ -3672,6 +3679,24 @@ def _table_detail_cell(cells: Sequence[str]) -> str:
     return detail
 
 
+def _this_court_role_cell(cells: Sequence[str]) -> str:
+    """The this-Court role, even when a later cell only says Contesting."""
+    for cell in reversed(cells):
+        if re.search(r"\b(?:petitioner|respondent)\b|responde\s*nt", cell, re.IGNORECASE):
+            return cell
+    return cells[-1] if cells else ""
+
+
+def _looks_like_shared_address(text: str) -> bool:
+    return bool(
+        re.match(
+            r"^(?:both\s+)?(?:residents?\s+of|r/o|residing\s+at)\b",
+            text or "",
+            re.IGNORECASE,
+        )
+    )
+
+
 def _role_bucket(role: str) -> str | None:
     lowered = role.casefold()
     if "petitioner" in lowered or "appellant" in lowered:
@@ -3879,7 +3904,7 @@ def _parse_markdown_court_table(
     respondents: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     for cells in rows[header + 1 :]:
-        role_cell = cells[-1]
+        role_cell = _this_court_role_cell(cells)
         bucket_name = (
             _role_bucket(role_cell)
             if re.search(
@@ -3890,24 +3915,30 @@ def _parse_markdown_court_table(
             else None
         )
         if bucket_name is None:
-            extra = _table_detail_cell(cells)
+            extra = _table_detail_cell(cells) or (cells[0].strip() if cells else "")
+            if extra and re.fullmatch(r"versus|vs\.?", extra, re.IGNORECASE):
+                continue
+            if extra and _looks_like_shared_address(extra):
+                targets = petitioners or ([current] if current else [])
+                for party in targets:
+                    if party is not None and not party.get("address"):
+                        party["address"] = extra
+                continue
             if current is not None and extra:
                 address = str(current.get("address") or "")
                 current["address"] = f"{address} {extra}".strip()
             continue
-        body_cells = list(cells[:-1])
-        if body_cells and re.fullmatch(r"\d+\.?", body_cells[0].strip()):
-            body_cells = body_cells[1:]
-        if (
-            body_cells
-            and _role_bucket(body_cells[-1])
-            and re.search(r"\b(?:no\.?|petitioner|respondent)\b", body_cells[-1], re.IGNORECASE)
-        ):
-            body_cells = body_cells[:-1]
-        body = _normalize_party_punct(" ".join(body_cells).strip())
+        body = _table_detail_cell(cells)
+        body = _normalize_party_punct(body)
         body = re.sub(r"^(?:versus|vs\.?|and)\s+", "", body, flags=re.IGNORECASE).strip()
+        body = re.sub(r"^\d+\.\s*", "", body).strip()
         body = _mark_table_address(body)
         if re.fullmatch(r"versus|vs\.?", body, re.IGNORECASE) or not body:
+            continue
+        if re.match(r"^through\b", body, re.IGNORECASE) and current is not None:
+            current["acting_through"] = re.sub(
+                r"^through\s+", "", body, flags=re.IGNORECASE
+            ).strip(" ,")
             continue
         bucket = petitioners if bucket_name == "petitioner" else respondents
         record = _schedule_party_record([body], serial=len(bucket) + 1, pages=pages)
@@ -4460,7 +4491,7 @@ def _strip_party_age_tails(payload: dict[str, Any]) -> None:
                 continue
             name = str(party.get("name") or "")
             cleaned = re.split(
-                r"\s+(?:aged?|s/o|w/o|d/o|r/o|having\s+(?:his|her|its)\s+address)\b",
+                r"\s+(?:aged?|s/o|w/o|d/o|son of|daughter of|wife of|r/o|having\s+(?:his|her|its)\s+address)\b",
                 name,
                 maxsplit=1,
                 flags=re.IGNORECASE,
@@ -4495,6 +4526,24 @@ def _strip_party_age_tails(payload: dict[str, Any]) -> None:
                     cleaned = head.strip(" ,.;")
             if cleaned:
                 party["name"] = cleaned
+    cause = payload.get("cause_title")
+    if not isinstance(cause, dict):
+        return
+    petitioners = [party for party in payload.get("petitioners") or [] if isinstance(party, dict)]
+    respondents = [party for party in payload.get("respondents") or [] if isinstance(party, dict)]
+    if petitioners:
+        cause["main_petitioner"] = _party_name(petitioners[0])
+    if respondents:
+        cause["main_respondent"] = _party_name(respondents[0])
+    formatted = build_formatted_title(
+        cause.get("main_petitioner"),
+        len(petitioners),
+        cause.get("main_respondent"),
+        len(respondents),
+    )
+    if formatted:
+        cause["formatted_title"] = formatted
+        cause["title"] = formatted
 
 
 def _fill_caption_parties(
@@ -4524,7 +4573,12 @@ def _fill_caption_parties(
         name = re.sub(r",?\s*through\b.*$", "", name, flags=re.IGNORECASE).strip(" ,.")
         if name:
             payload["respondents"] = [{"name": name}]
-    if not payload.get("petitioners") and match.groupdict().get("pet"):
+    petitioners = [
+        party
+        for party in payload.get("petitioners") or []
+        if isinstance(party, dict) and _looks_like_party_name(_party_name(party))
+    ]
+    if not petitioners and match.groupdict().get("pet"):
         name = _clean_printed_span(match.group("pet"))
         name = re.sub(r"^.*in the matter of:\s*", "", name, flags=re.IGNORECASE)
         if name:
@@ -4604,13 +4658,11 @@ def _fuller_printed_case(current: str, text: str) -> str | None:
     digits = _case_digits(current)
     if len(digits) < 4 or not text:
         return None
-    if re.search(r"[A-Za-z]{3,}", current):
-        return None
     best = current
     for match in re.finditer(
         r"((?:S\.?\s*B\.?\s+)?(?:Criminal\s+)?(?:Miscellaneous\s+|Misc\.?\s+)?"
-        r"(?:Bail\s+Application|Writ\s+Petition|Criminal\s+Case)|"
-        r"(?:MCRC|CWP|SLP|W\.?P\.?))"
+        r"(?:Bail\s+Application|Writ\s+Petition|Criminal\s+Appeal|Criminal\s+Case)|"
+        r"(?:MCRC|CWP|SLP|W\.?P\.?|SBCRA))"
         r"\s*(?:no\.?|nos\.?)?\s*\d{2,5}\s*(?:of|/|-)\s*\d{4}(?:-[A-Z])?",
         text,
         re.IGNORECASE,
