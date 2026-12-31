@@ -1990,3 +1990,211 @@ def test_a_court_column_table_keeps_every_row_across_pages() -> None:
         "State of Haryana",
         "Director General, Town and Country Planning, Chandigarh",
     ]
+
+
+def test_judgment_citation_is_not_a_party_caption() -> None:
+    """A challenged order citing X vs Y is not the Supreme Court cause title."""
+    done = finalize_front_extract(
+        {
+            "petitioners": [
+                {"name": "The petition stands allowed"},
+                {"name": "Kajal Singh"},
+            ],
+            "respondents": [{"name": "State of Haryana"}],
+            "cause_title": {
+                "main_petitioner": "The petition stands allowed",
+                "main_respondent": "State of Haryana",
+            },
+        },
+        page_markdown={
+            12: (
+                "IN THE HIGH COURT OF PUNJAB AND HARYANA\n"
+                "Hon'ble Supreme Court of India in the case of Ram Narayan Popli vs.\n"
+                "Central Bureau of Investigation.\n"
+                "The petition stands allowed.\n"
+            ),
+            18: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "WRIT PETITION (CIVIL) NO. OF 2024\n"
+                "IN THE MATTER OF:\n"
+                "Kajal Singh .....PETITIONER\n"
+                "VERSUS\n"
+                "State of Haryana .....RESPONDENT\n"
+            ),
+        },
+    )
+    assert [party["name"] for party in done["petitioners"]] == ["Kajal Singh"]
+    assert [party["name"] for party in done["respondents"]] == ["State of Haryana"]
+    assert "stands allowed" not in (done["cause_title"].get("formatted_title") or "")
+
+
+def test_branch_phone_does_not_replace_vakalatnama_mobile() -> None:
+    done = finalize_front_extract(
+        {
+            "advocates_on_record": [
+                {
+                    "name": "IVAN",
+                    "registration_number": "3232",
+                    "mobile": "9771458783",
+                    "office_address": "T-19 (LGF) Green Park Extn., New Delhi 110016",
+                }
+            ]
+        },
+        page_markdown={
+            8: (
+                "PROFORMA FOR FIRST LISTING\n"
+                "Mobile Phone Number: 9818155965\n"
+            ),
+            46: "Branch Phone : 9771458783\nIFSC: SBIN0005989\n",
+            128: (
+                "MEMO OF APPEARANCE\n"
+                "AOR Code: 3232\n"
+                "T-19 (LGF) Green Park Extn.\n"
+                "New Delhi 110016\n"
+                "+91 9818155965\n"
+            ),
+        },
+    )
+    assert done["advocates_on_record"][0]["mobile"] == "+91 9818155965"
+
+
+def test_challenged_order_date_wins_over_a_later_petition_date() -> None:
+    done = finalize_front_extract(
+        {
+            "impugned_orders": [
+                {
+                    "case_number": "Cr.MP No. 2683/2026",
+                    "order_date": "01.09.2026",
+                    "Forum": "High Court of Jharkhand at Ranchi",
+                }
+            ]
+        },
+        page_markdown={
+            7: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "SPECIAL LEAVE PETITION (Crl.) NO. OF 2026\n"
+                "(Arising out of the final impugned order and Judgment dated 01.09.2026 as "
+                "passed by the Hon'ble High Court of Jharkhand at Ranchi in Cr.MP No. "
+                "2683/2026)\n"
+                "OFFICE REPORT ON LIMITATION\n"
+            ),
+            25: (
+                "IN THE HIGH COURT OF JHARKHAND AT RANCHI\n"
+                "Cr. M.P. No.2683 of 2026\n"
+                "In the result, this Cr.M.P. stands allowed.\n"
+                "Dated the 01st of January,\n"
+                "2026\n"
+            ),
+            26: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "(Arising out of the Final Impugned Order and Judgment dated 01.01.2026 "
+                "as passed by the Hon'ble High Court of Jharkhand at Ranchi in Cr.MP "
+                "No. 2683/2026)\n"
+                "IN THE MATTER OF:\n"
+            ),
+        },
+    )
+    assert done["impugned_orders"][0]["order_date"] == "01.01.2026"
+
+
+def test_listing_order_date_wins_over_a_stamp_or_cited_earlier_date() -> None:
+    done = finalize_front_extract(
+        {
+            "impugned_orders": [
+                {
+                    "case_number": "Bail Application no. 3793/2026",
+                    "order_date": "1.5.26",
+                }
+            ]
+        },
+        page_markdown={
+            3: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "(Arising out of the Impugned Judgment dated 07.05.2026 "
+                "passed by the High Court in Bail Application no. 3793/2026)\n"
+            ),
+            10: (
+                "PROFORMA FOR FIRST LISTING\n"
+                "IMPUGNED FINAL Order/decree: Dated 07.05.2026\n"
+                "Names of Judges: Hon'ble Mrs. Justice Sangeeta Sharma\n"
+            ),
+            29: (
+                "IN THE HIGH COURT OF JUDICATURE FOR RAJASTHAN\n"
+                "Bail Application no. 3793/2026\n"
+                "Certified Copy of Order Dated 1/5/26\n"
+            ),
+        },
+    )
+    assert done["impugned_orders"][0]["order_date"] == "07.05.2026"
+
+    cited = finalize_front_extract(
+        {
+            "impugned_orders": [
+                {
+                    "case_number": "Writ Petition No. 1230 of 2024",
+                    "order_date": "02.05.2024",
+                }
+            ]
+        },
+        page_markdown={
+            1: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "(Arising out of the Judgment dated 15.10.2024 passed by the "
+                "High Court in Writ Petition No. 1230 of 2024)\n"
+            ),
+            10: (
+                "PROFORMA FOR FIRST LISTING\n"
+                "Impugned Order dated: 15.10.2024\n"
+            ),
+            42: (
+                "IN THE HIGH COURT OF BOMBAY\n"
+                "WRIT PETITION NO. 1230 OF 2024\n"
+                "The earlier appeal judgment dated 02.05.2024 is noticed.\n"
+                "15th October 2024\n"
+            ),
+        },
+    )
+    assert cited["impugned_orders"][0]["order_date"] == "15.10.2024"
+
+
+def test_court_column_table_uses_this_court_role() -> None:
+    """A standard High Court / this Court cover table follows the this-Court role."""
+    done = finalize_front_extract(
+        {
+            "petitioners": [{"name": "Asha Rao"}],
+            "respondents": [
+                {"name": "Meera Shah"},
+                {"name": "State of Kerala"},
+            ],
+        },
+        page_markdown={
+            4: """
+            IN THE SUPREME COURT OF INDIA
+            IN THE MATTER OF:
+            | | In the High Court | In this Court |
+            | --- | --- | --- |
+            | 1. Asha Rao | | |
+            | D/o Ravi Rao | Not a Party | Petitioner |
+            | VERSUS | | |
+            | 2. Meera Shah | | |
+            | D/o Anil Shah | Not a Party | Petitioner |
+            | 1. State of Kerala | Respondent No. 1 | Respondent No. 1 |
+            """
+        },
+    )
+    assert [party["name"] for party in done["petitioners"]] == ["Asha Rao", "Meera Shah"]
+    assert [party["name"] for party in done["respondents"]] == ["State of Kerala"]
+
+
+def test_criminal_jurisdiction_fills_bare_slp_type() -> None:
+    done = finalize_front_extract(
+        {"petition_type": "SPECIAL LEAVE PETITION"},
+        page_markdown={
+            7: (
+                "IN THE SUPREME COURT OF INDIA\n"
+                "CRIMINAL APPELLATE JURISDICTION\n"
+                "SPECIAL LEAVE PETITION (Crl.) NO. OF 2026\n"
+            )
+        },
+    )
+    assert done["petition_type"] == "SPECIAL LEAVE PETITION (CRIMINAL)"

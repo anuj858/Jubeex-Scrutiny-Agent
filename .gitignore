@@ -34,6 +34,8 @@ google-wif-credentials.json
 
 # Local investigation and generated scratch files
 /tmp/
+/tmp_*/
+/tmp_extract*/
 
 google-wif-credentials*.json
 

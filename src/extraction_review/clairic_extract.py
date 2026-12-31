@@ -35,6 +35,7 @@ _HEADING = re.compile(r"^## \[(?P<label>[^\]]+)\] \(p\. (?P<page>\d+)\)", re.MUL
 _ANNEXURE_PAGE = re.compile(r"^(?:annexure|appendix)\b", re.IGNORECASE)
 _CHECKLIST_PAGE = re.compile(
     r"annexure\s+d\b|proposed advocate|advocate'?s check list|"
+    r"modified check\s*list|check\s*list|"
     r"his full name, complete postal address",
     re.IGNORECASE,
 )
@@ -48,7 +49,14 @@ _PARTY_PAGE = re.compile(
     re.IGNORECASE,
 )
 _LISTING_PAGE = re.compile(
-    r"listing proforma|listed performa|listing performa|name of judges",
+    r"listing proforma|proforma for first listing|listed performa|"
+    r"listing performa|names?\s+of\s+judges",
+    re.IGNORECASE,
+)
+_DRAWN_ON_PAGE = re.compile(r"\b(?:drawn on|date drafted)\b", re.IGNORECASE)
+_MEMO_PAGE = re.compile(
+    r"memo of parties|position of parties|"
+    r"respondent\s*no\.?\s*\d.{0,80}(?:contesting|respondent)",
     re.IGNORECASE,
 )
 _ORDER_PAGE = re.compile(
@@ -94,94 +102,150 @@ def clairic_question_groups() -> dict[str, dict[str, dict[str, Any]]]:
         "cover": {
             "court": {
                 "type": "extract_text",
-                "instructions": "Copy Supreme Court of India from the filing heading.",
+                "instructions": (
+                    "Copy Supreme Court of India when the filing heading says "
+                    "IN THE SUPREME COURT OF INDIA. Do not leave this empty. "
+                    "Do not copy a High Court name from the challenged judgment."
+                ),
             },
             "petition_type": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the petition type under the Supreme Court heading. "
-                    "Ignore a checklist line that says a petition has been filed."
+                    "Copy the petition type printed under the Supreme Court "
+                    "heading, including Civil or Criminal when that side is "
+                    "printed, such as Special Leave Petition (Crl.) or Writ "
+                    "Petition (Civil). Ignore a checklist line that says a "
+                    "petition has been filed. Ignore the High Court case type."
                 ),
             },
             "petition_date": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the date beside Drawn on or Date Drafted. "
-                    "If those are absent, copy Filed on."
+                    "Copy the full Drawn on or Date Drafted date, keeping every "
+                    "digit of the day, month, and year. Use Filed on only when "
+                    "Drawn on and Date Drafted are absent. Do not copy Filed on "
+                    "when Drawn on is printed. Do not copy the challenged order "
+                    "date or a High Court upload date."
                 ),
             },
             "caption_text": {
                 "type": "extract_text",
-                "instructions": "Copy the cause title lines with Versus.",
+                "instructions": (
+                    "Copy the Supreme Court cause title: petitioner versus "
+                    "respondent, as printed on the petition cover, limitation "
+                    "report, or certificate. Do not copy a sentence from the "
+                    "challenged judgment, and do not copy a case citation "
+                    "such as X vs Y from that judgment."
+                ),
             },
         },
         "parties": {
             "petitioners": {
                 "type": "multi_extract_text",
                 "instructions": (
-                    "Copy every petitioner name before Versus. Skip And Anr. and And Ors."
+                    "Copy every petitioner in this Supreme Court filing. Use "
+                    "the petition cover, memo of parties, listing proforma, "
+                    "or vakalatnama. If a cover table has an In this Court "
+                    "column, use that column: Petitioner means petitioner "
+                    "here, even when the same person was not a party below. "
+                    "Do not take names from the High Court judgment, a case "
+                    "citation, or the High Court memo of parties. Copy the "
+                    "party name only. Skip And Anr. and And Ors."
                 ),
             },
             "respondents": {
                 "type": "multi_extract_text",
                 "instructions": (
-                    "Copy every respondent name after Versus. Skip And Anr. and And Ors."
+                    "Copy every respondent in this Supreme Court filing. Use "
+                    "the petition cover, memo of parties, or listing "
+                    "proforma. If a cover table has an In this Court column, "
+                    "use that column: Respondent means respondent here. A "
+                    "person marked Petitioner in this Court is not a "
+                    "respondent. Do not take names from the High Court "
+                    "judgment or the High Court memo of parties. Copy every "
+                    "named respondent, including Respondent No. 2 and later. "
+                    "Copy the party name only. Skip And Anr. and And Ors."
                 ),
             },
             "advocate_name": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the full advocate-on-record name, including every printed surname."
+                    "Copy the advocate-on-record name from the vakalatnama, "
+                    "memo of appearance, or AOR footer. Include every printed "
+                    "surname. Do not copy a party name or a High Court counsel."
                 ),
             },
             "registration_number": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the advocate-on-record code or Computer Code. "
-                    "A page number is not a code."
+                    "Copy the advocate-on-record code, AOR Code, or Computer "
+                    "Code. A page number or diary number is not a code."
                 ),
             },
             "email": {
                 "type": "extract_text",
-                "instructions": "Copy the advocate-on-record email.",
+                "instructions": (
+                    "Copy the advocate-on-record email from the vakalatnama, "
+                    "memo of appearance, listing proforma, or AOR footer."
+                ),
             },
             "mobile": {
                 "type": "extract_text",
-                "instructions": "Copy the advocate-on-record phone number.",
+                "instructions": (
+                    "Copy the advocate-on-record phone from the vakalatnama, "
+                    "memo of appearance, listing proforma, or chamber line. "
+                    "Do not copy a bank branch phone, IFSC line, or a party's "
+                    "personal number from an annexure."
+                ),
             },
             "office_address": {
                 "type": "extract_text",
-                "instructions": "Copy the advocate-on-record office address.",
+                "instructions": (
+                    "Copy the advocate-on-record office or chamber address "
+                    "from the vakalatnama or memo of appearance. Do not copy "
+                    "a party's home address."
+                ),
             },
         },
         "order": {
             "case_number": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the High Court or earlier case number of the challenged order. "
-                    "Prefer the cover line after Arising out of. "
-                    "Do not copy this Special Leave Petition number."
+                    "Copy the full High Court case label of the challenged "
+                    "order, including the case type and number. Prefer the "
+                    "cover line after Arising out of. Do not copy this Special "
+                    "Leave Petition or diary number."
                 ),
             },
             "order_date": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the date of the challenged order as printed, such as "
-                    "13.02.2025. Prefer Arising out of Order dated."
+                    "Copy the date of the challenged High Court order. Prefer "
+                    "the date printed on that order itself, or the listing "
+                    "proforma Impugned Final Order date. Petition pages may "
+                    "repeat a different date; do not copy that repeated date "
+                    "when the challenged order prints another date. Do not "
+                    "copy a certified-copy stamp date, a date of an earlier "
+                    "order cited inside the judgment, an FIR date, or the "
+                    "petition Drawn on or Filed on date."
                 ),
             },
             "Forum": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy the court that passed the challenged order. "
-                    "If the cover says this Hon'ble Court, copy Supreme Court of India."
+                    "Copy the court that passed the challenged order, usually "
+                    "the High Court named on the cover or on the order. If "
+                    "the cover says this Hon'ble Court, copy Supreme Court of "
+                    "India."
                 ),
             },
             "bench": {
                 "type": "extract_text",
                 "instructions": (
-                    "Copy every judge named on the challenged order or listing proforma. "
-                    "Do not copy the petition address to the Chief Justice."
+                    "Copy every judge named on the challenged order, such as "
+                    "Hon'ble Mr. Justice, or on the listing proforma Name of "
+                    "Judges line. Do not leave this empty when a judge is "
+                    "named. Do not copy the petition address to the Chief Justice."
                 ),
             },
         },
@@ -225,59 +289,233 @@ def _join_pages(chunks: list[str], *, budget: int) -> str:
     return joined
 
 
+def _chunk_is_sc_filing(body: str) -> bool:
+    return bool(re.search(r"in the supreme court of india", body, re.IGNORECASE))
+
+
+def _chunk_is_appearance(body: str) -> bool:
+    """A vakalatnama or memo of appearance page, not an index that only names one."""
+    for line in (body or "").splitlines():
+        compact = re.sub(r"[\s*_#]+", "", line)
+        if re.fullmatch(r"vakalatnama|memoofappearance", compact, re.IGNORECASE):
+            return True
+        if re.search(r"\bmemo\s+of\s+appearance\b", line, re.IGNORECASE):
+            return True
+    return False
+
+
+def _chunk_is_hc_judgment(body: str) -> bool:
+    if _chunk_is_sc_filing(body):
+        return False
+    head = body[:400]
+    return bool(re.search(r"in the high court", head, re.IGNORECASE))
+
+
+def _chunk_is_challenged_order(body: str) -> bool:
+    """The challenged order itself, including a continuation page."""
+    if _chunk_is_sc_filing(body):
+        return False
+    if _chunk_is_hc_judgment(body):
+        return True
+    return bool(
+        re.search(
+            r"dated\s+the\s+\d|in the high court|"
+            r"hon.?ble.+(?:justice|judge)",
+            body,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _join_priority(chunks: list[str], *, budget: int) -> str:
+    """Keep earlier pages first so a later annexure cannot push them out."""
+    kept: list[str] = []
+    size = 0
+    for chunk in chunks:
+        if not chunk:
+            continue
+        extra = len(chunk) + (2 if kept else 0)
+        if size + extra <= budget:
+            kept.append(chunk)
+            size += extra
+            continue
+        if not kept:
+            return chunk[:budget]
+    return "\n\n".join(kept).strip()
+
+
 def clairic_group_state(markdown: str, group: str, *, short: bool = False) -> str:
     """Keep only the pages one Clairic request needs."""
     budget = _SHORT_STATE_BUDGET if short else _STATE_CHAR_BUDGET
     cover: list[str] = []
     synopsis: list[str] = []
+    listing: list[str] = []
     challenged: list[str] = []
-    kept: list[str] = []
+    drawn: list[str] = []
+    memo: list[str] = []
+    memo_follow: list[str] = []
+    appearance_pages: list[str] = []
+    later_pages: list[str] = []
+    last_memo_page: int | None = None
     for page, first, chunk in _page_chunks(markdown):
         body = chunk
-        if _CHECKLIST_PAGE.search(first) or _CHECKLIST_PAGE.search(body[:240]):
+        if (
+            _CHECKLIST_PAGE.search(first)
+            or _CHECKLIST_PAGE.search(body[:240])
+            or _SKIP_PAGE.search(body[:240])
+            or re.search(
+                r"particulars of documents|page no\. of part|master index",
+                body[:400],
+                re.I,
+            )
+            or (
+                re.search(r"\bwhether\b", body[:240], re.I)
+                and not _chunk_is_sc_filing(body)
+                and not _LISTING_PAGE.search(body)
+            )
+        ):
             continue
         if _SKIP_PAGE.match(first):
             continue
-        if page > 8 and _ANNEXURE_PAGE.match(first):
-            break
-        if group == "parties" and re.search(r"in the high court", body[:240], re.I):
+        appearance = _chunk_is_appearance(body)
+        sc_filing = _chunk_is_sc_filing(body)
+        listing_page = bool(_LISTING_PAGE.search(body))
+        drawn_page = bool(_DRAWN_ON_PAGE.search(body))
+        caption = bool(
+            re.search(r"in the matter of|versus", body, re.IGNORECASE)
+            and (sc_filing or _PARTY_PAGE.search(body) or listing_page)
+        )
+        plain = re.sub(r"<[^>]+>", " ", body)
+        synopsis_page = bool(_SYNOPSIS_PAGE.search(body))
+        strong_memo = bool(
+            caption or re.search(r"memo of parties|position of parties", plain, re.I)
+        )
+        memo_page = bool(
+            strong_memo
+            or (
+                not synopsis_page
+                and (
+                    _MEMO_PAGE.search(plain)
+                    or (
+                        _PARTY_PAGE.search(plain)
+                        and re.search(
+                            r"versus|petitioner|respondent", plain, re.IGNORECASE
+                        )
+                    )
+                )
+            )
+        )
+        if _ANNEXURE_PAGE.match(first) and not appearance:
             continue
+        if group in {"cover", "parties"} and _chunk_is_hc_judgment(body):
+            continue
+        if listing_page:
+            listing.append(chunk)
+        if drawn_page:
+            drawn.append(chunk)
         if group == "cover":
-            if page <= 12 and _COVER_PAGE.search(body):
-                kept.append(chunk)
-        elif group == "parties":
-            if _PARTY_PAGE.search(body) or (page <= 12 and _COVER_PAGE.search(body)):
-                kept.append(chunk)
-        elif group == "order":
-            if re.search(r"arising out of|against the final impugned|against order", body, re.I):
+            if sc_filing and (
+                caption
+                or re.search(
+                    r"special leave petition|writ petition|review petition|"
+                    r"transfer petition|arising out of",
+                    body,
+                    re.IGNORECASE,
+                )
+            ):
                 cover.append(chunk)
-            elif _SYNOPSIS_PAGE.search(body) and len(synopsis) < 1:
+        elif group == "parties":
+            if appearance:
+                appearance_pages.append(chunk)
+            elif memo_page and not re.search(
+                r"page no|annexure p-", body[:300], re.IGNORECASE
+            ):
+                if strong_memo:
+                    memo.append(chunk)
+                    last_memo_page = page
+                elif last_memo_page is not None and page <= last_memo_page + 3:
+                    memo_follow.append(chunk)
+                    last_memo_page = page
+            elif listing_page:
+                memo.append(chunk)
+            elif sc_filing:
+                later_pages.append(chunk)
+        elif group == "order":
+            if _SYNOPSIS_PAGE.search(body) and len(synopsis) < 1:
                 synopsis.append(chunk)
-            elif _LISTING_PAGE.search(body) and len(challenged) < 1:
-                challenged.append(chunk)
-            elif _CHALLENGED_ORDER_PAGE.search(body) and (
-                _ORDER_PAGE.search(body) or re.search(r"\bi\.?a\.?\s*no", body, re.I)
+            elif _chunk_is_challenged_order(body) and (
+                _ORDER_PAGE.search(body)
+                or _CHALLENGED_ORDER_PAGE.search(body)
+                or re.search(r"dated\s+the\s+\d", body, re.IGNORECASE)
             ):
                 challenged.append(chunk)
-            elif page <= 12 and _COVER_PAGE.search(body):
+            elif re.search(
+                r"arising out of|against the final impugned|against order",
+                body,
+                re.I,
+            ) or (sc_filing and _COVER_PAGE.search(body)):
                 cover.append(chunk)
-        if short and len(cover) + len(synopsis) + len(challenged) + len(kept) >= 4:
+        if short and len(cover) + len(listing) + len(challenged) + len(memo) >= 4:
             break
-    selected = (cover + synopsis + challenged) if group == "order" else kept
+    if group == "cover":
+        selected = [*cover[:2], *drawn, *listing[:1], *cover[2:]]
+    elif group == "parties":
+        party_core = [
+            chunk
+            for chunk in memo
+            if re.search(
+                r"position of parties|memo of parties|in the matter of",
+                chunk,
+                re.IGNORECASE,
+            )
+        ]
+        party_core.sort(
+            key=lambda chunk: (
+                0
+                if re.search(r"position of parties|memo of parties", chunk, re.I)
+                else 1
+            )
+        )
+        selected = [
+            *party_core[:4],
+            *memo_follow,
+            *appearance_pages,
+            *listing[:1],
+            *memo[:1],
+        ]
+    else:
+        selected = [*listing[:2], *challenged[:3], *synopsis, *cover[:2]]
+    deduped: list[str] = []
+    for chunk in selected:
+        if chunk not in deduped:
+            deduped.append(chunk)
+    selected = deduped
     if not selected:
         return clairic_filing_state(markdown)[:budget]
-    return _join_pages(selected, budget=budget)
+    return _join_priority(selected, budget=budget)
 
 
 def clairic_filing_state(markdown: str) -> str:
     """Keep the opening filing pages Clairic can read without truncating."""
     kept: list[str] = []
     for page, first, chunk in _page_chunks(markdown):
-        if _CHECKLIST_PAGE.search(first) or _CHECKLIST_PAGE.search(chunk[:240]):
+        if (
+            _CHECKLIST_PAGE.search(first)
+            or _CHECKLIST_PAGE.search(chunk[:240])
+            or _SKIP_PAGE.search(chunk[:240])
+            or re.search(r"particulars of documents|page no\. of part", chunk[:400], re.I)
+        ):
             continue
-        if page > 8 and _ANNEXURE_PAGE.match(first):
-            break
-        if page <= 22 or _COVER_PAGE.search(chunk) or _PARTY_PAGE.search(chunk) or _ORDER_PAGE.search(chunk):
+        if _ANNEXURE_PAGE.match(first) and not _chunk_is_appearance(chunk):
+            continue
+        if (
+            _chunk_is_sc_filing(chunk)
+            or _chunk_is_appearance(chunk)
+            or _COVER_PAGE.search(chunk)
+            or _PARTY_PAGE.search(chunk)
+            or _ORDER_PAGE.search(chunk)
+            or _LISTING_PAGE.search(chunk)
+        ):
             kept.append(chunk)
     return _join_pages(kept, budget=_STATE_CHAR_BUDGET) or filing_text(markdown)[:_STATE_CHAR_BUDGET]
 

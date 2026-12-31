@@ -75,6 +75,107 @@ def test_clairic_group_states_keep_only_needed_pages() -> None:
     assert "ANNEXURE P-1" not in cover + parties + order
 
 
+def test_clairic_parties_keep_a_late_cover_and_vakalatnama() -> None:
+    pack = """
+## [Compiled filing] (p. 3)
+
+IN THE SUPREME COURT OF INDIA
+SPECIAL LEAVE PETITION (CIVIL) NO. OF 2024
+IN THE MATTER OF:
+Kajal Singh ...Petitioner
+Versus
+State of Haryana ...Respondent
+
+## [Compiled filing] (p. 20)
+
+IN THE HIGH COURT OF PUNJAB AND HARYANA
+Kajal Singh vs State of Haryana
+The petition stands allowed.
+
+## [Compiled filing] (p. 26)
+
+IN THE SUPREME COURT OF INDIA
+SPECIAL LEAVE PETITION (CIVIL) NO. OF 2024
+IN THE MATTER OF:
+Kajal Singh ...Petitioner
+Versus
+State of Haryana ...Respondent
+
+## [Compiled filing] (p. 40)
+
+ANNEXURE P-1
+Bank statement
+
+## [Compiled filing] (p. 55)
+
+VAKALATNAMA
+I, Kajal Singh, appoint Aslam Ahmed Jamal.
+MEMO OF APPEARANCE
+AOR Code: 3381
++91 9891471551
+""".strip()
+    parties = clairic_group_state(pack, "parties")
+    assert "Kajal Singh" in parties
+    assert "AOR Code: 3381" in parties
+    assert "The petition stands allowed" not in parties
+    assert "ANNEXURE P-1" not in parties
+
+
+def test_clairic_state_keeps_drawn_on_listing_and_memo_pages() -> None:
+    pack = """
+## [Compiled filing] (p. 3)
+
+IN THE SUPREME COURT OF INDIA
+SPECIAL LEAVE PETITION (CIVIL) NO. OF 2024
+IN THE MATTER OF:
+Kajal Singh ...Petitioner
+Versus
+State of Haryana ...Respondent
+
+## [Compiled filing] (p. 8)
+
+PROFORMA FOR FIRST LISTING
+Impugned Order dated: 13.02.2025
+Names of Judges: Hon'ble Mr. Justice Asha Rao
+
+## [Compiled filing] (p. 12)
+
+SYNOPSIS
+The petition challenges the order dated 01.01.2024.
+
+## [Compiled filing] (p. 18)
+
+IN THE HIGH COURT OF PUNJAB AND HARYANA
+CWP No. 1528 of 2021
+Dated the 13th of February, 2025
+
+## [Compiled filing] (p. 22)
+
+IN THE SUPREME COURT OF INDIA
+IN THE MATTER OF:
+| POSITION OF PARTIES | IN THIS COURT |
+| Kajal Singh | Petitioner |
+| State of Haryana | Respondent No. 1 |
+
+## [Compiled filing] (p. 23)
+
+| 2. | Meera Shah | Respondent No. 2 | Contesting Respondent No. 2 |
+
+## [Compiled filing] (p. 30)
+
+MAIN PRAYER
+Drawn on: 04.03.2025
+Filed on: 10.03.2025
+""".strip()
+    cover = clairic_group_state(pack, "cover")
+    parties = clairic_group_state(pack, "parties")
+    order = clairic_group_state(pack, "order")
+    assert "Drawn on: 04.03.2025" in cover
+    assert "Meera Shah" in parties
+    assert "13.02.2025" in order
+    assert "Dated the 13th of February, 2025" in order
+
+
 def test_clairic_request_uses_decisions_questions() -> None:
     payload = clairic_request_payload(
         "IN THE SUPREME COURT OF INDIA",
@@ -86,6 +187,13 @@ def test_clairic_request_uses_decisions_questions() -> None:
     assert questions["petition_type"]["type"] == "extract_text"
     assert questions["petition_date"]["type"] == "extract_text"
     assert "checklist" in questions["petition_type"]["instructions"].lower()
+    party_questions = clairic_question_groups()["parties"]
+    assert "in this court" in party_questions["petitioners"]["instructions"].lower()
+    assert "vakalatnama" in party_questions["mobile"]["instructions"].lower()
+    order_date = clairic_question_groups()["order"]["order_date"]["instructions"].lower()
+    assert "challenged" in order_date
+    assert "certified-copy stamp" in order_date
+    assert "drawn on" in clairic_question_groups()["cover"]["petition_date"]["instructions"].lower()
     assert "chat/completions" not in json.dumps(payload)
     assert clairic_questions()["order_date"]["type"] == "extract_text"
 
