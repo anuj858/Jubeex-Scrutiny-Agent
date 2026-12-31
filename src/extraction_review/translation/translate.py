@@ -27,7 +27,7 @@ from extraction_review.llm import (
     strict_json_schema,
 )
 
-from .glossary import glossary_note
+from .glossary import apply_official_english, glossary_note
 from .models import FlaggedBlock, rows_text
 from .page_model import ROW_KINDS, Element, PageModel
 
@@ -389,6 +389,34 @@ _LANGUAGE_NAMES = {
 }
 
 
+_MARATHI_MARKERS = (
+    "आहे",
+    "आणि",
+    "नाही",
+    "केले",
+    "नोंदणी",
+    "अर्जदार",
+    "कलम",
+    "जिल्हा",
+    "तालुका",
+    "यांचे",
+    "यांची",
+    "करण्यात",
+    "म्हणून",
+)
+_HINDI_MARKERS = (
+    "है",
+    "हैं",
+    "और",
+    "नहीं",
+    "किया",
+    "याचिकाकर्ता",
+    "प्रत्यर्थी",
+    "धारा",
+    "के लिए",
+)
+
+
 def document_language(texts: list[str]) -> str | None:
     """The one language of the whole file, from the script on the page."""
     joined = " ".join(texts)
@@ -402,6 +430,11 @@ def document_language(texts: list[str]) -> str | None:
     if counts:
         script = max(counts, key=counts.get)
         if counts[script] >= 8:
+            if script == "devanagari":
+                marathi = sum(joined.count(marker) for marker in _MARATHI_MARKERS)
+                hindi = sum(joined.count(marker) for marker in _HINDI_MARKERS)
+                if marathi >= 3 and marathi > hindi:
+                    return "Marathi"
             return _LANGUAGE_NAMES.get(script)
     lowered = joined.casefold()
     hits = sum(1 for marker in _MEITEI_MARKERS if marker in lowered)
@@ -456,6 +489,7 @@ def page_user_prompt(
     *,
     feedback: dict[str, str] | None = None,
     source_language: str | None = None,
+    organization_id: str | None = None,
     document_context: str | None = None,
     locked_terms: list[LockedTerm] | None = None,
     windows: dict[str, dict[str, str]] | None = None,
@@ -479,7 +513,11 @@ def page_user_prompt(
             "itself prints in English, such as a party name, a case citation, or an "
             "Act title already written in English.\n"
         )
-    glossary = glossary_note([element.source_text() for element in elements])
+    glossary = glossary_note(
+        [element.source_text() for element in elements],
+        language=source_language,
+        organization_id=organization_id,
+    )
     settled = locked_term_note(locked_terms)
     facts = document_context_note(document_context)
     return (
@@ -699,6 +737,7 @@ async def translate_elements(
     model: str,
     page_of: dict[str, int],
     source_language: str | None = None,
+    organization_id: str | None = None,
     document_context: str | None = None,
     locked_terms: list[LockedTerm] | None = None,
     windows: dict[str, dict[str, str]] | None = None,
@@ -726,6 +765,7 @@ async def translate_elements(
                 pending,
                 feedback=feedback,
                 source_language=source_language,
+                organization_id=organization_id,
                 document_context=document_context,
                 locked_terms=locked_terms,
                 windows=windows,
@@ -998,6 +1038,7 @@ async def translate_pages(
     *,
     model: str,
     source_language: str | None = None,
+    organization_id: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> tuple[list[PageModel], list[FlaggedBlock], dict[str, Any], list[LockedTerm]]:
     gate = asyncio.Semaphore(4)
@@ -1018,6 +1059,7 @@ async def translate_pages(
                 model=model,
                 page_of=page_of,
                 source_language=language,
+                organization_id=organization_id,
                 document_context=document,
                 windows=windows,
                 client=client,
@@ -1042,6 +1084,7 @@ async def translate_pages(
         )
     )
     apply_indian_name_fixes(pages)
+    apply_official_english(pages, language, organization_id)
     return pages, flagged, _usage_payload(usage), locked_terms
 
 

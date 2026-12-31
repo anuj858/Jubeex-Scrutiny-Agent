@@ -771,6 +771,14 @@ async def main_async() -> int:
     if output_dir is None:
         output_dir = input_dir / "extract_front_outputs"
     output_dir = output_dir.expanduser().resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    if output_dir == repo_root or repo_root in output_dir.parents:
+        print(
+            "Error: extract outputs must stay outside the code repository. "
+            "Use /Users/laptopbazaar/Documents/Petition_Folder/extract_front_outputs",
+            file=sys.stderr,
+        )
+        return 1
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Identify PDF files to process

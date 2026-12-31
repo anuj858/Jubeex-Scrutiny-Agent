@@ -1636,16 +1636,24 @@ _AOR_PHONE = re.compile(
 )
 
 
+_BANK_PHONE_CONTEXT = re.compile(
+    r"\b(?:branch\s+phone|ifsc|micr|account\s+no|bank)\b",
+    re.IGNORECASE,
+)
+
+
 def _printed_phone(text: str) -> str | None:
     """The number after Ph., Tel., or Mobile. A PIN or chamber number is not a phone."""
-    match = _AOR_PHONE.search(text or "")
-    if not match:
-        return None
-    number = re.sub(r"\s+", " ", match.group(1)).strip(" .,-")
-    digits = re.sub(r"\D", "", number)
-    if not 8 <= len(digits) <= 15:
-        return None
-    return number
+    blob = text or ""
+    for match in _AOR_PHONE.finditer(blob):
+        window = blob[max(0, match.start() - 40) : match.end() + 8]
+        if _BANK_PHONE_CONTEXT.search(window):
+            continue
+        number = re.sub(r"\s+", " ", match.group(1)).strip(" .,-")
+        digits = re.sub(r"\D", "", number)
+        if 8 <= len(digits) <= 15:
+            return number
+    return None
 
 
 def _phone_after_chamber(address: str, pages: Mapping[int, str] | None) -> str | None:
@@ -1691,9 +1699,14 @@ def _fill_aor_phones(
 
 
 _APPEARANCE_PAGE = re.compile(
-    r"vak[a-z]{0,3}latnama|memo\s+of\s+appearance",
+    r"vakalatnama|memoofappearance",
     re.IGNORECASE,
 )
+
+
+def _appearance_page(text: str) -> bool:
+    compact = re.sub(r"\s+", "", text or "")
+    return _APPEARANCE_PAGE.search(compact) is not None
 _AOR_CODE_LINE = re.compile(
     r"\baor\s*code\s*[:.]?\s*(\d{3,6})\b|\bregistration\s+no\.?\s*[:.]?\s*(\d{3,6})\b",
     re.IGNORECASE,
@@ -1731,7 +1744,7 @@ def _appearance_contacts(
     found: list[tuple[str, str | None, str | None, int]] = []
     for page in sorted(pages or {}):
         text = (pages or {}).get(page) or ""
-        if not _APPEARANCE_PAGE.search(text):
+        if not _appearance_page(text):
             continue
         lines = [_plain_aor_line(line) for line in text.splitlines()]
         for index, line in enumerate(lines):
@@ -1751,6 +1764,8 @@ def _appearance_contacts(
                 if labelled or bare:
                     phone = labelled or bare
                     break
+                if re.search(r"court fee|logo:|stamp", follow, re.IGNORECASE):
+                    continue
                 if _APPEARANCE_PLACE.search(follow) and len(follow.split()) <= 12:
                     address.append(follow.strip(" ,"))
                     continue
@@ -1785,7 +1800,8 @@ def _fill_aor_from_appearance(
             continue
         _code, address, phone, page = chosen[-1]
         if address and not aor.get("office_address"):
-            aor["office_address"] = address
+            if not re.search(r"court fee|logo:|stamp", address, re.IGNORECASE):
+                aor["office_address"] = address
         if phone and not str(aor.get("mobile") or "").strip():
             aor["mobile"] = phone
         pages = aor.get("source_pages")
@@ -2651,6 +2667,20 @@ def _looks_like_party_name(name: str | None) -> bool:
     ):
         return False
     if re.match(
+        r"^(?:in\s+the\s+result|now,?\s+coming\s+to|accordingly|so,?\s+far\s+as|"
+        r"hence,?\s+it\s+is|on\s+the\s+basis)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"\b(?:stands\s+allowed|stands\s+dismissed|is\s+quashed|set\s+aside|"
+        r"absolutely\s+no|punishable\s+under)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.match(
         r"^(?:presently\s+at|second\s+address|also\s+at|not\s+a\s+party|dead)\b",
         text,
         re.IGNORECASE,
@@ -3232,7 +3262,7 @@ _COLUMN_STOP = re.compile(
 )
 _SCHEDULE_NUMBERED_LINE = re.compile(r"^\d+\s*[.)]\s*\S")
 _DETAIL_SPLIT = re.compile(
-    r"(?i)(?=,?\s*(?:age\b|occupation\b|gut\s+no\b|[sdw]/o|[sdw]\.o\b|r/o\b|through\b|having\s+office\b))"
+    r"(?i)(?=,?\s*(?:aged?\b|occupation\b|gut\s+no\b|[sdw]/o|[sdw]\.o\b|r/o\b|through\b|having\s+office\b))"
 )
 
 
@@ -3273,7 +3303,7 @@ def _is_paper_folio(line: str, previous: str) -> bool:
 
 def _printed_age(blob: str) -> str | None:
     """'age 52 years' and 'aged 56 years' become '52 years'."""
-    match = re.search(r"\bage[d]?\s+(\d+)\s+years?\b", blob, re.IGNORECASE)
+    match = re.search(r"\bage[d]?[\s-]+(\d+)\s+years?\b", blob, re.IGNORECASE)
     if not match:
         return None
     return f"{match.group(1)} years"
@@ -3288,7 +3318,7 @@ def _trailing_occupation(blob: str) -> str | None:
         text,
         flags=re.IGNORECASE,
     )
-    text = re.sub(r"\bage[d]?\s+\d+\s+years?\b", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bage[d]?[\s-]+\d+\s+years?\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\boccupation\s+[A-Za-z]+\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(
         r"\b(?:r/o|gut\s+no\.?|having\s+office\s+at|office\s+at|through)\b.*",
@@ -3335,7 +3365,7 @@ def _schedule_party_record(
             continue
         if not started and (
             re.match(
-                r"^(?:[sdw]/o|[sdw]\.o|r/o|through|age|occupation|gut\s+no|having\s+office)\b",
+                r"^(?:[sdw]/o|[sdw]\.o|r/o|through|aged?|occupation|gut\s+no|having\s+office)\b",
                 line,
                 re.IGNORECASE,
             )
@@ -3884,9 +3914,58 @@ def _parse_markdown_court_table(
         if record:
             bucket.append(record)
             current = record
+    if petitioners and respondents:
+        return {"petitioners": petitioners, "respondents": respondents, "_replace": True}
+    return _parse_split_court_table_rows(rows, header, pages)
+
+
+def _parse_split_court_table_rows(
+    rows: Sequence[Sequence[str]],
+    header: int,
+    pages: Sequence[int],
+) -> dict[str, list[dict[str, Any]]] | None:
+    """Read a court-column table whose name and this-Court role sit on different rows."""
+    petitioners: list[dict[str, Any]] = []
+    respondents: list[dict[str, Any]] = []
+    block: list[str] = []
+    roles: list[str] = []
+
+    def flush() -> None:
+        if not block:
+            return
+        bucket_name = _role_bucket(" ".join(roles))
+        if bucket_name is None:
+            block.clear()
+            roles.clear()
+            return
+        bucket = petitioners if bucket_name == "petitioner" else respondents
+        record = _schedule_party_record(list(block), serial=len(bucket) + 1, pages=pages)
+        if record:
+            bucket.append(record)
+        block.clear()
+        roles.clear()
+
+    for cells in rows[header + 1 :]:
+        joined = " ".join(cells).strip()
+        if re.fullmatch(r"(?:versus|vs\.?)", joined, re.IGNORECASE):
+            flush()
+            continue
+        if cells and re.match(r"^\d+\s*[.)]", cells[0].strip()):
+            flush()
+        if len(cells) == 1:
+            if cells[0].strip() and not _role_bucket(cells[0]):
+                block.append(cells[0].strip())
+            continue
+        body = cells[0].strip()
+        if body and not _role_bucket(body):
+            block.append(body)
+        if cells[-1].strip():
+            roles.append(cells[-1].strip())
+    flush()
     if not petitioners or not respondents:
         return None
     return {"petitioners": petitioners, "respondents": respondents, "_replace": True}
+
 
 
 def _court_column_parties(
@@ -3907,10 +3986,10 @@ def _court_column_parties(
                 if not _markdown_table_rows(follow_text):
                     break
                 pages_to_check.append(follow)
-            table = _parse_markdown_court_table(
-                "\n".join(page_markdown.get(item, "") for item in pages_to_check),
-                pages_to_check,
+            combined_table = "\n".join(
+                page_markdown.get(item, "") for item in pages_to_check
             )
+            table = _parse_markdown_court_table(combined_table, pages_to_check)
             if table:
                 known = {
                     _clean_front_party_name(_party_name(party)).casefold()
@@ -3947,13 +4026,55 @@ def _court_column_parties(
     return None
 
 
+_JUDGMENT_PAGE = re.compile(
+    r"\(\s*\d{4}\s*:\s*[A-Z]{2,}\s*:\s*\d+\s*\)"
+    r"|(?:^|\n)\s*by the court\b"
+    r"|(?:^|\n)\s*p\s+r\s+e\s+s\s+e\s+n\s+t\b"
+    r"|\bin the result\b",
+    re.IGNORECASE,
+)
+
+
+def _is_supreme_court_filing_page(text: str) -> bool:
+    """True for this Court's cover or petition, not a citation to this Court."""
+    collapsed = re.sub(r"<[^>]+>", " ", text or "")
+    collapsed = re.sub(r"[*_`#]+", "", collapsed)
+    return (
+        re.search(r"\bin\s+the\s+supreme\s+court\s+of\s+india\b", collapsed, re.IGNORECASE)
+        is not None
+    )
+
+
+def _is_impugned_judgment_page(text: str) -> bool:
+    """A challenged High Court or trial order copied into the paper book."""
+    if _is_supreme_court_filing_page(text):
+        return False
+    collapsed = re.sub(r"<[^>]+>", " ", text or "")
+    collapsed = re.sub(r"[*_`#]+", "", collapsed)
+    collapsed = re.sub(r"\s+", " ", collapsed)
+    if _JUDGMENT_PAGE.search(collapsed):
+        return True
+    return (
+        re.search(
+            r"\bin\s+the\s+(?:high\s+court|sessions\s+court|trial\s+court)\b",
+            collapsed,
+            re.IGNORECASE,
+        )
+        is not None
+        and re.search(r"\b(?:versus|vs\.?|petitioner|respondent)\b", collapsed, re.IGNORECASE)
+        is not None
+    )
+
+
 def _is_lower_court_party_page(text: str) -> bool:
     """A high-court or trial-court party list copied into the paper book."""
     collapsed = re.sub(r"<[^>]+>", " ", text)
     collapsed = re.sub(r"[*_`#]+", "", collapsed)
     collapsed = re.sub(r"\s+", " ", collapsed)
-    if re.search(r"\bin\s+the\s+supreme\s+court\b", collapsed, re.IGNORECASE):
+    if _is_supreme_court_filing_page(collapsed):
         return False
+    if _is_impugned_judgment_page(collapsed):
+        return True
     return (
         re.search(
             r"\b(?:in\s+the\s+high\s+court|high\s+court\s+of\s+judicature|"
@@ -4016,12 +4137,21 @@ def _parties_from_memo(
                 break
 
         if not has_heading:
-            # Also recognize Main Petition opening with cause title and versus
+            # Also recognize Main Petition opening with cause title and versus.
+            # A judgment citing "X vs. Y" or "between the parties" is not a caption.
             if (
-                re.search(r"\b(?:in\s+the\s+matter\s+of|between)\b", text, re.IGNORECASE)
-                and re.search(r"\b(?:versus|vs\.?|v/s|versuu)\b", text, re.IGNORECASE)
+                re.search(
+                    r"\bin\s+the\s+matter\s+of\b|(?:^|\n)\s*between\s*:",
+                    text,
+                    re.IGNORECASE,
+                )
+                and re.search(
+                    r"(?:^|\n)\s*(?:versus|vs\.?|v/s|versuu)\b|\bversus\b",
+                    text,
+                    re.IGNORECASE,
+                )
                 and (
-                    re.search(r"\b(?:supreme\s+court|high\s+court|jurisdiction|petition|appeal)\b", text, re.IGNORECASE)
+                    _is_supreme_court_filing_page(text)
                     or re.search(r"\b(?:petitioner|appellant|respondent)\b", text, re.IGNORECASE)
                 )
                 and not re.search(r"\b(?:for\s+index\s+(?:please|kindly)\s+see\s+inside|paper\s*book\b)", text, re.IGNORECASE)
@@ -4036,7 +4166,7 @@ def _parties_from_memo(
             if next_p not in page_markdown:
                 break
             n_text = page_markdown.get(next_p) or ""
-            if _is_lower_court_party_page(n_text):
+            if _is_lower_court_party_page(n_text) or _is_impugned_judgment_page(n_text):
                 break
             pages_to_check.append(next_p)
             if re.search(
@@ -4232,6 +4362,8 @@ def repair_front_parties(
     if petitioner_names and petitioner_names == respondent_names:
         payload["respondents"] = []
 
+    payload["petitioners"] = _drop_non_party_names(payload.get("petitioners"))
+    payload["respondents"] = _drop_non_party_names(payload.get("respondents"))
     _detach_next_party_from_address(payload)
     _promote_organization_named_only_by_office(payload)
 
@@ -4247,6 +4379,7 @@ def repair_front_parties(
         cause["main_respondent"] = _party_name(respondents[0])
     _normalize_parties(payload)
     _drop_resolved_acting_through_notes(payload)
+
 
 
 def _opening_pages_text(page_markdown: Mapping[int, str] | None) -> str:
@@ -4332,6 +4465,17 @@ def _strip_party_age_tails(payload: dict[str, Any]) -> None:
                 maxsplit=1,
                 flags=re.IGNORECASE,
             )[0].strip(" ,.;")
+            address = str(party.get("address") or "")
+            if address:
+                party["address"] = re.sub(
+                    r"\s+(?:versus|vs\.?)\s*$",
+                    "",
+                    address,
+                    flags=re.IGNORECASE,
+                ).strip(" ,;")
+            occupation = str(party.get("occupation") or "")
+            if re.fullmatch(r"aged?\s+about\s+years?", occupation, re.IGNORECASE):
+                party["occupation"] = None
             if "," in cleaned:
                 head, tail = cleaned.split(",", 1)
                 person_head = bool(
@@ -4477,6 +4621,31 @@ def _fuller_printed_case(current: str, text: str) -> str | None:
     return best if best != current else None
 
 
+def _case_number_year(value: str) -> tuple[str, str] | None:
+    match = re.search(
+        r"(\d{2,5})\s*(?:of|/|-)\s*(\d{4})",
+        value or "",
+        re.IGNORECASE,
+    )
+    if match:
+        return match.group(1), match.group(2)
+    match = re.search(r"(\d{2,5}).{0,8}(\d{4})", value or "")
+    if match:
+        return match.group(1), match.group(2)
+    return None
+
+
+def _same_printed_case(printed: str, current: str) -> bool:
+    """A cover case label wins over a compacted or OCR-damaged copy of it."""
+    left = _case_number_year(printed)
+    right = _case_number_year(current)
+    if not left or not right or left != right:
+        return False
+    return len(printed) > len(current) or bool(
+        re.search(r"[A-Za-z]{2,}\d|\b0F\b", current)
+    )
+
+
 def _clean_case_number(value: str) -> str:
     text = re.sub(r"<[^>]+>", " ", value)
     text = _clean_printed_span(text)
@@ -4563,16 +4732,206 @@ def _repair_aor_from_print(
     email = _AOR_EMAIL.search(text)
     if email and not str(advocate.get("email") or "").strip():
         advocate["email"] = email.group(0)
-    phone = _printed_phone(text)
-    if phone is None:
-        contact = re.search(
-            r"(?:contact\s+num\w*|mob(?:ile)?\.?)\**\s*[:.\-]?\s*(\d{10})",
-            text,
+    appearance_phone = None
+    contacts = _appearance_contacts(page_markdown)
+    code = re.sub(r"\D", "", str(advocate.get("registration_number") or ""))
+    chosen = [item for item in contacts if item[0] == code] or (
+        contacts if len(advocates) == 1 else []
+    )
+    if chosen:
+        appearance_phone = chosen[-1][2]
+    listing_phone = None
+    listing = re.search(
+        r"mobile\s+phone\s+number\s*[:.\-]?\s*(\d{10})",
+        text,
+        re.IGNORECASE,
+    )
+    if listing:
+        listing_phone = listing.group(1)
+    if listing_phone is None:
+        all_text = "\n".join(
+            (page_markdown or {}).get(page) or "" for page in sorted(page_markdown or {})
+        )
+        listing = re.search(
+            r"mobile\s+phone\s+number\s*[:.\-]?\s*(\d{10})",
+            all_text,
             re.IGNORECASE,
         )
-        phone = contact.group(1) if contact else None
+        listing_phone = listing.group(1) if listing else None
+    office = str(advocate.get("office_address") or "")
+    if re.search(r"court fee|logo:|stamp", office, re.IGNORECASE):
+        advocate["office_address"] = None
+        office = ""
+    if not office and chosen:
+        appearance_address = chosen[-1][1]
+        if appearance_address:
+            advocate["office_address"] = appearance_address
+    phone = appearance_phone or listing_phone
     if phone:
         advocate["mobile"] = phone
+    elif not str(advocate.get("mobile") or "").strip():
+        printed = _printed_phone(text)
+        if printed is None:
+            contact = re.search(
+                r"(?:contact\s+num\w*|mob(?:ile)?\.?)\**\s*[:.\-]?\s*(\d{10})",
+                text,
+                re.IGNORECASE,
+            )
+            printed = contact.group(1) if contact else None
+        if printed:
+            advocate["mobile"] = printed
+
+
+_MONTHS = {
+    "january": "01",
+    "february": "02",
+    "march": "03",
+    "april": "04",
+    "may": "05",
+    "june": "06",
+    "july": "07",
+    "august": "08",
+    "september": "09",
+    "october": "10",
+    "november": "11",
+    "december": "12",
+}
+_JUDGMENT_DATED = re.compile(
+    r"dated\s+(?:the\s+)?(?P<day>\d{1,2})(?:st|nd|rd|th)?\s+"
+    r"(?:of\s+)?(?P<month>january|february|march|april|may|june|july|"
+    r"august|september|october|november|december),?\s+(?P<year>\d{4})",
+    re.IGNORECASE,
+)
+_OFFICE_REPORT_PAGE = re.compile(
+    r"office\s+report\s+on\s+limitation|office\s+report",
+    re.IGNORECASE,
+)
+
+
+def _numeric_month_date(day: str, month: str, year: str) -> str:
+    return f"{int(day):02d}.{month}.{year}"
+
+
+_LISTING_IMPUGNED_DATE = re.compile(
+    r"impugned\s+final.{0,40}?"
+    r"(?P<date>\d{1,2}[./-]\d{1,2}[./-]\d{2,4})"
+    r"|impugned\s+order\s+dated\s*[:\-]?\s*"
+    r"(?P<dated>\d{1,2}[./-]\d{1,2}[./-]\d{2,4})",
+    re.IGNORECASE,
+)
+_ORDER_HEADING_DATE = re.compile(
+    r"(?:^|\n)\s*(?:order|dated)\s*[:\-]?\s*"
+    r"(?P<date>\d{1,2}[./-]\d{1,2}[./-]\d{4})\b",
+    re.IGNORECASE,
+)
+_FOOTER_MONTH_DATE = re.compile(
+    r"\b(?P<day>\d{1,2})(?:st|nd|rd|th)\s+"
+    r"(?P<month>january|february|march|april|may|june|july|"
+    r"august|september|october|november|december)\s+"
+    r"(?P<year>\d{4})\b",
+    re.IGNORECASE,
+)
+_STAMP_DATE_CONTEXT = re.compile(
+    r"certified copy|uploaded on|copy of order dated",
+    re.IGNORECASE,
+)
+
+
+def _plain_page(text: str) -> str:
+    cleaned = re.sub(r"<[^>]+>", "", text or "")
+    cleaned = re.sub(r"[*_`#|]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def _listing_impugned_date(
+    page_markdown: Mapping[int, str] | None,
+) -> str | None:
+    """The challenged-order date printed on the listing proforma."""
+    for page in sorted(page_markdown or {}):
+        text = (page_markdown or {}).get(page) or ""
+        if not re.search(
+            r"listing|listed performa|proforma for first listing|names?\s+of\s+judges",
+            text,
+            re.IGNORECASE,
+        ):
+            continue
+        match = _LISTING_IMPUGNED_DATE.search(_plain_page(text))
+        if match:
+            return _normalize_printed_date(match.group("date") or match.group("dated"))
+    return None
+
+
+def _date_on_challenged_judgment(
+    page_markdown: Mapping[int, str] | None,
+    case_number: str | None = None,
+) -> str | None:
+    """The date printed on the challenged order itself."""
+    wanted = _case_digits(case_number or "")
+    found: list[str] = []
+    for page in sorted(page_markdown or {}):
+        text = (page_markdown or {}).get(page) or ""
+        if not _is_impugned_judgment_page(text) and not re.search(
+            r"\bin\s+the\s+high\s+court\b", text, re.IGNORECASE
+        ):
+            continue
+        if wanted and wanted not in _case_digits(text):
+            # Continuation pages of the same order may omit the case number.
+            if not re.search(
+                r"dated\s+the\s+\d|\d{1,2}(?:st|nd|rd|th)\s+"
+                r"(?:january|february|march|april|may|june|july|august|"
+                r"september|october|november|december)",
+                text,
+                re.IGNORECASE,
+            ):
+                continue
+        collapsed = _plain_page(text)
+        page_dates: list[str] = []
+        for match in _JUDGMENT_DATED.finditer(collapsed):
+            month = _MONTHS[match.group("month").casefold()]
+            page_dates.append(
+                _numeric_month_date(match.group("day"), month, match.group("year"))
+            )
+        for match in _FOOTER_MONTH_DATE.finditer(collapsed):
+            month = _MONTHS[match.group("month").casefold()]
+            page_dates.append(
+                _numeric_month_date(match.group("day"), month, match.group("year"))
+            )
+        heading = _ORDER_HEADING_DATE.search(text)
+        if heading and not _STAMP_DATE_CONTEXT.search(
+            text[max(0, heading.start() - 40) : heading.end() + 10]
+        ):
+            page_dates.append(_normalize_printed_date(heading.group("date")))
+        for date in page_dates:
+            if date:
+                found.append(date)
+    if not found:
+        return None
+    counts: dict[str, int] = {}
+    for date in found:
+        counts[date] = counts.get(date, 0) + 1
+    return max(counts, key=lambda date: (counts[date], -found.index(date)))
+
+
+def _preferred_arising_match(
+    page_markdown: Mapping[int, str] | None,
+) -> re.Match[str] | None:
+    """Cover 'arising out of' wins over an office-report copy of that line."""
+    preferred: re.Match[str] | None = None
+    fallback: re.Match[str] | None = None
+    for page in sorted(page_markdown or {}):
+        text = re.sub(r"\s+", " ", (page_markdown or {}).get(page) or "")
+        match = _ARISING_ORDER.search(text)
+        if match is None:
+            continue
+        if fallback is None:
+            fallback = match
+        if preferred is not None:
+            continue
+        if _OFFICE_REPORT_PAGE.search(text):
+            continue
+        if _is_supreme_court_filing_page(text):
+            preferred = match
+    return preferred or fallback
 
 
 def _repair_impugned_from_print(
@@ -4583,7 +4942,7 @@ def _repair_impugned_from_print(
     text = re.sub(r"\s+", " ", _opening_pages_text(page_markdown))
     if not text:
         return
-    match = _ARISING_ORDER.search(text)
+    match = _preferred_arising_match(page_markdown) or _ARISING_ORDER.search(text)
     printed: dict[str, str] = {}
     if match:
         printed = {
@@ -4607,6 +4966,19 @@ def _repair_impugned_from_print(
             )
             if forum:
                 printed["Forum"] = _clean_printed_span(forum.group(0))
+    listing_date = _listing_impugned_date(page_markdown)
+    judgment_date = _date_on_challenged_judgment(
+        page_markdown,
+        printed.get("case_number")
+        or str(((payload.get("impugned_orders") or [{}])[0] or {}).get("case_number") or ""),
+    )
+    cover_date = printed.get("order_date")
+    if listing_date:
+        printed["order_date"] = listing_date
+    elif judgment_date:
+        printed["order_date"] = judgment_date
+    elif cover_date:
+        printed["order_date"] = cover_date
     orders = [row for row in payload.get("impugned_orders") or [] if isinstance(row, dict)]
     order = orders[0] if orders else {}
     if not printed:
@@ -4623,6 +4995,7 @@ def _repair_impugned_from_print(
         or _case_digits(printed_case) in _case_digits(current_case)
         or _case_digits(current_case) in _case_digits(printed_case)
         or len(_case_digits(printed_case)) >= len(_case_digits(current_case))
+        or _same_printed_case(printed_case, current_case)
     ):
         order["case_number"] = printed_case
     fuller = _fuller_printed_case(str(order.get("case_number") or ""), text)
@@ -4690,6 +5063,20 @@ def _printed_petition_type(page_markdown: Mapping[int, str] | None) -> str | Non
     )
     match = _COVER_PETITION_TYPE.search(cleaned)
     if match is None:
+        family_match = re.search(
+            r"\b(special\s+leave\s+petition|writ\s+petition|review\s+petition|"
+            r"transfer\s+petition|curative\s+petition)\b",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if family_match is None:
+            return None
+        kind = re.sub(r"\s+", " ", family_match.group(1).casefold()).strip()
+        family = _PETITION_TYPE_FAMILY.get(kind, "SPECIAL LEAVE PETITION")
+        if re.search(r"criminal\s+appellate\s+jurisdiction", cleaned, re.IGNORECASE):
+            return f"{family} (CRIMINAL)"
+        if re.search(r"civil\s+appellate\s+jurisdiction|civil\s+original\s+jurisdiction", cleaned, re.IGNORECASE):
+            return f"{family} (CIVIL)"
         return None
     kind = re.sub(r"\s+", " ", match.group("kind").casefold()).strip()
     family = _PETITION_TYPE_FAMILY.get(kind, "SPECIAL LEAVE PETITION")
@@ -4718,7 +5105,7 @@ _BAD_AOR_NAME = re.compile(
 _JUDGE_BENCH = re.compile(r"\b(?:justice|judge|chief justice)\b", re.IGNORECASE)
 _ARISING_ORDER = re.compile(
     r"(?:arising out of|against)\s+(?:the\s+)?(?:final\s+)?(?:impugned\s+)?"
-    r"(?:common\s+)?(?:interim\s+)?(?:order|judgment|judgement)"
+    r"(?:common\s+)?(?:interim\s+)?(?:final\s+)?(?:order|judgment|judgement)"
     r"(?:\s+and\s+(?:final\s+)?(?:order|judgment|judgement))?"
     r"(?:\s+dated)+\s+(?P<date>\d{1,2}[./-]\d{1,2}[./-]\d{2,4})"
     r".{0,120}?passed by\s+(?:the\s+)?(?P<forum>.{5,80}?)"
@@ -4912,6 +5299,7 @@ def _fill_missing_bench(
             names: list[str] = []
             for match in _BENCH_JUDGE.finditer(text):
                 name = re.sub(r"\s+", " ", match.group(0)).strip(" ,.;")
+                name = re.sub(r"\s+By the(?:\s+Court)?\.?$", "", name, flags=re.IGNORECASE)
                 if (
                     name
                     and not _WEAK_BENCH.search(name)
@@ -4980,6 +5368,14 @@ def finalize_front_extract(
         payload["petition_type"] = printed_type
     _fill_missing_bench(payload, page_markdown)
     _fill_listing_bench(payload, page_markdown)
+    for order in payload.get("impugned_orders") or []:
+        if isinstance(order, dict) and order.get("bench"):
+            order["bench"] = re.sub(
+                r"\s+By the(?:\s+Court)?\.?$",
+                "",
+                str(order["bench"]),
+                flags=re.IGNORECASE,
+            ).strip()
     category = _printed_special_category(
         payload.get("special_category"),
         page_markdown,
