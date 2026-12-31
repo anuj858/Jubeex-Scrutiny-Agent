@@ -389,6 +389,34 @@ _LANGUAGE_NAMES = {
 }
 
 
+_MARATHI_MARKERS = (
+    "आहे",
+    "आणि",
+    "नाही",
+    "केले",
+    "नोंदणी",
+    "अर्जदार",
+    "कलम",
+    "जिल्हा",
+    "तालुका",
+    "यांचे",
+    "यांची",
+    "करण्यात",
+    "म्हणून",
+)
+_HINDI_MARKERS = (
+    "है",
+    "हैं",
+    "और",
+    "नहीं",
+    "किया",
+    "याचिकाकर्ता",
+    "प्रत्यर्थी",
+    "धारा",
+    "के लिए",
+)
+
+
 def document_language(texts: list[str]) -> str | None:
     """The one language of the whole file, from the script on the page."""
     joined = " ".join(texts)
@@ -402,6 +430,11 @@ def document_language(texts: list[str]) -> str | None:
     if counts:
         script = max(counts, key=counts.get)
         if counts[script] >= 8:
+            if script == "devanagari":
+                marathi = sum(joined.count(marker) for marker in _MARATHI_MARKERS)
+                hindi = sum(joined.count(marker) for marker in _HINDI_MARKERS)
+                if marathi >= 3 and marathi > hindi:
+                    return "Marathi"
             return _LANGUAGE_NAMES.get(script)
     lowered = joined.casefold()
     hits = sum(1 for marker in _MEITEI_MARKERS if marker in lowered)

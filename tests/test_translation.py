@@ -16,9 +16,36 @@ from extraction_review.api import JOBS, app
 from extraction_review.job_progress import progress_for_status
 from extraction_review.llm import LlmUsage
 from extraction_review.queue import queue_kind
+from extraction_review.translation import glossary as wordbank
 from extraction_review.translation.blocks import page_text_lines
 from extraction_review.translation.docx_render import render_docx
 from extraction_review.translation.glossary import glossary_note
+
+
+@pytest.fixture(autouse=True)
+def _wordbank_on_s3(monkeypatch: pytest.MonkeyPatch) -> None:
+    store: dict[str, dict] = {}
+    public = Path("data/wordbank/public")
+    if public.is_dir():
+        for path in public.glob("*.json"):
+            store[f"wordbank/public/{path.name}"] = json.loads(path.read_text(encoding="utf-8"))
+
+    def download(key: str | None) -> dict | None:
+        if not key:
+            return None
+        payload = store.get(key)
+        return dict(payload) if isinstance(payload, dict) else None
+
+    def put(key: str, body: bytes, **_kwargs: object) -> str:
+        store[key] = json.loads(body.decode("utf-8"))
+        return f"https://example.test/{key}"
+
+    monkeypatch.setattr(wordbank, "download_json_object", download)
+    monkeypatch.setattr(wordbank, "put_object_bytes", put)
+    monkeypatch.setattr(wordbank, "artifact_bucket", lambda: "test-bucket")
+    wordbank.clear_wordbank_cache()
+    yield
+    wordbank.clear_wordbank_cache()
 from extraction_review.translation.handwriting import (
     Fill,
     consensus,
@@ -1392,13 +1419,18 @@ def test_copy_uses_the_supreme_court_house_format() -> None:
 
 
 def test_page_gets_only_the_glossary_entries_it_contains() -> None:
-    note = glossary_note(["महाराष्ट्र शासन", "नोंदणी क्र. ५७८/२००९"])
+    note = glossary_note(
+        ["महाराष्ट्र शासन", "नोंदणी क्र. ५७८/२००९"], language="Marathi"
+    )
     assert "महाराष्ट्र शासन = GOVERNMENT OF MAHARASHTRA" in note
     assert "नोंदणी क्र. = Registration No." in note
     assert "Georgian" not in note and "ნოტარიუსი" not in note
+    hindi = glossary_note(["नोंदणी क्र. ५७८/२००९"], language="Hindi")
+    assert "Registration No." not in hindi
     assert glossary_note(["Plain English text"]) == ""
     prompt = page_user_prompt(
-        [Element(id="p1e1", kind="paragraph", text="ნოტარიუსი შორენა")]
+        [Element(id="p1e1", kind="paragraph", text="ნოტარიუსი შორენა")],
+        source_language="Georgian",
     )
     assert "ნოტარიუსი = Notary" in prompt
     assert "Glossary" not in LEGAL_ENGLISH_PROMPT
@@ -1411,8 +1443,13 @@ def test_hindi_page_gets_official_glossary_terms() -> None:
     from extraction_review.translation.glossary import apply_official_english
     from extraction_review.translation.page_model import PageModel
 
-    note = glossary_note(["उसकी अंक सूची न्यायालय में दाखिल की गई।"], language="Hindi")
-    assert "अंक सूची = mark sheet" in note
+    note = glossary_note(
+        ["अंक सूची न्यायालय में दाखिल की गई। अंक सूची फिर से मांगी गई।"],
+        language="Hindi",
+    )
+    assert note.count("अंक सूची = mark sheet") == 1
+    assert "- अंक = " not in note
+    assert "- सूची = " not in note
     punjabi = glossary_note(["ਉਸ ਦੀ ਅੰਕ ਸੂਚੀ ਅਦਾਲਤ ਵਿੱਚ ਦਾਖਲ ਕੀਤੀ ਗਈ।"], language="Punjabi")
     assert "mark sheet" not in punjabi
     page = PageModel(
@@ -1436,41 +1473,48 @@ def test_hindi_page_gets_official_glossary_terms() -> None:
 
 
 def test_organization_word_bank_overrides_public_english() -> None:
-    from pathlib import Path
+    from extraction_review.translation.glossary import glossary_note, save_wordbank_term
 
-    from extraction_review.translation.glossary import (
-        WORDBANK_ROOT,
-        clear_wordbank_cache,
-        glossary_note,
+    save_wordbank_term(
+        "अंक सूची",
+        "marks register",
+        language="Hindi",
+        organization_id="org-alpha",
     )
+    public = glossary_note(["अंक सूची"], language="Hindi")
+    alpha = glossary_note(["अंक सूची"], language="Hindi", organization_id="org-alpha")
+    beta = glossary_note(["अंक सूची"], language="Hindi", organization_id="org-beta")
+    assert "अंक सूची = mark sheet" in public
+    assert "अंक सूची = marks register" in alpha
+    assert "marks register" not in beta
+    assert "अंक सूची = mark sheet" in beta
+    assert Path("src/extraction_review/translation/glossary.json").exists() is False
 
-    org_a = WORDBANK_ROOT / "org" / "org-alpha"
-    org_b = WORDBANK_ROOT / "org" / "org-beta"
-    org_a.mkdir(parents=True, exist_ok=True)
-    path = org_a / "hindi.json"
-    path.write_text(
-        '{"language":"Hindi","terms":[{"source":"अंक सूची","english":"marks register"}]}',
-        encoding="utf-8",
+
+def test_saved_word_bank_change_is_used_on_the_next_match() -> None:
+    from extraction_review.translation.glossary import glossary_note, save_wordbank_term
+
+    save_wordbank_term(
+        "अंक सूची",
+        "marks register",
+        language="Hindi",
+        organization_id="org-save",
     )
-    clear_wordbank_cache()
-    try:
-        public = glossary_note(["अंक सूची"], language="Hindi")
-        alpha = glossary_note(["अंक सूची"], language="Hindi", organization_id="org-alpha")
-        beta = glossary_note(["अंक सूची"], language="Hindi", organization_id="org-beta")
-        assert "अंक सूची = mark sheet" in public
-        assert "अंक सूची = marks register" in alpha
-        assert "marks register" not in beta
-        assert "अंक सूची = mark sheet" in beta
-        assert Path("src/extraction_review/translation/glossary.json").exists() is False
-        assert (WORDBANK_ROOT / "public" / "hindi.json").is_file()
-        assert (WORDBANK_ROOT / "public" / "court.json").is_file()
-    finally:
-        path.unlink(missing_ok=True)
-        if org_a.exists() and not any(org_a.iterdir()):
-            org_a.rmdir()
-        if org_b.exists() and not any(org_b.iterdir()):
-            org_b.rmdir()
-        clear_wordbank_cache()
+    first = glossary_note(
+        ["अंक सूची"], language="Hindi", organization_id="org-save"
+    )
+    assert "अंक सूची = marks register" in first
+    save_wordbank_term(
+        "अंक सूची",
+        "mark sheet copy",
+        language="Hindi",
+        organization_id="org-save",
+    )
+    second = glossary_note(
+        ["अंक सूची"], language="Hindi", organization_id="org-save"
+    )
+    assert "अंक सूची = mark sheet copy" in second
+    assert "marks register" not in second
 
 
 def test_the_whole_file_keeps_one_source_language() -> None:
@@ -1482,6 +1526,12 @@ def test_the_whole_file_keeps_one_source_language() -> None:
     )
     assert document_language([meitei]) == "Meitei"
     assert document_language(["याचिकाकर्ता के विद्वान अधिवक्ता"]) == "Hindi"
+    assert (
+        document_language(
+            ["महाराष्ट्र शासन नोंदणी क्र. ५७८ आहे आणि अर्जदार यांची नोंदणी केलेली आहे."]
+        )
+        == "Marathi"
+    )
     prompt = page_user_prompt(
         [Element(id="p1e1", kind="paragraph", text=meitei)],
         source_language="Meitei",

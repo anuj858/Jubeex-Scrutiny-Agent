@@ -35,6 +35,7 @@ from extraction_review.remote_download import download_remote_pdf
 from extraction_review.s3_artifacts import upload_step_bytes, upload_step_json
 
 from .blocks import open_pdf
+from .glossary import refresh_wordbank
 from .handwriting import Fill, fills_note, page_fills, unagreed
 from .html_render import document_html
 from .layout import (
@@ -278,6 +279,7 @@ class TranslationWorkflow(Workflow):
         assign_element_ids(pages)
 
         ctx.write_event_to_stream(Status(message=TRANSLATE_MESSAGE))
+        refresh_wordbank()
         language = document_language([page.text for page in source.pages])
         logger.info("document language: %s", language or "unknown")
         pages, flagged, usage, _locked_terms = await translate_pages(
