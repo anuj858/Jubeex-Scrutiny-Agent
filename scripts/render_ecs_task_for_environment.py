@@ -24,6 +24,7 @@ READ_ONLY_KEYS = {
 }
 
 RUNTIME_CONFIG_DEFAULTS = {
+    "CREDITS_ENABLED": "false",
     "EXTRACTION_PROVIDER": "llamacloud",
     "LLAMA_CLOUD_TIER": "cost_effective",
     "LLAMA_PARSE_COST_OPTIMIZER": "true",
@@ -62,6 +63,7 @@ def _rewrite_secrets(
     # Operational switches are ordinary task configuration, not credentials.
     # Remove legacy secret references for them so a missing JSON key cannot
     # prevent every ECS task from starting and trigger a circuit-breaker rollback.
+    # Explicitly requested secret-backed selectors are added after filtering.
     names = {
         str(item["name"])
         for item in container.get("secrets", [])
@@ -103,7 +105,9 @@ def render(
     catalogue_source: str = "db",
     catalogue_source_from_secret: bool = False,
     split_engine_from_secret: bool = False,
+    extraction_provider_from_secret: bool = False,
     credits_admin_from_secret: bool = False,
+    credits_enabled: bool = False,
 ) -> dict[str, Any]:
     if catalogue_source not in {"db", "json"}:
         raise ValueError("catalogue_source must be 'db' or 'json'")
@@ -137,6 +141,7 @@ def render(
             "SCRUTINY_CATALOGUE_SOURCE": catalogue_source,
             "SCRUTINY_DEFECTS": "all",
             **RUNTIME_CONFIG_DEFAULTS,
+            "CREDITS_ENABLED": "true" if credits_enabled else "false",
         },
     )
     _rewrite_secrets(
@@ -147,6 +152,7 @@ def render(
         extra_agent_secret_names=(
             ({"SCRUTINY_CATALOGUE_SOURCE"} if catalogue_source_from_secret else set())
             | ({"SPLIT_ENGINE"} if split_engine_from_secret else set())
+            | ({"EXTRACTION_PROVIDER"} if extraction_provider_from_secret else set())
             | ({"CREDITS_ADMIN_KEY"} if credits_admin_from_secret else set())
         ),
     )
@@ -195,6 +201,16 @@ def main() -> None:
         action="store_true",
         help="Read CREDITS_ADMIN_KEY from the agent secret for the credit API",
     )
+    parser.add_argument(
+        "--extraction-provider-from-secret",
+        action="store_true",
+        help="Read EXTRACTION_PROVIDER from the agent secret instead of the deployment default",
+    )
+    parser.add_argument(
+        "--credits-enabled",
+        action="store_true",
+        help="Enable page-based credit charging for this deployment (default: off)",
+    )
     args = parser.parse_args()
 
     payload = json.loads(args.source.read_text(encoding="utf-8"))
@@ -216,7 +232,9 @@ def main() -> None:
         catalogue_source=args.catalogue_source,
         catalogue_source_from_secret=args.catalogue_source_from_secret,
         split_engine_from_secret=args.split_engine_from_secret,
+        extraction_provider_from_secret=args.extraction_provider_from_secret,
         credits_admin_from_secret=args.credits_admin_from_secret,
+        credits_enabled=args.credits_enabled,
     )
     args.output.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
 

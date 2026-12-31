@@ -267,6 +267,12 @@ jobs:
           if [[ "${ENVIRONMENT_NAME}" == "production" ]]; then
             catalogue_arguments=(--catalogue-source-from-secret --split-engine-from-secret)
           fi
+          credit_meter_arguments=()
+          provider_arguments=()
+          if [[ "${ENVIRONMENT_NAME}" == "dev-staging" ]]; then
+            credit_meter_arguments=(--credits-enabled)
+            provider_arguments=(--split-engine-from-secret --extraction-provider-from-secret)
+          fi
           agent_secret="$(aws secretsmanager describe-secret --secret-id "${AGENT_SECRET_NAME}" --query ARN --output text)"
           llama_secret="$(aws secretsmanager describe-secret --secret-id "${LLAMA_SECRET_NAME}" --query ARN --output text)"
           api_secret="$(aws secretsmanager describe-secret --secret-id "${API_SECRET_NAME}" --query ARN --output text)"
@@ -322,6 +328,8 @@ jobs:
               --llama-secret-arn "${llama_secret}" \
               --api-secret-arn "${api_secret}" \
               "${catalogue_arguments[@]}" \
+              "${credit_meter_arguments[@]}" \
+              "${provider_arguments[@]}" \
               "${credit_admin_arguments[@]}"
             task_arn="$(aws ecs register-task-definition \
               --cli-input-json "file:///tmp/${role}-task.json" \

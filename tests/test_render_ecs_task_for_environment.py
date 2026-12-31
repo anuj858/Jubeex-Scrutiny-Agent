@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.render_ecs_task_for_environment import RUNTIME_CONFIG_DEFAULTS, render
@@ -193,3 +195,88 @@ def test_credit_admin_secret_is_opt_in_and_replaces_plaintext():
     assert {item["name"]: item["valueFrom"] for item in container["secrets"]}[
         "CREDITS_ADMIN_KEY"
     ] == "arn:agent:CREDITS_ADMIN_KEY::"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_credit_metering_requires_explicit_deployment_opt_in(enabled):
+    task = render(
+        {
+            "containerDefinitions": [
+                {
+                    "name": "worker",
+                    "environment": [{"name": "CREDITS_ENABLED", "value": "true"}],
+                    "secrets": [
+                        {"name": "CREDITS_ENABLED", "valueFrom": "old-dev-secret"}
+                    ],
+                }
+            ],
+        },
+        family="target-worker",
+        image="example@sha256:" + "a" * 64,
+        execution_role_arn="arn:execution",
+        task_role_arn="arn:task",
+        log_group="/ecs/target",
+        bucket="target-bucket",
+        ingestion_queue_url="https://queue/ingestion",
+        scrutiny_queue_url="https://queue/scrutiny",
+        callback_url="http://10.0.0.4/api/v1/webhooks/ai-agent",
+        pinecone_namespace="target-filings",
+        agent_secret_arn="arn:agent",
+        llama_secret_arn="arn:llama",
+        api_secret_arn="arn:api",
+        credits_enabled=enabled,
+    )
+    container = task["containerDefinitions"][0]
+    values = {entry["name"]: entry["value"] for entry in container["environment"]}
+    assert values["CREDITS_ENABLED"] == ("true" if enabled else "false")
+    assert "CREDITS_ENABLED" not in {entry["name"] for entry in container["secrets"]}
+
+
+@pytest.mark.parametrize("from_secret", [False, True])
+def test_extraction_secret_overrides_default_only_when_explicitly_requested(
+    from_secret,
+):
+    task = render(
+        {
+            "containerDefinitions": [
+                {
+                    "name": "worker",
+                    "environment": [
+                        {"name": "EXTRACTION_PROVIDER", "value": "llamacloud"}
+                    ],
+                    "secrets": [
+                        {"name": "EXTRACTION_PROVIDER", "valueFrom": "old-secret"}
+                    ],
+                }
+            ]
+        },
+        family="target-worker",
+        image="example@sha256:" + "a" * 64,
+        execution_role_arn="arn:execution",
+        task_role_arn="arn:task",
+        log_group="/ecs/target",
+        bucket="target-bucket",
+        ingestion_queue_url="https://queue/ingestion",
+        scrutiny_queue_url="https://queue/scrutiny",
+        callback_url="http://10.0.0.4/api/v1/webhooks/ai-agent",
+        pinecone_namespace="target-filings",
+        agent_secret_arn="arn:agent",
+        llama_secret_arn="arn:llama",
+        api_secret_arn="arn:api",
+        split_engine_from_secret=from_secret,
+        extraction_provider_from_secret=from_secret,
+        credits_enabled=True,
+    )
+    container = task["containerDefinitions"][0]
+    values = {entry["name"]: entry["value"] for entry in container["environment"]}
+    secrets = {entry["name"]: entry["valueFrom"] for entry in container["secrets"]}
+    assert values["CREDITS_ENABLED"] == "true"
+    if from_secret:
+        assert "EXTRACTION_PROVIDER" not in values
+        assert "SPLIT_ENGINE" not in values
+        assert secrets["EXTRACTION_PROVIDER"] == "arn:agent:EXTRACTION_PROVIDER::"
+        assert secrets["SPLIT_ENGINE"] == "arn:agent:SPLIT_ENGINE::"
+    else:
+        assert values["EXTRACTION_PROVIDER"] == "llamacloud"
+        assert "EXTRACTION_PROVIDER" not in secrets
+        assert "SPLIT_ENGINE" not in secrets
