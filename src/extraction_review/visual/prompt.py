@@ -71,6 +71,19 @@ OCR may turn complete paragraphs into artificial 'label: [___]' entries: those
 suffixes are never evidence of a printed blank. Inspect the image independently.
 An unallotted case number in the cause title is outside the body/verification.
 
+For requested feature 'signature_fields', return page_quality.signature_fields
+as an array of {role: advocate|executant|deponent|unknown,
+state: present|absent|uncertain, label, bbox: normalized x,y,width,height,
+readable: boolean, reason, name_state: present|absent|uncertain,
+identifier_state: present|absent|uncertain, confidence}. Inspect each labelled
+signing region separately. A blurred body may have a clear footer. An absent
+mark requires a clear, identified signing region; a masked or unlocated region
+is uncertain. name_state describes a printed name, identifier_state describes
+a serial number or bracketed name linking an executant mark to its party.
+Mark presence does not authenticate handwriting or establish every party signed.
+Return [] when no signing region can be located. Preserve separate observations
+for different regions; do not treat another document's signature as this one's.
+
 For requested feature 'typography', return page_quality.typography with
 {body_font_size_pt: number|null, line_spacing: single|one_and_half|double|mixed|uncertain,
 reason: observed body-layout facts, confidence: 0..1}. Inspect paragraph body lines,
@@ -190,7 +203,7 @@ def batch_user_prompt(pages: list[dict[str, object]]) -> str:
         "issue, confidence, and pagination as specified in the system instructions. "
         "For an Annexure's first page also include annexure_mark. Each requested "
         "inspection feature requires its matching page_quality field: pagination, "
-        "annexure_mark, typography, blank_fields_inspected plus blank_fields for "
+        "annexure_mark, typography, signature_fields, blank_fields_inspected plus blank_fields for "
         "affidavit_blanks, and recovered_text for source_text. Never silently omit "
         "an assessment: use an explicit uncertain state/reason when needed. "
         f"Allowed element types: {types}. Never identify a signer or claim authenticity "

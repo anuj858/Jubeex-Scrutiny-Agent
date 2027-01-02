@@ -56,6 +56,7 @@ from .schema import (
     AnnexureMarkAssessment,
     BlankFieldAssessment,
     PaginationAssessment,
+    SignatureFieldAssessment,
     TypographyAssessment,
     VisualFieldAssessment,
     VisualMark,
@@ -535,8 +536,29 @@ def parse_vision_quality(
             typography.body_font_size_pt = (target.native_typography or {}).get(
                 "body_font_size_pt"
             )
+            typography.native_measurements = target.native_typography
         except (ValidationError, TypeError, ValueError):
             typography = None
+    signing_fields = []
+    if "signature_fields" in target.inspection_features and isinstance(
+        raw.get("signature_fields"), list
+    ):
+        for entry in raw["signature_fields"][:32]:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                value = dict(entry)
+                value["bbox"] = safe_normalized_bbox(value.get("bbox"))
+                field = SignatureFieldAssessment.model_validate(value)
+                if (
+                    not field.bbox
+                    or not field.reason.strip()
+                    or not field.label.strip()
+                ):
+                    field.state = "uncertain"
+                signing_fields.append(field)
+            except (ValidationError, ValueError, TypeError):
+                continue
     return VisualQualityAssessment(
         page=target.page,
         document_type=_document_type_for_page(target),
@@ -551,6 +573,7 @@ def parse_vision_quality(
         ),
         blank_fields=blanks,
         typography=typography,
+        signature_fields=signing_fields,
         recovered_text=_parse_recovered_text(raw, target),
         confidence=max(0.0, min(1.0, confidence)),
         slot_id=target.slot_id,
@@ -688,6 +711,14 @@ def require_requested_quality(
     for feature in target.inspection_features:
         if feature in {"pagination", "annexure_mark", "typography"}:
             if quality is None or getattr(quality, feature, None) is None:
+                missing.append(feature)
+        elif feature == "signature_fields":
+            entries = raw.get("signature_fields")
+            if (
+                not isinstance(entries, list)
+                or quality is None
+                or len(quality.signature_fields) != len(entries)
+            ):
                 missing.append(feature)
         elif feature == "affidavit_blanks":
             if not isinstance(

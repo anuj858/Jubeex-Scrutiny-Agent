@@ -1,5 +1,6 @@
 """Verify first-page filing marks across the complete annexure inventory."""
 
+import math
 import re
 
 from ..document_parts import parts_on_page, required_parts_for_defect
@@ -101,18 +102,22 @@ def apply_annexure_mark_policy(defect, response, layout, chunks, visual_index):
         item = by_page.get(number, {})
         mark = item.get("annexure_mark") or {}
         try:
-            confident = float(mark.get("confidence", 0)) >= 0.85
+            confidence = float(mark.get("confidence", 0))
+            confident = math.isfinite(confidence) and confidence >= 0.85
         except (ValueError, TypeError, AttributeError):
             confident = False
         if (
             number not in (index.get("pages") or [])
             or number in failures
             or number in duplicates
-            or item.get("readable") is not True
             or not confident
         ):
             unresolved.append(number)
-        elif mark.get("state") == "absent" and mark.get("reason"):
+        elif (
+            mark.get("state") == "absent"
+            and mark.get("reason")
+            and item.get("readable") is True
+        ):
             absent.append(number)
         elif mark.get("state") == "present" and _page_number_box(mark.get("bbox")):
             value = re.sub(r"[\s–—]", "", str(mark.get("visible_text") or "").upper())

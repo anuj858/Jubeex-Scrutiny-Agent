@@ -23,6 +23,7 @@ docs/*
 !docs/DOCUMENT_SPLITTING_RULES.md
 !docs/ecs-worker-operations.md
 !docs/deployment-consolidation.md
+!docs/accuracy-fixes-2027-01-02.md
 .cursor
 AGENTS.md
 # Local secrets

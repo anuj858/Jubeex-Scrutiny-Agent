@@ -5247,8 +5247,12 @@ def _memo_of_appearance_present(
     content because D-74 is only the document-presence objection. Combined
     Memo of Appearance/Vakalatnama parts are expanded by ``parts_on_page``.
     """
-    pages = [page for page in (layout or {}).values() if isinstance(page, dict)]
-    pages.extend(chunk for chunk in chunks if chunk.get("chunk_kind") != "summary")
+    reconciled = reconcile_document_ownership(layout)
+    pages = (
+        [page for page in reconciled.values() if isinstance(page, dict)]
+        if reconciled
+        else [chunk for chunk in chunks if chunk.get("chunk_kind") != "summary"]
+    )
     return any(
         any(
             name.casefold() == "memo of appearance"
@@ -5482,6 +5486,9 @@ class ScrutinySummary(BaseModel):
     overall_confidence: float
 
 
+DECISION_POLICY_VERSION = "scrutiny-accuracy-2027-01-02-region-evidence-v6"
+
+
 class ScrutinyReport(BaseModel):
     schema_name: Literal["scrutiny_finding_v1"] = "scrutiny_finding_v1"
     catalogue_id: str
@@ -5493,7 +5500,7 @@ class ScrutinyReport(BaseModel):
     index_generation: str | None = None
     vector_schema_version: str | None = None
     prompt_version: str = "scrutiny-v7-source-proof-contracts"
-    decision_policy_version: str = "scrutiny-accuracy-2026-12-30-v5"
+    decision_policy_version: str = DECISION_POLICY_VERSION
     document_hashes: dict[str, str] = Field(default_factory=dict)
     evaluation_policies: dict[str, dict[str, Any]] = Field(default_factory=dict)
     generated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -5524,6 +5531,8 @@ def scrutiny_report_is_current(
         report.model_dump(mode="json") if isinstance(report, ScrutinyReport) else report
     )
     if not isinstance(data, dict):
+        return False
+    if data.get("decision_policy_version") != DECISION_POLICY_VERSION:
         return False
     if file_hash and str(data.get("file_hash") or "") != file_hash:
         return False

@@ -435,6 +435,11 @@ def _format_visual_observations(
             "Readability does not by itself establish physical paper size, required margins or one-sided printing. Do not describe inspected images as unavailable."
         )
         for item in quality:
+            if item.get("signature_fields"):
+                lines.append(
+                    f"- Physical page {item['page']}: individually inspected signing regions={item['signature_fields']}. "
+                    "Readability and signature presence belong to each region; mark presence does not authenticate each executant."
+                )
             issue = str(item.get("issue") or "").strip()
             if item.get("readable") is not True or issue:
                 lines.append(

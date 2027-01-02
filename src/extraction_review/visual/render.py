@@ -93,25 +93,74 @@ def _native_typography(pdf_bytes: bytes, local_page: int) -> dict | None:
         if not sizes or sizes.most_common(1)[0][1] < 50:
             return None
         size, count = sizes.most_common(1)[0]
-        baselines = sorted(
-            {
-                round(c[2][1], 1)
-                for s in spans
-                if abs(s["size"] - size) < 0.2
-                for c in s.get("chars", [])
-            }
-        )
-        gaps = [
-            round(b - a, 1)
-            for a, b in pairwise(baselines)
-            if size * 0.8 <= b - a <= size * 3
-        ]
+        # Never mix heading baselines, columns and paragraph boundaries into
+        # a page-wide spacing statistic. Match raw text to visible traces;
+        # hidden OCR must not become native typography evidence.
+        visible_baselines = {
+            round(c[2][1], 1)
+            for s in spans
+            if abs(s["size"] - size) < 0.2
+            for c in s.get("chars", [])
+        }
+        lines = []
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                body = [
+                    s
+                    for s in line.get("spans", [])
+                    if abs(s["size"] - size) < 0.2
+                    and round(s["origin"][1], 1) in visible_baselines
+                ]
+                text = "".join(s["text"] for s in body)
+                if body and not text.isupper() and sum(c.isalpha() for c in text) >= 20:
+                    lines.append(
+                        (body[0]["origin"][1], body[0]["bbox"][0], text, line["bbox"])
+                    )
+        # PDFs often place each body line in its own text block. Join only
+        # aligned lines with consistent spacing, regardless of block IDs.
+        runs, run = [], []
+        for current in sorted(lines):
+            gap = current[0] - run[-1][0] if run else 0
+            previous_gap = run[-1][0] - run[-2][0] if len(run) > 1 else gap
+            if run and (
+                abs(current[1] - run[-1][1]) > size * 2
+                or not size * 0.8 <= gap <= size * 3
+                or abs(gap - previous_gap) > 2
+            ):
+                runs.append(run)
+                run = []
+            run.append(current)
+        if run:
+            runs.append(run)
+        paragraphs = []
+        for run in runs:
+            if len(run) < 3:
+                continue
+            gaps = [round(b[0] - a[0], 1) for a, b in pairwise(run)]
+            paragraphs.append(
+                {
+                    "bbox": [
+                        min(r[3][0] for r in run),
+                        min(r[3][1] for r in run),
+                        max(r[3][2] for r in run),
+                        max(r[3][3] for r in run),
+                    ],
+                    "text": " ".join(r[2] for r in run)[:600],
+                    "line_count": len(run),
+                    "baseline_gap_pt": round(statistics.median(gaps), 1),
+                    "min_baseline_gap_pt": min(gaps),
+                    "max_baseline_gap_pt": max(gaps),
+                }
+            )
+        gaps = [p["baseline_gap_pt"] for p in paragraphs]
         return {
             "source": "visible_pdf_text",
             "body_font_size_pt": size,
             "visible_letters": count,
             "median_baseline_gap_pt": round(statistics.median(gaps), 1)
-            if len(gaps) >= 3
+            if gaps
             else None,
+            "measurement_scope": "paragraph_body_lines",
+            "paragraphs": paragraphs,
             "spacing_caution": "Baseline distance alone does not identify the authored line-spacing multiplier.",
         }

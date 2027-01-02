@@ -314,7 +314,41 @@ def reconcile_document_ownership(
     if not layout:
         return layout
     result = dict(layout)
+    slots: dict[str, list[int]] = {}
     for number, page in layout.items():
+        if isinstance(page, dict):
+            slots.setdefault(str(page.get("slot_id") or number), []).append(number)
+    for numbers in slots.values():
+        pages = [layout[n] for n in numbers]
+        names = {name for p in pages for name in parts_on_page(p.get("document_part"))}
+        texts = [
+            re.sub(r"<[^>]+>|[#*_]", "", str(p.get("markdown") or p.get("text") or ""))
+            for p in pages
+        ]
+        corpus = "\n".join(texts)
+        if (
+            {"Memo of Appearance", "Vakalatnama"}.issubset(names)
+            and re.search(r"(?im)^\s*VAKALAT\s*NAMA\s*$", corpus)
+            and re.search(r"appoint\s+and\s+retain", corpus, re.IGNORECASE)
+            and not re.search(r"(?im)^\s*MEMO\s+OF\s+APPEARANCE\s*$", corpus)
+            and not re.search(
+                r"enter\s+(?:my|our|the)\s+appearance", corpus, re.IGNORECASE
+            )
+            and all(len(re.findall(r"\w+", t)) >= 8 for t in texts)
+            and not re.search(
+                r"\[(?:unreadable|illegible|image)\b", corpus, re.IGNORECASE
+            )
+        ):
+            for n in numbers:
+                result[n] = {
+                    **layout[n],
+                    "document_part": [
+                        name
+                        for name in parts_on_page(layout[n].get("document_part"))
+                        if name != "Memo of Appearance"
+                    ],
+                }
+    for number, page in list(result.items()):
         if not isinstance(page, dict):
             continue
         names = parts_on_page(page.get("document_part"))
@@ -341,6 +375,63 @@ def reconcile_document_ownership(
                 **page,
                 "document_part": list(dict.fromkeys([*names, *additions])),
             }
+
+    # An order opening can be appended to Synopsis by the split engine. Only
+    # repair an actual court heading whose case identifier agrees with the
+    # already-established order. Never promote Index or annexed court records.
+    def case_ids(text):
+        return {
+            re.sub(r"\W", "", m.group()).casefold()
+            for m in re.finditer(
+                r"\b[A-Z]{1,8}\s*[-/.]?\s*\d{1,7}\s*[-/]\s*\d{4}\b", text
+            )
+        }
+
+    order_ids = set().union(
+        *(
+            case_ids(str(p.get("markdown") or p.get("text") or ""))
+            for p in result.values()
+            if isinstance(p, dict)
+            and "Impugned Order" in parts_on_page(p.get("document_part"))
+        )
+    )
+    for number, page in sorted(result.items()):
+        if not isinstance(page, dict):
+            continue
+        names = parts_on_page(page.get("document_part"))
+        raw = re.sub(
+            r"<[^>]+>|[#*_]", "", str(page.get("markdown") or page.get("text") or "")
+        )
+        if not (
+            set(names).intersection({"Synopsis", "List of Dates & Events"})
+            and re.search(
+                r"(?im)^\s*(?:IN\s+THE\s+)?HIGH\s+COURT\s+(?:OF|AT|FOR)\b", raw
+            )
+            and re.search(r"\b(?:CORAM|JUDGMENT|JUDGEMENT|JUDGE)\b", raw, re.IGNORECASE)
+            and order_ids.intersection(case_ids(raw))
+        ):
+            continue
+        cursor = number
+        while isinstance(result.get(cursor), dict):
+            current = result[cursor]
+            labels = parts_on_page(current.get("document_part"))
+            if (
+                current.get("slot_id") != page.get("slot_id")
+                or not set(labels).intersection({"Synopsis", "List of Dates & Events"})
+                or not order_ids.intersection(
+                    case_ids(str(current.get("markdown") or current.get("text") or ""))
+                )
+                or any(p == "Index" or p.startswith("Annexure") for p in labels)
+            ):
+                break
+            result[cursor] = {
+                **current,
+                "document_part": [
+                    p for p in labels if p not in {"Synopsis", "List of Dates & Events"}
+                ]
+                + ["Impugned Order"],
+            }
+            cursor += 1
     return result
 
 
@@ -2744,6 +2835,16 @@ def required_parts_for_defect(defect: Defect) -> list[str]:
     return named
 
 
+def is_base_filing_timeliness(defect: Defect) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:petition|appeal)\s+must\s+be\s+(?:filed|presented)\s+within\b",
+            check_requirement(defect),
+            re.IGNORECASE,
+        )
+    )
+
+
 def dependency_parts_for_defect(defect: Defect) -> list[str]:
     """Documents whose proven absence makes the check inapplicable.
 
@@ -2751,6 +2852,20 @@ def dependency_parts_for_defect(defect: Defect) -> list[str]:
     be alternatives or comparison/context sources and are not automatically
     mandatory dependencies.
     """
+    if is_base_filing_timeliness(defect):
+        return []
+    if (
+        "Memo of Appearance" in catalogue_inspect_parts(defect)
+        and re.search(
+            r"\bmemo\s+of\s+appearance\s+must\b",
+            check_requirement(defect),
+            re.IGNORECASE,
+        )
+        and not re.search(
+            r"\bmust\s+be\s+filed\b", check_requirement(defect), re.IGNORECASE
+        )
+    ):
+        return ["Memo of Appearance"]
     conditional = (getattr(defect, "evaluation_config", None) or {}).get(
         "conditional"
     ) or {}

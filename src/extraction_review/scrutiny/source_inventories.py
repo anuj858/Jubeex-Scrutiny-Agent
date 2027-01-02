@@ -370,7 +370,11 @@ def comparison_recheck_batches(defect, chunks, layout, max_chars=60_000):
         for group in groups.values():
             group = sorted(group, key=lambda c: int(c["page"]))
             labels = parts_on_page(group[0].get("document_part"))
-            if "Index" in labels or any("List of Dates" in p for p in labels):
+            if (
+                "Index" in labels
+                or "Synopsis" in labels
+                or any("List of Dates" in p for p in labels)
+            ):
                 references.extend(group)
             elif any(p.startswith("Annexure") for p in labels):
                 # Do not select the first reference inside an annexed judgment.

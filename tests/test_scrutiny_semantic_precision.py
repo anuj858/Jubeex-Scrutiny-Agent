@@ -251,6 +251,7 @@ async def test_vague_finding_gets_one_evidence_recheck(monkeypatch, repair_speci
             "evaluation_config": {},
             "inspect_parts": ["Main Petition"],
             "ai_note": None,
+            "requirement_ai": "Every applicant's residential address must include a PIN code.",
         }
     )
     vague = DefectResponse(

@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-PROMPT_VERSION = "visual-v16-execution-text-recovery"
+PROMPT_VERSION = "visual-v17-signing-regions"
 VISUAL_SCHEMA = "visual_index_v1"
 VisualStatus = Literal["ok", "skipped", "error"]
 
@@ -170,6 +170,19 @@ class TypographyAssessment(BaseModel):
     )
     reason: str = ""
     confidence: float = Field(default=0.5, ge=0, le=1)
+    native_measurements: dict[str, Any] | None = None
+
+
+class SignatureFieldAssessment(BaseModel):
+    role: Literal["advocate", "executant", "deponent", "unknown"]
+    state: Literal["present", "absent", "uncertain"]
+    label: str
+    bbox: dict[str, float] | None = None
+    reason: str = ""
+    readable: bool = False
+    name_state: Literal["present", "absent", "uncertain"] = "uncertain"
+    identifier_state: Literal["present", "absent", "uncertain"] = "uncertain"
+    confidence: float = Field(default=0.5, ge=0, le=1)
 
 
 class RecoveredTextSpan(BaseModel):
@@ -190,6 +203,9 @@ class VisualQualityAssessment(BaseModel):
     blank_fields_inspected: bool = False
     blank_fields: list[BlankFieldAssessment] = Field(default_factory=list)
     typography: TypographyAssessment | None = None
+    signature_fields: list[SignatureFieldAssessment] = Field(
+        default_factory=list, max_length=32
+    )
     recovered_text: list[RecoveredTextSpan] = Field(default_factory=list, max_length=32)
     confidence: float = 0.5
     slot_id: str | None = None

@@ -91,6 +91,7 @@ from .scrutiny.context_followup import (
     evidence_chunks_for_rerun,
     serve_context_followup,
 )
+from .scrutiny.filing_decisions import apply_filing_evidence_policy
 from .scrutiny.page_evidence import (
     apply_affidavit_blank_policy,
     apply_page_evidence_policy,
@@ -181,6 +182,7 @@ from .scrutiny.supporting_documents import (
     apply_representation_declaration_policy,
     apply_supporting_affidavit_policy,
 )
+from .scrutiny.visual_decisions import apply_identified_visual_failure_policy
 from .split_upload import (
     PARSE_ARTIFACT_KEY_KEY,
     PARSE_ARTIFACT_URL_KEY,
@@ -1460,6 +1462,21 @@ def _prepare_defect_evaluation(
             visual_index=visual_index,
             record=record if isinstance(record, dict) else None,
         )
+    if (
+        presence_missing
+        and "Memo of Appearance" in presence_missing
+        and re.search(
+            r"\bmemo\s+of\s+appearance\s+must\s+be\s+filed\b",
+            check_requirement(defect),
+            re.IGNORECASE,
+        )
+    ):
+        return missing_document_finding(
+            defect,
+            ["Memo of Appearance"],
+            visual_index=visual_index,
+            record=record if isinstance(record, dict) else None,
+        )
     if absence_allowed and presence_missing and absence_defect_parts:
         return missing_document_finding(
             defect,
@@ -1929,6 +1946,20 @@ async def _finalize_defect_evaluation(
 
     response = apply_page_evidence_policy(
         defect, response, layout, chunks, check_visual_index
+    )
+    response = apply_identified_visual_failure_policy(
+        defect,
+        response,
+        layout,
+        chunks,
+        check_visual_index,
+        scope_complete=coverage.scope_complete,
+    )
+    response = apply_filing_evidence_policy(
+        defect,
+        response,
+        layout,
+        scope_complete=coverage.scope_complete,
     )
     response = apply_annexure_mark_policy(
         defect, response, layout, chunks, check_visual_index
@@ -3372,6 +3403,7 @@ class ScrutinyWorkflow(Workflow):
         )
         if isinstance(metadata, dict):
             layout = await _layout_with_parse_markdown(layout, metadata)
+        layout = reconcile_document_ownership(layout)
         assert_document_boundaries(layout or {})
         scrutiny_credit = await credit_meter.begin("scrutiny", len(layout), "filing")
         visual_url = (

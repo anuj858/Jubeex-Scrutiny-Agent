@@ -425,6 +425,10 @@ def _plan_one(
         features.append("typography")
     if "blank" in wording and "body" in wording and "affidavit" in wording:
         features.append("affidavit_blanks")
+    if re.search(
+        r"signature|\bsigned\b|\bsign\b|execution|executed|seriatim|bracket", wording
+    ):
+        features.append("signature_fields")
     chosen = [
         (
             priority,

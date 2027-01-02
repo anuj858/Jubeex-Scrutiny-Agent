@@ -12,6 +12,7 @@ from extraction_review.api import _assert_filing_scope, require_api_key
 from extraction_review.remote_download import download_remote_pdf, validate_remote_url
 from extraction_review.scrutiny.rules import Defect
 from extraction_review.scrutiny.schema import (
+    DECISION_POLICY_VERSION,
     DefectResponse,
     EvidenceRef,
     scrutiny_report_is_current,
@@ -101,7 +102,11 @@ def test_filing_scope_rejects_cross_workspace_access() -> None:
 
 
 def test_scrutiny_report_freshness_binds_hash_and_generation() -> None:
-    report = {"file_hash": "a" * 64, "index_generation": "generation-2"}
+    report = {
+        "file_hash": "a" * 64,
+        "index_generation": "generation-2",
+        "decision_policy_version": DECISION_POLICY_VERSION,
+    }
     assert scrutiny_report_is_current(
         report, file_hash="a" * 64, index_generation="generation-2"
     )

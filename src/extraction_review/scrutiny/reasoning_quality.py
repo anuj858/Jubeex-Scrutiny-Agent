@@ -102,6 +102,41 @@ def reasoning_repair_reasons(response: Any, defect: Any) -> list[str]:
     )
     if response.status in {"defect_found", "needs_review"}:
         reasons.extend(reading_contracts(defect))
+    if re.search(
+        r"pages?.{0,90}(?:not identif|not specif|unspecified)|(?:comparison|assessment).{0,60}(?:could not|cannot).{0,40}completed",
+        details,
+        re.IGNORECASE,
+    ):
+        reasons.append(
+            "Use the individual physical-page observations, not an aggregate readable-page count. Name the affected page and material region. An unidentified concern cannot establish a missing provision."
+        )
+    if re.search(r"legib|dim impression", wording) and re.search(
+        r"blank|unfilled", details, re.IGNORECASE
+    ):
+        reasons.append(
+            "A blank field establishes incompleteness, not illegibility. Assess the actual blurred or overlapping material text and cite its page; keep unrelated blank-field requirements separate."
+        )
+    if (
+        re.search(r"name\s*(?:/|or)\s*signature", wording)
+        and response.status == "defect_found"
+    ):
+        reasons.append(
+            "Preserve the printed-name OR signature alternative. Do not require both where the saved rule permits either; identify any genuinely unsigned required region independently."
+        )
+    if (
+        "synopsis" in wording
+        and "lengthy" in wording
+        and response.status == "needs_review"
+    ):
+        reasons.append(
+            "Resolve whether the filed Synopsis activates the lengthy-Synopsis condition before demanding permission. Do not invent a numerical length threshold. Preserve review if the saved legal standard remains unresolved."
+        )
+    if re.search(r"chronolog|sequence of dates", wording) and re.search(
+        r"conflict|inconsisten|ambiguous|different date", details, re.IGNORECASE
+    ):
+        reasons.append(
+            "Compare the supported candidate dates for each identified event. If all candidates preserve the same chronological order, decide ordering independently of the date-transcription dispute. Preserve review if a supported candidate could reverse the order."
+        )
     if party_admission:
         reasons.append(
             "Enumerate every current petitioner row, including cause-title continuations and stray names outside the first matched row. "
